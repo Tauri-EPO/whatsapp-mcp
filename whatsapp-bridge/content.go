@@ -14,29 +14,89 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
+// messageText is the body of one already-unwrapped layer.
+//
+// When conversation and a richer body are both set, the richer body is the
+// one the phone shows if it is that conversation plus the lines it dropped.
+// A different conversation is left alone.
+func messageText(msg *waE2E.Message) string {
+	if msg == nil {
+		return ""
+	}
+	conversation := msg.GetConversation()
+	richer := ""
+	if ext := msg.GetExtendedTextMessage(); ext != nil {
+		richer = ext.GetText()
+	}
+	if richer == "" {
+		richer = mediaCaption(msg)
+	}
+	if richer == "" || richer == conversation {
+		return conversation
+	}
+	if conversation == "" {
+		return richer
+	}
+	return fullerText(conversation, richer)
+}
+
+// mediaCaption is the caption of the image, video or document on this layer.
+// An empty caption is not a body: the caller still treats the layer as media.
+func mediaCaption(msg *waE2E.Message) string {
+	if img := msg.GetImageMessage(); img != nil {
+		if caption := img.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if vid := videoMessageOf(msg); vid != nil {
+		if caption := vid.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil {
+		if caption := doc.GetCaption(); caption != "" {
+			return caption
+		}
+	}
+	return ""
+}
+
+// fullerText returns richer when it is fallback with the missing lines restored.
+func fullerText(fallback, richer string) string {
+	if richer == "" || richer == fallback {
+		return fallback
+	}
+	if fallback == "" || (strings.HasPrefix(richer, fallback) && len(richer) > len(fallback)) {
+		return richer
+	}
+	// The fallback is a single line and the richer body continues after it.
+	if strings.Contains(fallback, "\n") || !strings.Contains(richer, "\n") {
+		return fallback
+	}
+	first, _, _ := strings.Cut(richer, "\n")
+	if strings.TrimSpace(first) == strings.TrimSpace(fallback) {
+		return richer
+	}
+	return fallback
+}
+
 // Extract text content from a message
 func extractTextContent(msg *waE2E.Message) string {
 	if msg == nil {
 		return ""
 	}
 
-	// Try to get text content
-	if text := msg.GetConversation(); text != "" {
+	// conversation is the legacy body. A message the phone shows in full can
+	// also set it to the first line while extendedTextMessage.text or the
+	// media caption holds the rest (issue #877).
+	if text := messageText(msg); text != "" {
 		return text
-	} else if extendedText := msg.GetExtendedTextMessage(); extendedText != nil {
-		return extendedText.GetText()
 	}
-
-	// Captions on media messages — surface them as searchable content
-	// alongside the media itself. Audio messages don't carry captions.
-	if img := msg.GetImageMessage(); img != nil {
-		return img.GetCaption()
-	}
-	if vid := videoMessageOf(msg); vid != nil {
-		return vid.GetCaption()
-	}
-	if doc := msg.GetDocumentMessage(); doc != nil {
-		return doc.GetCaption()
+	// An image, video or document with an empty caption is still that media:
+	// do not fall through into a contact or location that is not there.
+	// Audio messages don't carry captions.
+	if msg.GetImageMessage() != nil || videoMessageOf(msg) != nil || msg.GetDocumentMessage() != nil {
+		return ""
 	}
 
 	// Shared contact cards (vCards) carry no URL/MediaKey — the vCard text is
@@ -452,9 +512,11 @@ func extractQuotedMessageInfo(msg *waE2E.Message) (quotedMessageId string, quote
 		quotedSender = *contextInfo.Participant
 	}
 
-	// Extract quoted message content
+	// Extract quoted message content. The quote can use the same fallback
+	// conversation and the same nested envelopes as the message itself.
 	if quotedMsg := contextInfo.QuotedMessage; quotedMsg != nil {
-		quotedContent = extractTextContent(quotedMsg)
+		quoted, _ := peelRemaining(quotedMsg)
+		quotedContent = extractTextContent(quoted)
 	}
 
 	return quotedMessageId, quotedSender, quotedContent

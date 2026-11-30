@@ -77,6 +77,14 @@ func extractMessage(m *waE2E.Message, ts time.Time, id string) extractedMessage 
 		}
 		event := (&events.Message{RawMessage: rawView}).UnwrapRaw()
 		e.inner, e.viewOnce = event.Message, event.IsViewOnce
+		// UnwrapRaw peels each envelope once, in a fixed order. A later
+		// envelope that still contains an earlier one (an edit around an
+		// ephemeral message, a captioned document around one) stays wrapped,
+		// and that leftover layer can carry conversation set to the first
+		// line of the body inside it.
+		if peeled, once := peelRemaining(e.inner); peeled != nil {
+			e.inner, e.viewOnce = peeled, e.viewOnce || once
+		}
 	}
 	if e.inner == nil {
 		return e
@@ -172,6 +180,89 @@ func (b *Bridge) extractIncomingMessage(ctx context.Context, msg *events.Message
 		EditedMessage: replacement, TimestampMS: proto.Int64(stamp),
 	}
 	return ex
+}
+
+// peelOne removes a single future-proof envelope. The bool reports view-once.
+// The same message is returned when nothing on this layer wraps another.
+func peelOne(msg *waE2E.Message) (*waE2E.Message, bool) {
+	if msg == nil {
+		return nil, false
+	}
+	if inner := msg.GetDeviceSentMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetBotInvokeMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetEphemeralMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetViewOnceMessage().GetMessage(); inner != nil {
+		return inner, true
+	}
+	if inner := msg.GetViewOnceMessageV2().GetMessage(); inner != nil {
+		return inner, true
+	}
+	if inner := msg.GetViewOnceMessageV2Extension().GetMessage(); inner != nil {
+		return inner, true
+	}
+	if inner := msg.GetLottieStickerMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetDocumentWithCaptionMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetEditedMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	return msg, false
+}
+
+// peelRemaining finishes the envelopes UnwrapRaw left in place because they
+// were nested against its check order. A layer that already holds the body is
+// kept when the inner layer carries nothing, so a legacy conversation is not
+// discarded for an empty wrapper. Context copied onto a deeper layer is
+// attached to a clone: the payload the SDK owns stays unchanged.
+func peelRemaining(msg *waE2E.Message) (*waE2E.Message, bool) {
+	viewOnce := false
+	for range 8 {
+		if msg == nil {
+			return nil, viewOnce
+		}
+		next, once := peelOne(msg)
+		if next == nil || next == msg {
+			return msg, viewOnce
+		}
+		if messageText(msg) != "" && !layerCarriesContent(next) {
+			return msg, viewOnce
+		}
+		viewOnce = viewOnce || once
+		if next.MessageContextInfo == nil && msg.MessageContextInfo != nil {
+			cloned := proto.Clone(next).(*waE2E.Message)
+			cloned.MessageContextInfo = msg.MessageContextInfo
+			next = cloned
+		}
+		msg = next
+	}
+	return msg, viewOnce
+}
+
+// layerCarriesContent reports a layer worth entering: another envelope, an
+// edit, media, a poll, or any text extractTextContent would keep.
+func layerCarriesContent(msg *waE2E.Message) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.GetProtocolMessage() != nil || extractPollCreation(msg) != nil {
+		return true
+	}
+	if next, _ := peelOne(msg); next != nil && next != msg {
+		return true
+	}
+	if kind, _ := mediaPartOf(msg); kind != "" {
+		return true
+	}
+	return extractTextContent(msg) != ""
 }
 
 // empty reports a message with nothing to store (no text, no media).
