@@ -180,6 +180,8 @@ type Bridge struct {
 	// Raw upload and send overrides feed the shared messageSendNetwork seam.
 	uploadMedia outboundUploadFunc
 	sendMessage outboundSendFunc
+	// buildPoll creates the poll stanza. Nil uses Client.BuildPollCreation.
+	buildPoll func(name string, options []string, selectable int) *waE2E.Message
 	// chatPresence records typing targets in tests; nil uses Client.SendChatPresence.
 	chatPresence chatPresenceSender
 	// LabelResync is the regular snapshot fetch; startLabelSync owns its gate.

@@ -5550,6 +5550,66 @@ def get_profile(jid: str) -> dict[str, Any]:
     return result
 
 
+POLL_MIN_OPTIONS = 2
+POLL_MAX_OPTIONS = 12
+POLL_QUESTION_MAX_RUNES = 255
+POLL_OPTION_MAX_RUNES = 100
+
+
+def _validate_poll(question: str, options: Sequence[str], selectable_count: int) -> tuple[str, list[str], int]:
+    """Trim and bound a poll before it can reach the bridge or a send budget."""
+    question = (question or "").strip()
+    if not question:
+        raise ToolError("invalid_argument", "question must be provided")
+    if len(question) > POLL_QUESTION_MAX_RUNES:
+        raise ToolError("invalid_argument", f"question must be at most {POLL_QUESTION_MAX_RUNES} characters")
+    if isinstance(options, (str, bytes)) or not isinstance(options, Sequence):
+        raise ToolError("invalid_argument", "options must be a list of 2 to 12 strings")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for option in options:
+        if not isinstance(option, str):
+            raise ToolError("invalid_argument", "options must be a list of strings")
+        text = option.strip()
+        if not text:
+            raise ToolError("invalid_argument", "options must not be empty")
+        if len(text) > POLL_OPTION_MAX_RUNES:
+            raise ToolError("invalid_argument", f"each option must be at most {POLL_OPTION_MAX_RUNES} characters")
+        if text in seen:
+            raise ToolError("invalid_argument", "options must be unique")
+        seen.add(text)
+        cleaned.append(text)
+    if len(cleaned) < POLL_MIN_OPTIONS or len(cleaned) > POLL_MAX_OPTIONS:
+        raise ToolError("invalid_argument", "options must contain 2 to 12 choices")
+    if isinstance(selectable_count, bool) or not isinstance(selectable_count, int):
+        raise ToolError("invalid_argument", "selectable_count must be an integer from 1 to the number of options")
+    if selectable_count < 1 or selectable_count > len(cleaned):
+        raise ToolError("invalid_argument", "selectable_count must be from 1 to the number of options")
+    return question, cleaned, selectable_count
+
+
+def send_poll(chat_jid: str, question: str, options: Sequence[str], selectable_count: int = 1) -> dict[str, Any]:
+    """Create a native WhatsApp poll through POST /api/poll/send."""
+    question, choices, selectable_count = _validate_poll(question, options, selectable_count)
+    target = normalize_recipient((chat_jid or "").strip())
+    if not target:
+        raise ToolError("invalid_argument", "chat_jid must be provided")
+    _require_allowed(target)
+    result = _bridge_json(
+        _bridge_request(
+            "POST",
+            "/poll/send",
+            json={
+                "chat_jid": target,
+                "question": question,
+                "options": choices,
+                "selectable_count": selectable_count,
+            },
+        )
+    )
+    return {"success": True, "message": result.get("message") or "Poll sent", **_sent_info(result)}
+
+
 def get_poll_results(message_id: str, chat_jid: str) -> dict[str, Any]:
     """Tally of a native WhatsApp poll seen by the bridge (question, options, votes)."""
     message_id, chat_jid = (message_id or "").strip(), (chat_jid or "").strip()

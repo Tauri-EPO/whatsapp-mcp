@@ -684,12 +684,12 @@ Why this matters: an agent that reads any group or forwarded message is reading
 attacker-controlled text. Told "never send without approval", it is one prompt
 injection away from sending. With read-only on there is no send tool to call.
 
-**Blocked** (27 tools / 24 endpoints): `send_message`, `send_file`,
-`send_audio_message`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`,
+**Blocked** (28 tools / 25 endpoints): `send_message`, `send_file`,
+`send_audio_message`, `send_poll`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`,
 `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`,
 `manage_group_participants`, `update_group`, `get_group_invite_link`,
 `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `create_group`, `test_webhook`,
-`set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name`; on the bridge `/api/send`, `/api/react`,
+`set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name`; on the bridge `/api/send`, `/api/poll/send`, `/api/react`,
 `/api/typing`, `/api/chat/archive`, `/api/chat/delete`, `/api/block`, `/api/chat/label`, `/api/mark-read`, `/api/delete`, `/api/delete-for-me`, `/api/edit`, `/api/forward`,
 `/api/group/participants`, `/api/group/subject`, `/api/group/invite`,
 `/api/group/leave`, `/api/media/purge`, `/api/history`, `/api/group/create`, `/api/webhook/test`,
@@ -1878,9 +1878,9 @@ are positive, the smaller limit applies. Runtime `0` or `null` cannot lift an en
 cap; runtime may impose a limit where env has none. The minimum interval is a
 floor: the larger env/runtime delay applies. GET settings labels the binding
 value's source as `env`, `runtime` or `default`.
-These limits cover `/api/send` (text/file/audio), `/api/forward` and group
-participant additions (one reservation per added participant). `/api/poll` is a
-read-only results endpoint; there is currently no outbound poll-creation route.
+These limits cover `/api/send` (text/file/audio), `/api/forward`, `/api/poll/send`
+(one reservation per poll) and group participant additions (one reservation per
+added participant). `/api/poll` stays the read-only results endpoint.
 `dry_run:true` on `/api/send` validates the target and path without sending or
 consuming budget. Denied requests consume no budget. Typing, history sync,
 archive/labels and other group management stay outside the budget.

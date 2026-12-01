@@ -12,7 +12,7 @@ reason: "quota"` and a subsequent read streams without retaining a cache copy.
 Local paths keep their existing behavior. See
 [Media storage backends](CONFIGURATION.md#media-storage-backends).
 
-With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
+With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_poll`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
 
 `WHATSAPP_ALLOW_TOOLS` / `WHATSAPP_DENY_TOOLS` cut the same way by name: the allow-list is exhaustive (only what it names is offered), the deny-list wins over it, and read-only wins over both. The names to use are the tool names on this page. Both variables go to both processes: the bridge maps the names to the endpoints those tools call and answers `403` on the rest. See [Per-tool allow/deny](CONFIGURATION.md#per-tool-allowdeny).
 
@@ -1126,13 +1126,13 @@ case `success` stays `true`, the result keeps `message_id` and `chat_jid`, and
 the recipient already received it. Archive-dependent calls such as
 `get_message_context` or `edit_message` may not find that row. The bridge logs
 one ERROR with its ID and chat and increments its store-failure counter. This
-applies to `send_message`, `send_file` and `send_audio_message`.
+applies to `send_message`, `send_file`, `send_audio_message` and `send_poll`.
 
 Inbound quoted replies are stored automatically. The `quoted_message_id` field in each message returned by `list_messages` indicates which message it is replying to (or `null` for non-replies).
 
 #### Phone numbers
 
-The formatting and registered-number lookup rules apply to `send_message`, `send_file`, `send_audio_message` and the destination of `forward_message`.
+The formatting and registered-number lookup rules apply to `send_message`, `send_file`, `send_audio_message`, `send_poll` and the destination of `forward_message`.
 
 - **Format.** Use the country code first: `5511999999999`. A bare number of 7–15 ASCII digits may contain one leading `+`, ASCII space/tab, `-`, `.`, `(`, `)`, spaces U+00A0/U+202F/U+2007/U+2009, format marks U+200B/U+200E/U+200F/U+202A/U+202C/U+2066/U+2067/U+2068/U+2069/U+FEFF, and dashes U+2010/U+2011/U+2012/U+2013/U+2014. Only those separators are removed before the allow-list check and send; other characters are not accepted as separators. Letters and wildcards are not phone numbers. A normalized number longer than 15 digits is refused with `invalid_argument`; use a full JID for a legacy group ID. Existing short digit-only recipients are still checked with WhatsApp. Digit-like strings such as `192.168.1.100` and `2026-10-07` normalize to digits and are also checked with WhatsApp.
 - **Full JIDs keep their user spelling.** Chat targets have their outer whitespace trimmed and their server lowercased; device-suffixed chat targets are refused with `invalid_argument`. A formatted full phone JID such as `+55 11 99999-9999@s.whatsapp.net` keeps its user separators, even though contact lookup accepts that formatting. Prefer a digits-only phone JID; group and `@lid` users retain their spelling. Configuration entries remain literal: list digits or full JIDs, without recipient separators.
@@ -1431,6 +1431,21 @@ a paired Business account.
 Show the "typing…" indicator (`is_typing=true`, default) or clear it. WhatsApp clears it on its own after a few seconds or when a message is sent. **Parameters:** `chat_jid`, `is_typing` (optional).
 
 All five honour `WHATSAPP_ALLOWED_CHATS` in the MCP server and again in the bridge (403).
+
+### `send_poll`
+
+Create a native WhatsApp poll. A successful call is stored as `media_type = "poll"`, so `list_messages` shows it and `get_poll_results` can tally votes with the returned `message_id` and `chat_jid`.
+
+**Parameters:**
+
+- `chat_jid` (required): same destinations and [phone formatting](#phone-numbers) as `send_message`
+- `question` (required): the question, at most 255 characters after trimming
+- `options` (required): 2 to 12 distinct choices. Each choice is trimmed, must be non-empty, and is at most 100 characters. Duplicates after trimming are refused. Comparison is case-sensitive
+- `selectable_count` (optional, default `1`): how many options one voter may select. `1` is a single choice. A value from `2` up to the number of options allows multiple selections. `0` and anything larger than the option list are refused
+
+The call uses the same bearer auth, chat allow-list and send budget as `send_message`: one reservation per poll. A `rate_limited` error means stop and report to the operator. A group that only admins may post in returns `group_admin_required` and does not keep the reservation. A successful send whose archive row could not be written still returns `success` with a warning in `message`; do not send the poll again.
+
+Hidden and refused in read-only mode, and subject to `WHATSAPP_ALLOW_TOOLS` / `WHATSAPP_DENY_TOOLS` under the name `send_poll`.
 
 ### `get_poll_results`
 

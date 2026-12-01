@@ -173,7 +173,8 @@ whatsapp-mcp/
 │   ├── media_retry_cooldown.go # per-message cooldown after a failed media retry, so the phone is not asked again at once
 │   ├── media_purge.go          # POST /api/media/purge: drop cached files by (id, chat) or criteria, rows untouched
 │   ├── instance_lock.go        # one bridge per store (flock / LockFileEx)
-│   ├── polls.go                # native polls: creation, votes, /api/poll
+│   ├── poll_send.go            # POST /api/poll/send: BuildPollCreation, send budget, archive media_type poll
+│   ├── polls.go                # native polls: votes, tally, GET /api/poll
 │   ├── group_members.go        # /api/group/members
 │   ├── group_members_store.go  # group_members table: rosters cached per group
 │   ├── group_events.go         # GroupInfo join/leave/promote/demote + the paced roster refresh
