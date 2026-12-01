@@ -214,6 +214,11 @@ class TestWrapPayload:
             "chat_jid": "1@s.whatsapp.net",
         }
 
+    def test_content_display_is_delimited_like_content(self):
+        row = {"content_display": "@Eve look", "name": "Eve"}
+        assert wrapped(row)["content_display"] == f"{OPEN_TAG}@Eve look{CLOSE_TAG}"
+        assert wrapped(row)["name"] == "Eve"
+
     def test_identifiers_are_untouched(self):
         payload = {
             "items": [{"content": "hi", "chat_jid": "1@s.whatsapp.net", "timestamp": "2026-09-04T10:00:00"}],

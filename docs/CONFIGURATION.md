@@ -205,6 +205,9 @@ retains `@lid` and must not be treated as a phone number. Reactions include
 `reaction_to_message_id` within `chat` and `reaction_removed` (true for removal,
 false when adding a reaction); a removal carries an empty `text`.
 `stored: false` means archive persistence failed; do not attempt a media lookup.
+When the message mentions someone, `mentions_me` is true if this account was
+mentioned and `mentions` lists `jid`, `phone`, `lid`, `name` and `is_me`.
+Both are absent when there is no mention. `text` is unchanged.
 `media_reference` is present only for stored media messages; it does not assert that
 bytes are cached. Use the authenticated MCP media resource or download tool to fetch
 them. Synthetic events omit message identity fields and carry `stored: false`.
@@ -1607,7 +1610,11 @@ enabling a feed below does not enable another namespace.
 Every forwarded message is one `POST` with a JSON body: `sender`, `content`,
 `chatJID`, `isFromMe`, `messageId`, the `quoted*` fields and `mentionedJids`
 when the message has them, and for an image `mediaType`, `mimeType`,
-`mediaFilename` and `mediaBase64`. Reactions arrive as their own event
+`mediaFilename` and `mediaBase64`. `mentionsMe` is `true` when this account
+was one of those mentions and is absent otherwise. `mentions` lists each one
+as `jid`, `phone`, `lid`, `name` and `isMe` when the local store knows them,
+beside the unchanged `mentionedJids` strings. `content` stays the stored text,
+including a raw `@` LID. Reactions arrive as their own event
 ([TOOLS.md](TOOLS.md#send_reaction)).
 
 Filled event/group invitations, product/order and payment messages, list/button

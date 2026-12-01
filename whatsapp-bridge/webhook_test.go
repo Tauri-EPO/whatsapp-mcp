@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"testing"
+
+	"go.mau.fi/whatsmeow/types"
 )
 
 // TestMain keeps host-level opt-out configuration from silently changing tests
@@ -131,7 +133,7 @@ func TestSendWebhookWithMessageIDSerializesID(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv("WEBHOOK_URL", srv.URL)
-	newTestWebhook().SendWebhookWithMessageID("123@s.whatsapp.net", "hi", "123@s.whatsapp.net", false, "", "", "", nil, nil, "3EB0F00D", true)
+	newTestWebhook().SendWebhookWithMessageID("123@s.whatsapp.net", "hi", "123@s.whatsapp.net", false, "", "", "", nil, nil, "3EB0F00D", true, webhookMentionView{})
 
 	if payload.MessageID != "3EB0F00D" {
 		t.Fatalf("messageId = %q, want %q", payload.MessageID, "3EB0F00D")
@@ -155,6 +157,7 @@ func TestSendWebhookWithMediaDisabledSendsNothing(t *testing.T) {
 		"123@s.whatsapp.net", "", "123@s.whatsapp.net", false,
 		"", "", "", nil, nil,
 		"message-id", "image", "image/jpeg", "missing.jpg", []byte("image bytes"), true,
+		webhookMentionView{},
 	)
 
 	if received {
@@ -355,5 +358,94 @@ func TestSendWebhookSerializesNativeMentionAndQuotedOrigin(t *testing.T) {
 	}
 	if len(payload.MentionedJIDs) != 1 || payload.MentionedJIDs[0] != "491510000001@s.whatsapp.net" {
 		t.Fatalf("mentionedJids = %#v", payload.MentionedJIDs)
+	}
+	if payload.MentionsMe || len(payload.Mentions) != 0 {
+		t.Fatalf("resolved mentions = %#v mentionsMe=%v", payload.Mentions, payload.MentionsMe)
+	}
+}
+
+func TestResolveWebhookMentions(t *testing.T) {
+	const ownerLID = "100000000000001"
+	const ownerPhone = "5511999999999"
+	alt := func(jid types.JID) types.JID {
+		if jid.User == ownerLID {
+			return types.NewJID(ownerPhone, types.DefaultUserServer)
+		}
+		return types.EmptyJID
+	}
+	nameOf := func(jid types.JID) string {
+		switch jid.User {
+		case ownerPhone:
+			return "Eve\u202e"
+		case "5511888888888":
+			return "5511888888888"
+		default:
+			return ""
+		}
+	}
+	me, items := resolveWebhookMentions([]string{
+		ownerLID + "@lid",
+		ownerLID + "@lid",
+		"5511888888888@s.whatsapp.net",
+		"not a jid",
+		"120363000000000001@g.us",
+	}, ownerPhone, ownerLID, alt, nameOf)
+	if !me {
+		t.Fatal("mentionsMe = false")
+	}
+	if len(items) != 2 {
+		t.Fatalf("len(mentions) = %d, want 2", len(items))
+	}
+	if items[0].JID != ownerPhone+"@s.whatsapp.net" || items[0].Phone != ownerPhone || items[0].LID != ownerLID || items[0].Name != "Eve" || !items[0].IsMe {
+		t.Fatalf("owner mention = %#v", items[0])
+	}
+	if items[1].IsMe || items[1].Name != "" || items[1].Phone != "5511888888888" || items[1].JID != "5511888888888@s.whatsapp.net" {
+		t.Fatalf("other mention = %#v", items[1])
+	}
+
+	me, items = resolveWebhookMentions([]string{ownerLID + "@lid"}, "", ownerLID, nil, nil)
+	if !me || len(items) != 1 || items[0].JID != ownerLID+"@lid" || items[0].Phone != "" || !items[0].IsMe {
+		t.Fatalf("unmapped owner = me:%v %#v", me, items)
+	}
+	me, items = resolveWebhookMentions([]string{ownerLID + "@lid"}, "", "", nil, nil)
+	if me || len(items) != 1 || items[0].IsMe {
+		t.Fatalf("unknown owner = me:%v %#v", me, items)
+	}
+}
+
+func TestSendWebhookSerializesResolvedMention(t *testing.T) {
+	var payload WebhookPayload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { _ = r.Body.Close() }()
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode webhook payload: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("WEBHOOK_URL", srv.URL)
+	view := webhookMentionView{Me: true, Items: []webhookMention{{
+		JID:   "5511999999999@s.whatsapp.net",
+		Phone: "5511999999999",
+		LID:   "100000000000001",
+		Name:  "Eve",
+		IsMe:  true,
+	}}}
+	newTestWebhook().SendWebhookWithMessageID(
+		"5511888888888@s.whatsapp.net", "@100000000000001", "120363000000000001@g.us", false,
+		"", "", "", nil, []string{"100000000000001@lid"}, "FAKE-MESSAGE-ID", true, view,
+	)
+	if !payload.MentionsMe {
+		t.Fatal("mentionsMe = false")
+	}
+	if len(payload.MentionedJIDs) != 1 || payload.MentionedJIDs[0] != "100000000000001@lid" {
+		t.Fatalf("mentionedJids = %#v", payload.MentionedJIDs)
+	}
+	if payload.Content != "@100000000000001" {
+		t.Fatalf("content = %q", payload.Content)
+	}
+	if len(payload.Mentions) != 1 || payload.Mentions[0].Phone != "5511999999999" || payload.Mentions[0].Name != "Eve" || !payload.Mentions[0].IsMe {
+		t.Fatalf("mentions = %#v", payload.Mentions)
 	}
 }

@@ -40,66 +40,62 @@ def test_legacy_archive_has_unknown_forwarding(paired_dbs):
     assert all(r["forwarding_score"] is None and not r["forwarded"] and not r["frequently_forwarded"] for r in rows)
 
 
-@pytest.mark.parametrize("length", [0, 1, 15, 19, 21])
+# 21 values is the complete projection, with mentions last. The extra value
+# keeps a refused slice longer than every length the reader accepts.
+_PROJECTION = (
+    "2026-11-01 00:00:00+00:00",
+    "5511999999999",
+    "Alice",
+    "text",
+    False,
+    "5511999999999@s.whatsapp.net",
+    "LEGACY",
+    "",
+    None,
+    None,
+    None,
+    False,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    "100000000000001",
+    "extra",
+)
+
+
+@pytest.mark.parametrize("length", [0, 1, 15, 19, 22])
 def test_malformed_projection_is_refused(length):
-    row = (
-        "2026-11-01 00:00:00+00:00",
-        "5511999999999",
-        "Alice",
-        "text",
-        False,
-        "5511999999999@s.whatsapp.net",
-        "BAD",
-        "",
-        None,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    row = (*row, None)  # 20 columns is now the complete edit + forwarding projection.
     with pytest.raises(ValueError):
-        whatsapp._row_to_message(row[:length])
+        whatsapp._row_to_message(_PROJECTION[:length])
 
 
-@pytest.mark.parametrize("length", [16, 17, 18, 20])
+@pytest.mark.parametrize("length", [16, 17, 18, 20, 21])
 def test_known_projection_versions(length):
-    row = (
-        "2026-11-01 00:00:00+00:00",
-        "5511999999999",
-        "Alice",
-        "text",
-        False,
-        "5511999999999@s.whatsapp.net",
-        "LEGACY",
-        "",
-        None,
-        None,
-        None,
-        False,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    message = whatsapp._row_to_message((*row, None, None)[:length])
+    message = whatsapp._row_to_message(_PROJECTION[:length])
     assert message.id == "LEGACY"
     assert message.forwarding_score is None
     assert message.edited_at is None and message.original_content is None
+    if length == 21:
+        assert message.mentions == "100000000000001"
+    else:
+        assert message.mentions is None
 
 
 @pytest.mark.parametrize(
     "missing",
-    [(), ("sender_server",), ("location",), ("forwarding_score",), ("sender_server", "location", "forwarding_score")],
+    [
+        (),
+        ("sender_server",),
+        ("location",),
+        ("forwarding_score",),
+        ("mentions",),
+        ("sender_server", "location", "forwarding_score"),
+    ],
 )
 def test_projection_schema_is_probed_once(paired_dbs, missing):
     with paired_dbs.messages() as conn:
@@ -113,7 +109,7 @@ def test_projection_schema_is_probed_once(paired_dbs, missing):
         conn.set_trace_callback(observed.append)
         for _ in range(2):
             columns = whatsapp.message_columns(conn.cursor())
-            for column in ("sender_server", "location", "forwarding_score"):
+            for column in ("sender_server", "location", "forwarding_score", "mentions"):
                 assert (f"messages.{column}" in columns) is (column not in missing)
         assert observed.count("PRAGMA table_info(messages)") == 1
         assert observed.count("PRAGMA main.schema_version") == 2

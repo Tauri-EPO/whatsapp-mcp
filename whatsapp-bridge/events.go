@@ -400,8 +400,24 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// tools, but message handling never blocks on a disabled outbound webhook.
 	forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
 	shouldForward := forwardLegacy && !bareContentEnvelope(ex.inner, content)
+	// Local only, and only when a receiver will actually be handed the event.
+	mentionView := webhookMentionView{}
+	if forwardRuntime != nil || shouldForward {
+		mentionView = b.webhookMentionView(mentionedJIDs)
+	}
 	if !bareContentEnvelope(ex.inner, content) {
-		b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{MessageID: msg.Info.ID, Chat: chatJID, Sender: storedSenderJID, Type: mediaType, Text: content, Timestamp: msgTimestamp, FromMe: msg.Info.IsFromMe, Stored: stored})
+		b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{
+			MessageID:  msg.Info.ID,
+			Chat:       chatJID,
+			Sender:     storedSenderJID,
+			Type:       mediaType,
+			Text:       content,
+			Timestamp:  msgTimestamp,
+			FromMe:     msg.Info.IsFromMe,
+			Stored:     stored,
+			MentionsMe: mentionView.Me,
+			Mentions:   mentionView.runtime(),
+		})
 	}
 
 	// A message that was not stored has no row for downloadMedia to find: a
@@ -485,9 +501,10 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				sender, content, chatJID, msg.Info.IsFromMe,
 				quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs,
 				msg.Info.ID, mediaType, imageMimeType, filename, imageData, stored,
+				mentionView,
 			)
 		} else {
-			b.Webhook.SendWebhookWithMessageID(sender, content, chatJID, msg.Info.IsFromMe, quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs, msg.Info.ID, stored)
+			b.Webhook.SendWebhookWithMessageID(sender, content, chatJID, msg.Info.IsFromMe, quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs, msg.Info.ID, stored, mentionView)
 		}
 	}
 

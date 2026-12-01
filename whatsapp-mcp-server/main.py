@@ -93,6 +93,7 @@ from whatsapp import (
     attach_message_notes,
     fetch_media_notes,
     fetch_sender_identities,
+    mention_directory_for,
     msg_to_dict,
     page_size,
     prefetch_sender_names,
@@ -905,6 +906,10 @@ def list_messages(
     Reach for those whenever you are reading to analyse rather than to display.
 
     Each message includes sender_display showing "Name (phone)" for easy identification.
+    mentions_me is true when this account was @-mentioned. mentioned_jids, when
+    the message names someone, gives each mention as jid, phone, lid, name and
+    is_me. content stays as stored; content_display shows a saved name, or the
+    phone in place of an @LID, when one is known.
     is_context=true marks a row returned as a neighbour of a hit, not as a hit
     of this page. Neighbours are not checked against the hit filters or counted
     in limit; they may match and return as hits on another page. The marker
@@ -1008,15 +1013,18 @@ def list_messages(
                  when unlisted, so shortened text is never passed off as whole.
         omit_nulls: Drop keys that carry nothing (null, false, empty text, empty
                  notes) instead of serialising them. Combines with fields.
-        max_content_chars: Cut `content` and `original_content` to this many characters,
-                 marking content_truncated or original_content_truncated respectively.
+        max_content_chars: Cut `content`, `original_content` and `content_display`
+                 to this many characters, marking content_truncated,
+                 original_content_truncated or content_display_truncated.
                  Use it to skim long messages; re-read the
                  chat without it (or with get_message_context) for the full text.
         mentions_me: Only messages that mentioned you (the WhatsApp @-mention,
                  matched on both spellings of your own account, not a text
                  search). This is how you find what a group actually addressed
                  to you: bridge_status(detail=true) → owner says who "you" is here. Needs a
-                 paired bridge.
+                 paired bridge. Every returned row also carries mentions_me, filled
+                 from that same local identity; a row stays readable when the
+                 identity is unknown and then reports mentions_me false.
         count_only: Return {"count": N} for exactly these filters and no rows —
                  the cheap way to size a job before pulling it. Combining it with
                  fields, cursor or page is an error; limit and the row-shaping
@@ -1274,6 +1282,8 @@ def list_unread(
     neither is the status feed ("status@broadcast"): a status post is a
     broadcast nobody is waiting on. Read it with
     list_messages(chat_jid="status@broadcast") when you want it.
+    Each message uses the list_messages shape, including mentions_me and
+    mentioned_jids.
 
     Busy accounts are dominated by group chatter nobody reads: pass
     exclude_groups=True to see only direct conversations, and max_age_days to
@@ -1300,8 +1310,9 @@ def list_unread(
                 available in list_messages. An unknown name is an error listing
                 the valid ones
         omit_nulls: Drop message keys that carry nothing (null, false, empty text)
-        max_content_chars: Cut content/original_content, setting their respective
-                content_truncated/original_content_truncated flags
+        max_content_chars: Cut content, original_content and content_display,
+                setting content_truncated, original_content_truncated or
+                content_display_truncated
         count_only: Return {"count": N, "chats_with_unread": N} over every matching
                 chat — limit_chats/limit_per_chat and the shaping arguments do not
                 apply, and no message row is read. Combining it with fields is an error.
@@ -1726,7 +1737,8 @@ def get_message_context(
 
     Messages use the same shape as list_messages (including media_type, filename,
     sha256, edited_at, original_content, forwarded, frequently_forwarded,
-    forwarding_score and the notes recorded for media messages). The same compact-read
+    forwarding_score, mentions_me, mentioned_jids, content_display and the notes
+    recorded for media messages). The same compact-read
     arguments shape them. There is no count_only here: this tool returns one
     window, whose size you already gave as before/after.
     There is no is_context field: the anchor, before and after rows are already
@@ -1741,8 +1753,9 @@ def get_message_context(
         fields: Keep only these keys on each row; an unknown name is an error
                 listing the valid ones
         omit_nulls: Drop keys that carry nothing (null, false, empty text, empty notes)
-        max_content_chars: Cut content/original_content, setting their respective
-                content_truncated/original_content_truncated flags
+        max_content_chars: Cut content, original_content and content_display,
+                setting content_truncated, original_content_truncated or
+                content_display_truncated
     """
     validate_fields(fields)
     context = whatsapp_get_message_context(message_id, before, after, chat_jid or None)
@@ -1750,12 +1763,13 @@ def get_message_context(
     window = [context.message, *context.before, *context.after]
     notes = fetch_media_notes(window)
     identities = fetch_sender_identities(window)
+    mentions = mention_directory_for(window)
     prefetch_sender_names(window)
 
     # One conversion and one message-notes query for the whole window; the three
     # slices are cut afterwards.
     window = [context.message, *context.before, *context.after]
-    rows = [msg_to_dict(m, notes=notes, identities=identities) for m in window]
+    rows = [msg_to_dict(m, notes=notes, identities=identities, mention_users=mentions) for m in window]
     attach_message_notes(rows)
     shaped = shape_rows(rows, fields, omit_nulls, max_content_chars)
     before_end = 1 + len(context.before)

@@ -78,6 +78,11 @@ def store(tmp_path, monkeypatch):
             "INSERT INTO whatsmeow_device VALUES (?, ?)",
             (f"{OWNER_PHONE}.0:23@s.whatsapp.net", f"{OWNER_LID}:23@lid"),
         )
+        c.execute(
+            "INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name, push_name, business_name)"
+            " VALUES ('me', ?, NULL, 'Eve', NULL, NULL)",
+            (f"{OWNER_PHONE}@s.whatsapp.net",),
+        )
     monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(messages_db))
     monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(whatsmeow_db))
     whatsapp._reset_schema_cache()
@@ -626,3 +631,127 @@ def test_a_reply_under_one_spelling_answers_a_mention_under_the_other(store, bri
     again = main.list_unanswered(include_group_mentions=True)
     alice = next(item for item in again["items"] if item["jid"] == ALICE)
     assert alice["mention"] is True and alice["mention_message_id"] == "al3"
+
+
+def _row(page, message_id):
+    return next(item for item in page["items"] if item["id"] == message_id)
+
+
+def test_a_group_mention_of_this_account_is_named_on_the_row(store, bridge_down):
+    """The stored text stays, and the row says who the @LID is."""
+    page = main.list_messages(chat_jid=TEAM, include_context=False)
+    row = _row(page, "t1")
+    assert row["content"] == f"Alice chegou! @{OWNER_LID}"
+    assert row["mentions_me"] is True
+    assert row["content_display"] == "Alice chegou! @Eve"
+    assert row["mentioned_jids"] == [
+        {
+            "jid": f"{OWNER_PHONE}@s.whatsapp.net",
+            "phone": OWNER_PHONE,
+            "lid": OWNER_LID,
+            "name": "Eve",
+            "is_me": True,
+        }
+    ]
+    phone = _row(main.list_messages(chat_jid=FAMILY, include_context=False), "f2")
+    assert phone["mentions_me"] is True
+    assert phone["content_display"] == f"o que acha desse, @{OWNER_PHONE} ?".replace(f"@{OWNER_PHONE}", "@Eve")
+    assert phone["mentioned_jids"][0]["phone"] == OWNER_PHONE
+    assert phone["mentioned_jids"][0]["is_me"] is True
+
+    context = main.get_message_context(TEAM, "t1", before=0, after=0)
+    assert context["message"]["mentions_me"] is True
+    assert context["message"]["mentioned_jids"][0]["name"] == "Eve"
+    unread = main.list_unread(chat_jid=TEAM)
+    hit = next(item for item in unread["chats"][0]["messages"] if item["id"] == "t1")
+    assert hit["mentions_me"] is True
+    assert hit["mentioned_jids"][0]["lid"] == OWNER_LID
+
+    projected = main.list_messages(
+        chat_jid=TEAM,
+        include_context=False,
+        fields=["id", "mentions_me", "mentioned_jids", "content_display"],
+    )
+    assert "error" not in projected
+    assert _row(projected, "t1")["mentions_me"] is True
+    refused = main.list_messages(include_context=False, fields=["mentioned"])
+    assert refused["error"]["code"] == "invalid_argument"
+
+
+def test_someone_elses_mention_is_not_this_account(store, bridge_down):
+    page = main.list_messages(chat_jid=QUIET, include_context=False)
+    row = _row(page, "q1")
+    assert row["mentions_me"] is False
+    assert row["content"] == "@5511777777777 tudo bem?"
+    assert row["content_display"] is None
+    assert row["mentioned_jids"] == [
+        {
+            "jid": "5511777777777@s.whatsapp.net",
+            "phone": "5511777777777",
+            "lid": None,
+            "name": None,
+            "is_me": False,
+        }
+    ]
+    compact = main.list_messages(chat_jid=QUIET, include_context=False, omit_nulls=True)
+    quiet = _row(compact, "q2")
+    assert "mentions_me" not in quiet
+    assert "mentioned_jids" not in quiet
+    assert "content_display" not in quiet
+    named = _row(compact, "q1")
+    assert "mentions_me" not in named
+    assert named["mentioned_jids"][0]["is_me"] is False
+
+
+def test_a_lid_mention_resolves_to_the_saved_name(store, bridge_down):
+    bob_lid = "100000000000006"
+    bob_phone = "5511777777777"
+    with sqlite3.connect(whatsapp.WHATSMEOW_DB_PATH) as c:
+        c.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", (bob_lid, bob_phone))
+        c.execute(
+            "INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name, push_name, business_name)"
+            " VALUES ('me', ?, 'Bob', 'Bob', NULL, NULL)",
+            (f"{bob_phone}@s.whatsapp.net",),
+        )
+    with sqlite3.connect(store) as c:
+        c.execute(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, mentions)"
+            " VALUES ('q3', ?, 'x', ?, ?, 0, ?)",
+            (QUIET, f"@{bob_lid} ok", _stamp(days=1), bob_lid),
+        )
+    whatsapp._reset_name_cache()
+    row = _row(main.list_messages(chat_jid=QUIET, include_context=False), "q3")
+    assert row["mentions_me"] is False
+    assert row["content"] == f"@{bob_lid} ok"
+    assert row["content_display"] == "@Bob ok"
+    assert row["mentioned_jids"][0]["jid"] == f"{bob_phone}@s.whatsapp.net"
+    assert row["mentioned_jids"][0]["phone"] == bob_phone
+    assert row["mentioned_jids"][0]["lid"] == bob_lid
+    assert row["mentioned_jids"][0]["name"] == "Bob"
+    assert row["mentioned_jids"][0]["is_me"] is False
+
+
+def test_a_mention_name_is_cleaned_before_display(store, bridge_down):
+    with sqlite3.connect(whatsapp.WHATSMEOW_DB_PATH) as c:
+        c.execute(
+            "UPDATE whatsmeow_contacts SET full_name = ? WHERE their_jid = ?",
+            ("Eve\u202e", f"{OWNER_PHONE}@s.whatsapp.net"),
+        )
+    whatsapp._reset_name_cache()
+    row = _row(main.list_messages(chat_jid=TEAM, include_context=False), "t1")
+    assert row["mentioned_jids"][0]["name"] == "Eve"
+    assert "\u202e" not in row["content_display"]
+
+
+def test_rows_stay_readable_when_this_account_is_unknown(store, tmp_path, monkeypatch, bridge_down):
+    monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(tmp_path / "absent.db"))
+    whatsapp._reset_owner_cache()
+    whatsapp._reset_name_cache()
+    page = main.list_messages(chat_jid=TEAM, include_context=False)
+    assert "error" not in page
+    row = _row(page, "t1")
+    assert row["mentions_me"] is False
+    assert row["content"] == f"Alice chegou! @{OWNER_LID}"
+    assert isinstance(row["mentioned_jids"], list)
+    refused = main.list_messages(mentions_me=True, include_context=False)
+    assert refused["error"]["code"] == "bridge_unavailable"
