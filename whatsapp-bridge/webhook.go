@@ -511,13 +511,7 @@ func (view webhookMentionView) runtime() []runtimeMention {
 	}
 	out := make([]runtimeMention, len(view.Items))
 	for i, item := range view.Items {
-		out[i] = runtimeMention{
-			JID:   item.JID,
-			Phone: item.Phone,
-			LID:   item.LID,
-			Name:  item.Name,
-			IsMe:  item.IsMe,
-		}
+		out[i] = runtimeMention(item)
 	}
 	return out
 }
