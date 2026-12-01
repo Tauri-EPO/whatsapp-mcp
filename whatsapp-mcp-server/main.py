@@ -244,6 +244,9 @@ from whatsapp import (
     send_message as whatsapp_send_message,
 )
 from whatsapp import (
+    send_poll as whatsapp_send_poll,
+)
+from whatsapp import (
     send_reaction as whatsapp_send_reaction,
 )
 from whatsapp import (
@@ -2300,6 +2303,40 @@ def send_typing(chat_jid: str, is_typing: bool = True) -> dict[str, Any]:
         is_typing: True to show typing, False to clear (default True)
     """
     return whatsapp_send_typing(chat_jid, is_typing)
+
+
+@mcp.tool(annotations=_writes("Send poll", destructive=True, idempotent=False, open_world=True))
+@tool_errors
+@mutating_tool
+def send_poll(
+    chat_jid: str,
+    question: str,
+    options: list[str],
+    selectable_count: int = 1,
+) -> dict[str, Any]:
+    """Create a native WhatsApp poll in a chat or group.
+
+    The poll shows up in list_messages as media_type "poll". get_poll_results
+    tallies votes against the message_id this call returns.
+
+    Args:
+        chat_jid: Phone number with country code (a leading + and the separators
+                  listed in docs/TOOLS.md are accepted), a direct-chat JID or a
+                  group JID
+        question: The poll question, at most 255 characters
+        options: 2 to 12 distinct choices, each at most 100 characters
+        selectable_count: How many options a voter may select. 1 is a single
+                          choice (the default). A larger value, up to the number
+                          of options, allows multiple selections
+
+    Returns:
+        {"success": true, "message": ..., "message_id": ..., "chat_jid": ..., "timestamp": ...}.
+        Keep message_id + chat_jid so get_poll_results can tally this poll.
+        A rate_limited error means stop and report to the operator instead of retrying.
+        A successful send whose archive row could not be written still returns
+        success with a warning in message; do not send the poll again.
+    """
+    return whatsapp_send_poll(chat_jid, question, options, selectable_count)
 
 
 @mcp.tool(annotations=_reads("Get poll results", open_world=False))

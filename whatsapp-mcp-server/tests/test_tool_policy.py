@@ -34,6 +34,7 @@ EXPECTED_MUTATING = {
     "delete_chat",
     "block_contact",
     "send_message",
+    "send_poll",
     "send_file",
     "send_audio_message",
     "send_reaction",
@@ -292,6 +293,7 @@ class TestCallTimeDenial:
         ("call"),
         [
             lambda: main.send_message("5511999999999@s.whatsapp.net", "hi"),
+            lambda: main.send_poll("5511999999999@s.whatsapp.net", "Almoço?", ["Pizza", "Sushi"]),
             lambda: main.send_file("5511999999999@s.whatsapp.net", "/tmp/x.png"),
             lambda: main.send_audio_message("5511999999999@s.whatsapp.net", "/tmp/x.ogg"),
             lambda: main.send_reaction("5511999999999@s.whatsapp.net", "MSG1", "👍"),

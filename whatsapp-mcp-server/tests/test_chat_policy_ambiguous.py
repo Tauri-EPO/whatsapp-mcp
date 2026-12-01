@@ -74,6 +74,7 @@ TOOL_CALLS = [
     ("send_audio_message", lambda target: (target, "/fake/sample.ogg")),
     ("send_reaction", lambda target: (target, "MSG1", "")),
     ("send_typing", lambda target: (target, True)),
+    ("send_poll", lambda target: (target, "Almoço?", ["Pizza", "Sushi"], 1)),
     ("archive_chat", lambda target: (target, True)),
     ("delete_chat", lambda target: (target, False, True)),
     ("update_group", lambda target: (target, "Example")),

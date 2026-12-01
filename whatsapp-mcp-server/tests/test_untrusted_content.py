@@ -121,6 +121,7 @@ EXPECTED_TRUSTED = {
     "snooze",
     "purge_media",
     "send_message",
+    "send_poll",
     "send_file",
     "send_audio_message",
     "send_reaction",
