@@ -1380,11 +1380,17 @@ def msg_to_dict(
     # content_display are null when the message names nobody or nothing in the
     # text can be shown more clearly, so a plain row does not grow a list.
     users = _mention_users(message.mentions)
-    directory = {user: dict(entry) for user, entry in (mention_users or {}).items()}
-    missing = [user for user in users if user not in directory]
-    if missing:
-        directory.update(mention_directory(missing))
-    entries = [directory[user] for user in users if user in directory]
+    entries: list[Mapping[str, Any]] = []
+    if users:
+        shared = mention_users or {}
+        missing = [user for user in users if user not in shared]
+        resolved = mention_directory(missing) if missing else {}
+        for user in users:
+            entry = shared.get(user)
+            if entry is None:
+                entry = resolved.get(user)
+            if entry is not None:
+                entries.append(entry)
     row["mentions_me"] = any(bool(entry.get("is_me")) for entry in entries)
     row["mentioned_jids"] = [_mentioned_jid(entry) for entry in entries] or None
     row["content_display"] = _content_display(message.content, entries)

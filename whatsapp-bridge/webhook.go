@@ -516,28 +516,58 @@ func (view webhookMentionView) runtime() []runtimeMention {
 	return out
 }
 
-// webhookMentionView resolves raw mention JIDs without leaving the machine.
-// An unpaired client still returns a jid and, when the user matches the
-// owner, mentionsMe; a lookup that cannot run does not drop the event.
+// webhookMentionView reports whether this account was mentioned. Saved names
+// and phone numbers resolved from a LID are attached only when
+// WHATSAPP_WEBHOOK_RESOLVE_MENTIONS is on; the default leaves the previous
+// payload (raw mentionedJids plus mentionsMe) and does not read the contact
+// store or the LID map for those mentions.
 func (b *Bridge) webhookMentionView(raw []string) webhookMentionView {
 	if b == nil || len(raw) == 0 {
 		return webhookMentionView{}
 	}
 	client := b.currentClient()
-	phone, lid := types.EmptyJID, types.EmptyJID
-	var alt func(types.JID) types.JID
-	var nameOf func(types.JID) string
+	phone, lid := "", ""
 	if client != nil {
 		ctx := b.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		phone, lid = clientIdentity(client)(ctx)
+		phoneJID, lidJID := clientIdentity(client)(ctx)
+		phone, lid = phoneJID.User, lidJID.User
+	}
+	if !b.WebhookResolveMentions {
+		return webhookMentionView{Me: mentionTargetsOwner(raw, phone, lid)}
+	}
+	var alt func(types.JID) types.JID
+	var nameOf func(types.JID) string
+	if client != nil {
 		alt = storeAltJID(client)
 		nameOf = storeContactName(client)
 	}
-	me, items := resolveWebhookMentions(raw, phone.User, lid.User, alt, nameOf)
+	me, items := resolveWebhookMentions(raw, phone, lid, alt, nameOf)
 	return webhookMentionView{Me: me, Items: items}
+}
+
+// mentionTargetsOwner is the default mentionsMe check: the raw mention user
+// equals this account's phone or LID. It does not resolve anyone else.
+func mentionTargetsOwner(raw []string, ownerPhone, ownerLID string) bool {
+	if ownerPhone == "" && ownerLID == "" {
+		return false
+	}
+	for _, rawJID := range raw {
+		parsed, err := types.ParseJID(strings.TrimSpace(rawJID))
+		if err != nil || parsed.User == "" {
+			continue
+		}
+		parsed = parsed.ToNonAD()
+		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer {
+			continue
+		}
+		if parsed.User == ownerPhone || parsed.User == ownerLID {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveWebhookMentions turns mention JIDs into phone, LID and a saved name.

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"testing"
 
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -19,7 +22,7 @@ import (
 func TestMain(m *testing.M) {
 	// testBridge reads the switches the way main() does (testSwitches), so
 	// none of them may leak in from the shell or a compose env file.
-	for _, name := range []string{storeDirEnv, webhookEnabledEnv, forwardSelfEnv, mediaAutoDownloadEnv, metricsEnv, webhookForwardStatusEnv, webhookForwardChannelsEnv, webhookForwardBroadcastsEnv} {
+	for _, name := range []string{storeDirEnv, webhookEnabledEnv, forwardSelfEnv, mediaAutoDownloadEnv, metricsEnv, webhookForwardStatusEnv, webhookForwardChannelsEnv, webhookForwardBroadcastsEnv, webhookResolveMentionsEnv} {
 		_ = os.Unsetenv(name)
 	}
 	os.Exit(runWithStoreGuard(m.Run))
@@ -448,4 +451,133 @@ func TestSendWebhookSerializesResolvedMention(t *testing.T) {
 	if len(payload.Mentions) != 1 || payload.Mentions[0].Phone != "5511999999999" || payload.Mentions[0].Name != "Eve" || !payload.Mentions[0].IsMe {
 		t.Fatalf("mentions = %#v", payload.Mentions)
 	}
+}
+
+// countingLIDStore records LID-map reads so a default webhook can prove it
+// did not resolve a mention.
+type countingLIDStore struct {
+	*mockLIDStore
+	calls int
+}
+
+func (c *countingLIDStore) GetPNForLID(ctx context.Context, lid types.JID) (types.JID, error) {
+	c.calls++
+	return c.mockLIDStore.GetPNForLID(ctx, lid)
+}
+
+func (c *countingLIDStore) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
+	c.calls++
+	return c.mockLIDStore.GetLIDForPN(ctx, pn)
+}
+
+// countingContactStore records contact-store reads and returns a saved name.
+type countingContactStore struct {
+	store.ContactStore
+	calls int
+}
+
+func (c *countingContactStore) GetContact(context.Context, types.JID) (types.ContactInfo, error) {
+	c.calls++
+	return types.ContactInfo{Found: true, FullName: "Bob"}, nil
+}
+
+func TestWebhookMentionIdentityStaysOffUnlessAsked(t *testing.T) {
+	const (
+		ownerPhone = "5511999999999"
+		ownerLID   = "100000000000001"
+		otherPhone = "5511777777777"
+		otherLID   = "100000000000006"
+	)
+	otherPN := types.NewJID(otherPhone, types.DefaultUserServer)
+	otherHidden := types.NewJID(otherLID, types.HiddenUserServer)
+	lids := &countingLIDStore{mockLIDStore: &mockLIDStore{
+		pnByLID: map[types.JID]types.JID{otherHidden: otherPN},
+		lidByPN: map[types.JID]types.JID{otherPN: otherHidden},
+	}}
+	contacts := &countingContactStore{}
+	client := newTestClient(lids)
+	phone := types.NewJID(ownerPhone, types.DefaultUserServer)
+	lid := types.NewJID(ownerLID, types.HiddenUserServer)
+	client.Store.ID = &phone
+	client.Store.LID = lid
+	client.Store.Contacts = contacts
+	b := &Bridge{Client: client}
+	raw := []string{ownerLID + "@lid", otherLID + "@lid"}
+
+	view := b.webhookMentionView(raw)
+	if !view.Me || len(view.Items) != 0 || lids.calls != 0 || contacts.calls != 0 {
+		t.Fatalf("default view %#v lidCalls=%d contactCalls=%d", view, lids.calls, contacts.calls)
+	}
+	legacy := postedWebhookBody(t, view, ownerLID)
+	runtimeBody := runtimeMentionBody(t, view, ownerLID)
+	for _, body := range [][]byte{legacy, runtimeBody} {
+		if bytes.Contains(body, []byte(ownerPhone)) || bytes.Contains(body, []byte(otherPhone)) || bytes.Contains(body, []byte("Bob")) || bytes.Contains(body, []byte(`"phone"`)) || bytes.Contains(body, []byte(`"name"`)) || bytes.Contains(body, []byte(`"mentions":`)) {
+			t.Fatalf("resolved identity in default payload: %s", body)
+		}
+	}
+	if !bytes.Contains(legacy, []byte(`"mentionsMe":true`)) || !bytes.Contains(runtimeBody, []byte(`"mentions_me":true`)) {
+		t.Fatalf("legacy %s runtime %s", legacy, runtimeBody)
+	}
+
+	b.WebhookResolveMentions = true
+	resolved := b.webhookMentionView(raw)
+	if !resolved.Me || lids.calls == 0 || contacts.calls == 0 {
+		t.Fatalf("opt-in view %#v lidCalls=%d contactCalls=%d", resolved, lids.calls, contacts.calls)
+	}
+	found := false
+	for _, item := range resolved.Items {
+		if item.Phone == otherPhone && item.Name == "Bob" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("opt-in mentions = %#v", resolved.Items)
+	}
+	optLegacy := postedWebhookBody(t, resolved, ownerLID)
+	optRuntime := runtimeMentionBody(t, resolved, ownerLID)
+	for _, body := range [][]byte{optLegacy, optRuntime} {
+		if !bytes.Contains(body, []byte(otherPhone)) || !bytes.Contains(body, []byte("Bob")) || !bytes.Contains(body, []byte(`"mentions":`)) {
+			t.Fatalf("opt-in payload missing the resolved identity: %s", body)
+		}
+	}
+}
+
+func postedWebhookBody(t *testing.T, view webhookMentionView, ownerLID string) []byte {
+	t.Helper()
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { _ = r.Body.Close() }()
+		var err error
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read webhook body: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WEBHOOK_URL", srv.URL)
+	newTestWebhook().SendWebhookWithMessageID(
+		"5511888888888@s.whatsapp.net", "@"+ownerLID, "120363000000000001@g.us", false,
+		"", "", "", nil, []string{ownerLID + "@lid"}, "FAKE-MESSAGE-ID", true, view,
+	)
+	if len(body) == 0 {
+		t.Fatal("webhook posted no body")
+	}
+	return body
+}
+
+func runtimeMentionBody(t *testing.T, view webhookMentionView, ownerLID string) []byte {
+	t.Helper()
+	delivery, err := webhookDelivery(runtimeWebhookEvent{
+		Event:      "message.received",
+		Type:       "text",
+		Text:       "@" + ownerLID,
+		Chat:       "120363000000000001@g.us",
+		MentionsMe: view.Me,
+		Mentions:   view.runtime(),
+	})
+	if err != nil {
+		t.Fatalf("runtime payload: %v", err)
+	}
+	return delivery.body
 }
