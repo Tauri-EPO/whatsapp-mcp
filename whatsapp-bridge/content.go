@@ -62,7 +62,8 @@ func mediaCaption(msg *waE2E.Message) string {
 }
 
 // fullerText returns richer when the extra text starts on a following line.
-// A longer body that only continues on the same line is a different text.
+// The boundary is LF or CRLF. A longer body that only continues on the same
+// line is a different text.
 func fullerText(fallback, richer string) string {
 	if richer == "" || richer == fallback {
 		return fallback
@@ -70,8 +71,11 @@ func fullerText(fallback, richer string) string {
 	if fallback == "" {
 		return richer
 	}
-	if strings.HasPrefix(richer, fallback) && strings.HasPrefix(richer[len(fallback):], "\n") {
-		return richer
+	if strings.HasPrefix(richer, fallback) {
+		rest := richer[len(fallback):]
+		if strings.HasPrefix(rest, "\r\n") || strings.HasPrefix(rest, "\n") {
+			return richer
+		}
 	}
 	// The fallback is a single line and the richer body continues after it.
 	if strings.Contains(fallback, "\n") || !strings.Contains(richer, "\n") {

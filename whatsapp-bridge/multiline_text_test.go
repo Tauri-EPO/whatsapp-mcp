@@ -153,6 +153,12 @@ func TestSameLinePrefixKeepsConversation(t *testing.T) {
 		{name: "same line", conversation: "Compras", extended: "Compras da feira", want: "Compras"},
 		{name: "same line then a break", conversation: "Compras", extended: "Compras da feira\n- pao", want: "Compras"},
 		{name: "following lines", conversation: "Compras\n- pao", extended: multilineBody, want: multilineBody},
+		{
+			name:         "crlf after two lines",
+			conversation: "Compras\r\n- pao",
+			extended:     "Compras\r\n- pao\r\n- leite\n\n- cafe",
+			want:         "Compras\r\n- pao\r\n- leite\n\n- cafe",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
