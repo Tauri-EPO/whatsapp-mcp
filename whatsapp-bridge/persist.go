@@ -221,20 +221,30 @@ func peelOne(msg *waE2E.Message) (*waE2E.Message, bool) {
 // peelRemaining finishes the envelopes UnwrapRaw left in place because they
 // were nested against its check order. A layer that already holds the body is
 // kept when the inner layer carries nothing, so a legacy conversation is not
-// discarded for an empty wrapper. Context copied onto a deeper layer is
-// attached to a clone: the payload the SDK owns stays unchanged.
+// discarded for an empty wrapper. Text on a layer we leave is held until a
+// later layer supplies its own body, so an inner image or document with no
+// caption does not erase it. Context copied onto a deeper layer is attached
+// to a clone, and so is a fallback conversation: the payload the SDK owns
+// stays unchanged.
 func peelRemaining(msg *waE2E.Message) (*waE2E.Message, bool) {
 	viewOnce := false
+	fallback := ""
 	for range 8 {
 		if msg == nil {
 			return nil, viewOnce
 		}
 		next, once := peelOne(msg)
 		if next == nil || next == msg {
-			return msg, viewOnce
+			return applyTextFallback(msg, fallback), viewOnce
 		}
-		if messageText(msg) != "" && !layerCarriesContent(next) {
-			return msg, viewOnce
+		outer, inner := messageText(msg), messageText(next)
+		if outer != "" && inner == "" && !layerCarriesContent(next) {
+			return applyTextFallback(msg, fallback), viewOnce
+		}
+		if inner != "" {
+			fallback = ""
+		} else if outer != "" {
+			fallback = outer
 		}
 		viewOnce = viewOnce || once
 		if next.MessageContextInfo == nil && msg.MessageContextInfo != nil {
@@ -244,7 +254,18 @@ func peelRemaining(msg *waE2E.Message) (*waE2E.Message, bool) {
 		}
 		msg = next
 	}
-	return msg, viewOnce
+	return applyTextFallback(msg, fallback), viewOnce
+}
+
+// applyTextFallback copies fallback onto a clone when the final layer has no
+// body of its own. The caller's message is left untouched.
+func applyTextFallback(msg *waE2E.Message, fallback string) *waE2E.Message {
+	if msg == nil || fallback == "" || messageText(msg) != "" {
+		return msg
+	}
+	cloned := proto.Clone(msg).(*waE2E.Message)
+	cloned.Conversation = proto.String(fallback)
+	return cloned
 }
 
 // layerCarriesContent reports a layer worth entering: another envelope, an

@@ -99,6 +99,84 @@ func TestReceivedMultilineTextKeepsEveryLine(t *testing.T) {
 	}
 }
 
+func TestOuterTextSurvivesUncaptionedInnerMedia(t *testing.T) {
+	full := multilineBody
+	image := &waE2E.ImageMessage{URL: proto.String("https://example.invalid/photo.jpg"), Mimetype: proto.String("image/jpeg")}
+	cases := []struct {
+		name, want string
+		msg        *waE2E.Message
+	}{
+		{
+			name: "outer text and inner image without caption",
+			want: full,
+			msg: &waE2E.Message{EditedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+				Conversation:     proto.String(full),
+				EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: image}},
+			}}},
+		},
+		{
+			name: "inner caption is the body",
+			want: full,
+			msg: &waE2E.Message{EditedMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{
+				Conversation: proto.String("Compras"),
+				EphemeralMessage: &waE2E.FutureProofMessage{Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+					Caption: proto.String(full), URL: image.URL, Mimetype: image.Mimetype,
+				}}},
+			}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			b := testBridge(t, newTestClient(&mockLIDStore{}), ms, testLogger())
+			event := buildTextMessage(phonePN, phonePN, types.EmptyJID, types.EmptyJID, false, "")
+			event.Info.ID = "MULTI-MEDIA"
+			event.Info.Timestamp = time.Unix(1772359200, 0)
+			event.Message = tc.msg
+			before := proto.Clone(tc.msg)
+			b.handleEvent(event, nil)
+			var content, kind string
+			if err := ms.db.QueryRow("SELECT content, media_type FROM messages WHERE id=?", event.Info.ID).Scan(&content, &kind); err != nil {
+				t.Fatal(err)
+			}
+			if content != tc.want || kind != "image" || !proto.Equal(before, tc.msg) {
+				t.Fatalf("content=%q kind=%q want=%q mutated=%t", content, kind, tc.want, !proto.Equal(before, tc.msg))
+			}
+		})
+	}
+}
+
+func TestSameLinePrefixKeepsConversation(t *testing.T) {
+	cases := []struct {
+		name, conversation, extended, want string
+	}{
+		{name: "same line", conversation: "Compras", extended: "Compras da feira", want: "Compras"},
+		{name: "same line then a break", conversation: "Compras", extended: "Compras da feira\n- pao", want: "Compras"},
+		{name: "following lines", conversation: "Compras\n- pao", extended: multilineBody, want: multilineBody},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			b := testBridge(t, newTestClient(&mockLIDStore{}), ms, testLogger())
+			event := buildTextMessage(phonePN, phonePN, types.EmptyJID, types.EmptyJID, false, "")
+			event.Info.ID = "MULTI-PREFIX"
+			event.Info.Timestamp = time.Unix(1772359200, 0)
+			event.Message = &waE2E.Message{
+				Conversation:        proto.String(tc.conversation),
+				ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(tc.extended)},
+			}
+			b.handleEvent(event, nil)
+			var content string
+			if err := ms.db.QueryRow("SELECT content FROM messages WHERE id=?", event.Info.ID).Scan(&content); err != nil {
+				t.Fatal(err)
+			}
+			if content != tc.want {
+				t.Fatalf("content=%q want=%q", content, tc.want)
+			}
+		})
+	}
+}
+
 func TestHistoryMultilineFallbackKeepsEveryLine(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, testLogger())

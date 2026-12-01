@@ -61,12 +61,16 @@ func mediaCaption(msg *waE2E.Message) string {
 	return ""
 }
 
-// fullerText returns richer when it is fallback with the missing lines restored.
+// fullerText returns richer when the extra text starts on a following line.
+// A longer body that only continues on the same line is a different text.
 func fullerText(fallback, richer string) string {
 	if richer == "" || richer == fallback {
 		return fallback
 	}
-	if fallback == "" || (strings.HasPrefix(richer, fallback) && len(richer) > len(fallback)) {
+	if fallback == "" {
+		return richer
+	}
+	if strings.HasPrefix(richer, fallback) && strings.HasPrefix(richer[len(fallback):], "\n") {
 		return richer
 	}
 	// The fallback is a single line and the richer body continues after it.
