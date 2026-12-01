@@ -205,6 +205,10 @@ retains `@lid` and must not be treated as a phone number. Reactions include
 `reaction_to_message_id` within `chat` and `reaction_removed` (true for removal,
 false when adding a reaction); a removal carries an empty `text`.
 `stored: false` means archive persistence failed; do not attempt a media lookup.
+When the message mentions someone, `mentions_me` is true if this account was
+mentioned and is absent otherwise. `mentions` (`jid`, `phone`, `lid`, `name`,
+`is_me`) is sent only when `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true.
+`text` is unchanged.
 `media_reference` is present only for stored media messages; it does not assert that
 bytes are cached. Use the authenticated MCP media resource or download tool to fetch
 them. Synthetic events omit message identity fields and carry `stored: false`.
@@ -369,6 +373,7 @@ Copy `.env.example` to `.env` and configure as needed. The bridge validates star
 | `WEBHOOK_FORWARD_CHANNELS` | `false` | Forward channel posts (`@newsletter`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the channel JID or `*@newsletter`. |
 | `WEBHOOK_FORWARD_BROADCASTS` | `false` | Forward broadcast-list messages (`@broadcast`, except `status@broadcast`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. Status posts still need `WEBHOOK_FORWARD_STATUS`. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the list JID or `*@broadcast`. |
 | `WEBHOOK_FORWARD_CONNECTION_EVENTS` | `false` | Safe lifecycle events on the existing webhook; five-second disconnect debounce, two-second logout deadline. Requires `WEBHOOK_ENABLED`; no identifiers or credentials. An explicit `false` refuses runtime `connection.changed`; absent/empty permits it. Runtime `storage.warning` is independent of this switch |
+| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Include saved names and phone numbers resolved from mention LIDs on both webhook payloads. Off by default, and the bridge does not read the contact store for that event. The legacy body keeps raw `mentionedJids` and adds `mentionsMe` when this account was mentioned. The runtime event adds `mentions_me` in that case and has no raw JID list. Either payload adds `mentions` only when this is true. A boolean; anything else stops the bridge |
 | `WHATSAPP_STORE_DIR`   | `./store` (bridge), `../whatsapp-bridge/store` (MCP) | Directory holding `whatsapp.db`, `messages.db`, media, `.bridge-token`, `.bridge.lock`, `.session-keepalive`. Set the same value for both processes; absolute paths recommended for services |
 | `WHATSAPP_DB_PATH`     | `$WHATSAPP_STORE_DIR/messages.db`        | Path to SQLite database (overrides the store dir). The MCP server opens it **read-only** and fails with an error naming this path when the file is not there; it never creates it |
 | `WHATSMEOW_DB_PATH`    | `$WHATSAPP_STORE_DIR/whatsapp.db`        | whatsmeow DB used for LID ↔ phone resolution (overrides the store dir). Also read-only; the tools that use it work without it |
@@ -1607,7 +1612,12 @@ enabling a feed below does not enable another namespace.
 Every forwarded message is one `POST` with a JSON body: `sender`, `content`,
 `chatJID`, `isFromMe`, `messageId`, the `quoted*` fields and `mentionedJids`
 when the message has them, and for an image `mediaType`, `mimeType`,
-`mediaFilename` and `mediaBase64`. Reactions arrive as their own event
+`mediaFilename` and `mediaBase64`. `mentionsMe` is `true` when this account
+was one of those mentions and is absent otherwise. `mentionedJids` stays the
+raw list. Saved names and phone numbers are left out unless
+`WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true; then `mentions` lists each one
+as `jid`, `phone`, `lid`, `name` and `isMe`. `content` stays the stored text,
+including a raw `@` LID. Reactions arrive as their own event
 ([TOOLS.md](TOOLS.md#send_reaction)).
 
 Filled event/group invitations, product/order and payment messages, list/button

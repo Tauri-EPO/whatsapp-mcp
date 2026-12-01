@@ -142,6 +142,10 @@ type Bridge struct {
 	// Channel posts and broadcast lists each require their own webhook opt-in.
 	ForwardChannels   bool
 	ForwardBroadcasts bool
+	// WebhookResolveMentions adds saved names and phone numbers resolved from
+	// mention LIDs to both webhook payloads (WHATSAPP_WEBHOOK_RESOLVE_MENTIONS).
+	// Zero value keeps the previous body: raw mentioned JIDs and mentionsMe only.
+	WebhookResolveMentions bool
 	// MetricsEnabled serves GET /metrics (WHATSAPP_METRICS, metrics.go).
 	MetricsEnabled bool
 	// MediaAutoDownload caches inbound media and successfully sent files (WHATSAPP_MEDIA_AUTODOWNLOAD).
@@ -338,28 +342,29 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	client.EmitAppStateEventsOnFullSync = true
 	deploy := loadChatPolicy()
 	b := &Bridge{
-		Client:              client,
-		Disconnect:          client.Disconnect,
-		SendAppState:        client.SendAppState,
-		appStateGate:        make(chan struct{}, 1),
-		Store:               store,
-		Log:                 logger,
-		StoreRoot:           storeRoot,
-		PollVoteDecrypt:     whatsmeowPollVoteDecrypter(client),
-		SecretEditDecrypt:   client.DecryptSecretEncryptedMessage,
-		ForwardSelf:         switches.ForwardSelf,
-		ForwardStatus:       switches.ForwardStatus,
-		ForwardChannels:     switches.ForwardChannels,
-		ForwardBroadcasts:   switches.ForwardBroadcasts,
-		ForwardConnection:   switches.ForwardConnection,
-		MetricsEnabled:      switches.Metrics,
-		MediaAutoDownload:   switches.MediaAutoDownload,
-		MediaMaxBytes:       defaultMediaMaxBytes, // main applies the validated configuration before events start
-		Webhook:             newWebhookSender(bridgeToken, switches.WebhookEnabled),
-		RESTBind:            defaultBridgeBind,
-		GroupRosterSync:     groupRosterSyncInterval,
-		SessionKeepalive:    sessionKeepaliveInterval,
-		StreamReplacedDelay: defaultStreamReplacedDelay,
+		Client:                 client,
+		Disconnect:             client.Disconnect,
+		SendAppState:           client.SendAppState,
+		appStateGate:           make(chan struct{}, 1),
+		Store:                  store,
+		Log:                    logger,
+		StoreRoot:              storeRoot,
+		PollVoteDecrypt:        whatsmeowPollVoteDecrypter(client),
+		SecretEditDecrypt:      client.DecryptSecretEncryptedMessage,
+		ForwardSelf:            switches.ForwardSelf,
+		ForwardStatus:          switches.ForwardStatus,
+		ForwardChannels:        switches.ForwardChannels,
+		ForwardBroadcasts:      switches.ForwardBroadcasts,
+		ForwardConnection:      switches.ForwardConnection,
+		WebhookResolveMentions: switches.ResolveMentions,
+		MetricsEnabled:         switches.Metrics,
+		MediaAutoDownload:      switches.MediaAutoDownload,
+		MediaMaxBytes:          defaultMediaMaxBytes, // main applies the validated configuration before events start
+		Webhook:                newWebhookSender(bridgeToken, switches.WebhookEnabled),
+		RESTBind:               defaultBridgeBind,
+		GroupRosterSync:        groupRosterSyncInterval,
+		SessionKeepalive:       sessionKeepaliveInterval,
+		StreamReplacedDelay:    defaultStreamReplacedDelay,
 
 		ReconnectInitialBackoff: defaultReconnectInitialBackoff,
 		ReconnectMaxBackoff:     defaultReconnectMaxBackoff,

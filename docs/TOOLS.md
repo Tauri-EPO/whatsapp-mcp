@@ -41,7 +41,7 @@ A full page is built for a human reading a conversation: 20 keys per message, mo
 | `count_only` (default `false`) | Return `{"count": N}` for exactly the same filters and no rows. Size a job before pulling it |
 | `fields` (default unset) | Keep only these keys on each row, e.g. `["timestamp","sender_phone","content"]`. An unknown name is `invalid_argument` and the message lists the valid ones |
 | `omit_nulls` (default `false`) | Drop keys that carry nothing: `null`, `false`, empty text, empty `notes` |
-| `max_content_chars` (default unset) | Cut the row's long text to N characters and set `content_truncated: true` on that row |
+| `max_content_chars` (default unset) | Cut the row's long text to N characters and set `content_truncated: true` on that row. On a message, `original_content` and `content_display` are cut the same way |
 
 On a 500-message text page of about 270 KB, `omit_nulls` alone brings it to about 155 KB (**-43%**), `fields=["timestamp","sender_phone","content"]` to about 65 KB (**-76%**); the exact sizes depend on the chat. The two combine; `max_content_chars` is on top of both.
 
@@ -49,8 +49,8 @@ Rules worth knowing:
 
 - **`count_only` is a count, not a page.** Combining it with `fields`, `cursor` or `page` is refused with `invalid_argument` (they describe rows that are not returned); `limit`, `omit_nulls` and `max_content_chars` are simply ignored. `list_unread` returns `{"count": N, "chats_with_unread": N}` and counts *every* matching chat, not just `limit_chats` of them. The single-row tools `get_chat` and `get_message_context` have no `count_only` — there is nothing to count — and passing it is refused as an [unknown argument](#unknown-arguments).
 - **`content_truncated` survives a projection** that did not ask for it. Shortened text is never passed off as complete.
-- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_push_name`, `sender_display`, `content`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
-- **The long text `max_content_chars` cuts is the row's own.** `content` and `original_content` on message rows (the latter sets `original_content_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` either way. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
+- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentioned_jids`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
+- **The long text `max_content_chars` cuts is the row's own.** `content`, `original_content` and `content_display` on message rows (the latter two set `original_content_truncated` and `content_display_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` for `content` and `last_message`. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
 
 ## Unknown arguments
 
@@ -887,6 +887,29 @@ Who "you" is comes from the paired account itself and is reported by
 unreachable bridge) the filter answers `bridge_unavailable` rather than an empty
 page — "nobody mentioned you" and "I don't know who you are" are different
 answers.
+
+**On each message.** `list_messages`, `get_message_context` and `list_unread` always include `mentions_me`. It is true when `messages.mentions` names this account's phone or LID, the same pair `bridge_status(detail=true)` reports under `owner`. When the column is non-empty the row also includes `mentioned_jids`: each entry has `jid`, `phone`, `lid`, `name` and `is_me`. `jid` prefers the phone form when the local LID map knows the number. `name` is the saved contact or chat name, with control and bidi characters removed; a name that is only the number is left out. `content` stays exactly as stored. `content_display` is set when an `@` followed by those digits can be shown as the saved name or, for a LID token, as the phone. `mentioned_jids` and `content_display` are null when there is nothing to show, and `omit_nulls` drops `mentions_me: false` together with those nulls. All three names are valid `fields` values.
+
+```json
+{
+  "content": "@100000000000001 can you look at this?",
+  "content_display": "@Eve can you look at this?",
+  "mentions_me": true,
+  "mentioned_jids": [
+    {
+      "jid": "5511999999999@s.whatsapp.net",
+      "phone": "5511999999999",
+      "lid": "100000000000001",
+      "name": "Eve",
+      "is_me": true
+    }
+  ]
+}
+```
+
+The row reads that identity from the local paired store and does not call the bridge. If the identity is unavailable, `mentions_me` is false and the list still resolves any phone or name the local map knows. The `mentions_me=True` filter still answers `bridge_unavailable` in that case: a missing identity must not hide the page, and it must not look like nobody mentioned you.
+
+A 15-digit LID that is not this account and is absent from the LID map is still reported as a phone number, the same limit as a sender with no namespace. This account's own LID is recognised from `owner` even when the map has no row for it.
 
 Two caveats worth knowing:
 
@@ -2798,7 +2821,7 @@ Caveats:
 
 ### `list_unread`
 
-One call for "what is waiting for me": chats with unread inbound messages, each with its newest unread rows (oldest first within the chat), most recently active chat first. Unread = inbound and newer than the chat's read marker on any device; never-read chats count entirely. Reactions, poll votes and deleted messages are excluded, and so is the [status feed](#the-status-feed-statusbroadcast).
+One call for "what is waiting for me": chats with unread inbound messages, each with its newest unread rows (oldest first within the chat), most recently active chat first. Unread = inbound and newer than the chat's read marker on any device; never-read chats count entirely. Reactions, poll votes and deleted messages are excluded, and so is the [status feed](#the-status-feed-statusbroadcast). Each message uses the [`list_messages`](#list_messages) shape, including [`mentions_me` and `mentioned_jids`](#mentions-of-you).
 
 **Parameters:**
 
@@ -3180,7 +3203,7 @@ keep the cache fresh — only to make one group current right now.
 
 ### `get_message_context`
 
-Get messages around a specific message for context.
+Get messages around a specific message for context. Rows use the [`list_messages`](#list_messages) shape, including [`mentions_me` and `mentioned_jids`](#mentions-of-you).
 
 **Parameters:**
 

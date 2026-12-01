@@ -647,19 +647,20 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	}
 	switches := testSwitches()
 	b := &Bridge{
-		StoreRoot:         storeRoot,
-		Client:            client,
-		SendAppState:      client.SendAppState,
-		appStateGate:      make(chan struct{}, 1),
-		Store:             ms,
-		Log:               logger,
-		ForwardSelf:       switches.ForwardSelf,
-		ForwardStatus:     switches.ForwardStatus,
-		ForwardChannels:   switches.ForwardChannels,
-		ForwardBroadcasts: switches.ForwardBroadcasts,
-		MediaAutoDownload: switches.MediaAutoDownload,
-		MetricsEnabled:    switches.Metrics,
-		Webhook:           newWebhookSender("", switches.WebhookEnabled),
+		StoreRoot:              storeRoot,
+		Client:                 client,
+		SendAppState:           client.SendAppState,
+		appStateGate:           make(chan struct{}, 1),
+		Store:                  ms,
+		Log:                    logger,
+		ForwardSelf:            switches.ForwardSelf,
+		ForwardStatus:          switches.ForwardStatus,
+		ForwardChannels:        switches.ForwardChannels,
+		ForwardBroadcasts:      switches.ForwardBroadcasts,
+		WebhookResolveMentions: switches.ResolveMentions,
+		MediaAutoDownload:      switches.MediaAutoDownload,
+		MetricsEnabled:         switches.Metrics,
+		Webhook:                newWebhookSender("", switches.WebhookEnabled),
 		// The production timings; a test that times one of them shortens it on
 		// its own Bridge (issues #351, #382).
 		StreamReplacedDelay:     defaultStreamReplacedDelay,

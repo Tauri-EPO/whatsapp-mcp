@@ -50,6 +50,7 @@ const (
 	webhookForwardChannelsEnv   = "WEBHOOK_FORWARD_CHANNELS"
 	webhookForwardBroadcastsEnv = "WEBHOOK_FORWARD_BROADCASTS"
 	webhookForwardConnectionEnv = "WEBHOOK_FORWARD_CONNECTION_EVENTS"
+	webhookResolveMentionsEnv   = "WHATSAPP_WEBHOOK_RESOLVE_MENTIONS"
 )
 
 // Only switches that establish runtime floors need explicit-value presence.
@@ -70,6 +71,7 @@ type bridgeSwitches struct {
 	ForwardChannels   bool                 // WEBHOOK_FORWARD_CHANNELS: channel posts reach the webhook too
 	ForwardBroadcasts bool                 // WEBHOOK_FORWARD_BROADCASTS: broadcast-list messages reach the webhook too
 	ForwardConnection bool                 // WEBHOOK_FORWARD_CONNECTION_EVENTS: safe lifecycle events
+	ResolveMentions   bool                 // WHATSAPP_WEBHOOK_RESOLVE_MENTIONS: webhook may carry saved names and phones
 }
 
 // parseBridgeSwitches reads them all and reports every value it cannot read
@@ -91,6 +93,7 @@ func parseBridgeSwitches(getenv func(string) string) (bridgeSwitches, error) {
 		{webhookForwardChannelsEnv, false, &sw.ForwardChannels, &sw.Explicit.ForwardChannels},
 		{webhookForwardBroadcastsEnv, false, &sw.ForwardBroadcasts, &sw.Explicit.ForwardBroadcasts},
 		{webhookForwardConnectionEnv, false, &sw.ForwardConnection, &sw.Explicit.ForwardConnection},
+		{webhookResolveMentionsEnv, false, &sw.ResolveMentions, nil},
 	} {
 		raw := getenv(s.name)
 		value, err := parseBoolEnv(s.name, raw, s.def)

@@ -129,19 +129,30 @@ type runtimeWebhookState struct {
 type runtimeWebhookEvent struct {
 	connection          *connectionPayload
 	storage             *storageWarningPayload
-	ID                  string    `json:"event_id"`
-	Event               string    `json:"event"`
-	MessageID           string    `json:"message_id,omitempty"`
-	Chat                string    `json:"chat,omitempty"`
-	Sender              string    `json:"sender,omitempty"`
-	Type                string    `json:"type"`
-	Text                string    `json:"text"`
-	Timestamp           time.Time `json:"timestamp"`
-	FromMe              bool      `json:"from_me"`
-	Stored              bool      `json:"stored"`
-	MediaReference      string    `json:"media_reference,omitempty"`
-	ReactionToMessageID string    `json:"reaction_to_message_id,omitempty"`
-	ReactionRemoved     *bool     `json:"reaction_removed,omitempty"`
+	ID                  string           `json:"event_id"`
+	Event               string           `json:"event"`
+	MessageID           string           `json:"message_id,omitempty"`
+	Chat                string           `json:"chat,omitempty"`
+	Sender              string           `json:"sender,omitempty"`
+	Type                string           `json:"type"`
+	Text                string           `json:"text"`
+	Timestamp           time.Time        `json:"timestamp"`
+	FromMe              bool             `json:"from_me"`
+	Stored              bool             `json:"stored"`
+	MediaReference      string           `json:"media_reference,omitempty"`
+	ReactionToMessageID string           `json:"reaction_to_message_id,omitempty"`
+	ReactionRemoved     *bool            `json:"reaction_removed,omitempty"`
+	MentionsMe          bool             `json:"mentions_me,omitempty"`
+	Mentions            []runtimeMention `json:"mentions,omitempty"`
+}
+
+// runtimeMention is one resolved @-mention on the snake_case receiver payload.
+type runtimeMention struct {
+	JID   string `json:"jid,omitempty"`
+	Phone string `json:"phone,omitempty"`
+	LID   string `json:"lid,omitempty"`
+	Name  string `json:"name,omitempty"`
+	IsMe  bool   `json:"is_me,omitempty"`
 }
 
 type runtimeWebhookDelivery struct {

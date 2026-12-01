@@ -586,6 +586,9 @@ class Message:
     edited_at: datetime | None = None
     original_content: str | None = None
     forwarding_score: int | None = None
+    # Bare user parts WhatsApp named in this message, comma-separated.
+    # NULL when the message mentions nobody. The text stays in content.
+    mentions: str | None = None
 
 
 # One column list and one mapper for every query that yields Message rows.
@@ -596,7 +599,7 @@ MESSAGE_COLUMNS = (
     "messages.chat_jid, messages.id, messages.media_type, messages.quoted_message_id, messages.filename, "
     "messages.deleted_at, messages.view_once, messages.target_message_id, "
     "messages.file_length, lower(hex(messages.file_sha256)), messages.sender_server, messages.location, messages.forwarding_score, "
-    "messages.message_edit_timestamp, messages.original_content"
+    "messages.message_edit_timestamp, messages.original_content, messages.mentions"
 )
 
 
@@ -614,7 +617,14 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
     """The fixed projection with NULL for columns absent from older archives."""
     available = _message_column_names(cursor)
     columns = MESSAGE_COLUMNS
-    for optional in ("sender_server", "location", "forwarding_score", "message_edit_timestamp", "original_content"):
+    for optional in (
+        "sender_server",
+        "location",
+        "forwarding_score",
+        "message_edit_timestamp",
+        "original_content",
+        "mentions",
+    ):
         if optional not in available:
             columns = columns.replace(f"messages.{optional}", "NULL")
     return columns
@@ -622,9 +632,11 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
 
 def _row_to_message(row: tuple) -> Message:
     """Build a Message from a row selected with MESSAGE_COLUMNS (in that order)."""
-    if len(row) in (16, 17, 18):  # known legacy materialized projections
-        row = (*row, *((None,) * (20 - len(row))))
-    elif len(row) != 20:
+    # 21 is the complete projection. 20 is the previous complete one, and
+    # 16/17/18 are the shorter projections still materialised by older callers.
+    if len(row) in (16, 17, 18, 20):
+        row = (*row, *((None,) * (21 - len(row))))
+    elif len(row) != 21:
         raise ValueError(f"Unexpected message projection length: {len(row)}")
     (
         timestamp,
@@ -647,6 +659,7 @@ def _row_to_message(row: tuple) -> Message:
         forwarding_score,
         edit_timestamp,
         original_content,
+        mentions,
     ) = row
     try:
         edited_at = (
@@ -678,6 +691,7 @@ def _row_to_message(row: tuple) -> Message:
         edited_at=edited_at,
         original_content=original_content,
         forwarding_score=forwarding_score,
+        mentions=mentions or None,
     )
 
 
@@ -1125,13 +1139,130 @@ def attach_message_notes(rows: Sequence[dict[str, Any]]) -> None:
     )
 
 
+# An @-mention in stored text is "@" plus the bare user. Five digits is the
+# same floor the mention backfill uses, so a shorter token is left alone.
+_MENTION_TOKEN = re.compile(r"@(\d{5,})(?!\d)")
+
+
+def _mention_users(raw: str | None) -> list[str]:
+    """Bare users in messages.mentions, in order, without a device or server."""
+    if not raw:
+        return []
+    seen: set[str] = set()
+    users: list[str] = []
+    for part in raw.split(","):
+        user = part.strip().split("@", 1)[0].split(":", 1)[0]
+        if not user or user in seen:
+            continue
+        seen.add(user)
+        users.append(user)
+    return users
+
+
+def mention_directory(users: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Resolve mentioned users to phone, LID, saved name and whether each is us.
+
+    The paired identity is the local one `bridge_status` reports. A missing
+    identity leaves `is_me` false and still resolves whatever the LID map and
+    the contact store know: listing a message must not wait on the bridge or
+    fail because the account is unpaired. The `mentions_me` filter is the
+    caller that still requires a definite identity.
+    """
+    unique = list(dict.fromkeys(user for user in users if user))
+    if not unique:
+        return {}
+    identities = _sender_identities(unique)
+    owner = owner_identity_local() or {}
+    own_phone = owner.get("phone")
+    own_lid = owner.get("lid")
+    own = {value for value in (own_phone, own_lid) if value}
+    directory: dict[str, dict[str, Any]] = {}
+    for user in unique:
+        identity = identities.get(user) or SenderIdentity(None, None)
+        phone, lid = identity.phone, identity.lid
+        # The column has no server. This account's own LID is known from the
+        # paired device even when the LID map has no row for it, which is the
+        # case a 15-digit LID would otherwise be reported as a phone number.
+        if own_lid and user == own_lid:
+            lid = own_lid
+            phone = own_phone or phone
+        elif own_phone and user == own_phone:
+            phone = own_phone
+            lid = own_lid or lid
+        is_me = bool((user and user in own) or (phone and phone in own) or (lid and lid in own))
+        if phone:
+            jid = f"{phone}@{DEFAULT_USER_SERVER}"
+        elif lid:
+            jid = f"{lid}@{LID_SERVER}"
+        else:
+            jid = user
+        lookup = jid if "@" in jid else user
+        raw_name = get_sender_name(lookup) if lookup else ""
+        name = sanitize_name(raw_name) if raw_name else ""
+        if not name or _is_placeholder_name(name) or name in {jid, phone, lid, user, lookup}:
+            name = None
+        # Show a saved name, or the phone when the stored token is a LID.
+        label = name or (phone if phone and phone != user else None)
+        directory[user] = {
+            "jid": jid,
+            "phone": phone,
+            "lid": lid,
+            "name": name,
+            "is_me": is_me,
+            "user": user,
+            "label": label,
+        }
+    return directory
+
+
+def mention_directory_for(messages: Sequence[Message]) -> dict[str, dict[str, Any]]:
+    """One mention lookup for a page, or an empty map when nothing was named."""
+    users: list[str] = []
+    for message in messages:
+        users.extend(_mention_users(message.mentions))
+    return mention_directory(users) if users else {}
+
+
+def _content_display(content: str | None, entries: Sequence[Mapping[str, Any]]) -> str | None:
+    """content with @<user> shown as the saved name or the phone, or None.
+
+    The stored content is left unchanged. A token with nothing better to show
+    stays as it was, and a message nothing rewrote returns None.
+    """
+    if not content or not entries:
+        return None
+    labels = {str(entry["user"]): str(entry["label"]) for entry in entries if entry.get("user") and entry.get("label")}
+    if not labels:
+        return None
+
+    def replace(match: re.Match[str]) -> str:
+        label = labels.get(match.group(1))
+        return f"@{label}" if label else match.group(0)
+
+    shown = _MENTION_TOKEN.sub(replace, content)
+    return shown if shown != content else None
+
+
+def _mentioned_jid(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "jid": entry["jid"],
+        "phone": entry["phone"],
+        "lid": entry["lid"],
+        "name": entry["name"],
+        "is_me": entry["is_me"],
+    }
+
+
 def msgs_to_dicts(messages: Sequence[Message], include_sender_name: bool = True) -> list[dict[str, Any]]:
     """Convert a page of messages, looking their media and message notes up in one query each."""
     notes = fetch_media_notes(messages)
     identities = fetch_sender_identities(messages)
+    mentions = mention_directory_for(messages)
     if include_sender_name:
         prefetch_sender_names(messages)
-    rows = [msg_to_dict(message, include_sender_name, notes, identities) for message in messages]
+    rows = [
+        msg_to_dict(message, include_sender_name, notes, identities, mention_users=mentions) for message in messages
+    ]
     attach_message_notes(rows)
     return rows
 
@@ -1163,6 +1294,7 @@ def msg_to_dict(
     include_sender_name: bool = True,
     notes: dict[str, dict[str, str]] | None = None,
     identities: dict[str, SenderIdentity] | None = None,
+    mention_users: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Convert a Message dataclass to a dictionary for JSON serialization.
 
@@ -1244,6 +1376,24 @@ def msg_to_dict(
         "bytes": message.bytes if is_media else None,
         "sha256": sha256,
     }
+    # mentions_me is always a bool (omit_nulls drops false). mentioned_jids and
+    # content_display are null when the message names nobody or nothing in the
+    # text can be shown more clearly, so a plain row does not grow a list.
+    users = _mention_users(message.mentions)
+    entries: list[Mapping[str, Any]] = []
+    if users:
+        shared = mention_users or {}
+        missing = [user for user in users if user not in shared]
+        resolved = mention_directory(missing) if missing else {}
+        for user in users:
+            entry = shared.get(user)
+            if entry is None:
+                entry = resolved.get(user)
+            if entry is not None:
+                entries.append(entry)
+    row["mentions_me"] = any(bool(entry.get("is_me")) for entry in entries)
+    row["mentioned_jids"] = [_mentioned_jid(entry) for entry in entries] or None
+    row["content_display"] = _content_display(message.content, entries)
     if sha256:
         page_notes = notes if notes is not None else fetch_media_notes([message])
         row["notes"] = page_notes.get(sha256, {})
@@ -1314,6 +1464,7 @@ MESSAGE_FIELDS: tuple[str, ...] = (
     "transcript",
     "content_truncated",
     "original_content_truncated",
+    "content_display_truncated",
     "matched_original",
 )
 # Only list_messages mixes page hits with neighbouring rows.
@@ -1385,8 +1536,9 @@ def shape_rows(
     Order matters: truncation runs first (so a projection on the text field still
     gets the shortened text) and `content_truncated` survives a projection that
     did not ask for it, because losing that flag would make the truncated text
-    look complete. Message rows also truncate `original_content`, with its own
-    `original_content_truncated` flag retained under the same projection rule.
+    look complete.     Message rows also truncate `original_content` and `content_display`, with
+    their own `original_content_truncated` and `content_display_truncated`
+    flags retained under the same projection rule.
     `matched_original` and `is_context` also survive projections so page hits
     and their neighbours remain distinguishable. Explicitly selecting
     `is_context` reports False on hits; omit_nulls may drop that False.
@@ -1406,6 +1558,7 @@ def shape_rows(
         text_fields = [(content_key, "content_truncated")]
         if content_key == "content":
             text_fields.append(("original_content", "original_content_truncated"))
+            text_fields.append(("content_display", "content_display_truncated"))
         for key, flag in text_fields:
             content = out.get(key)
             if limit is not None and isinstance(content, str) and len(content) > limit:
@@ -7042,10 +7195,12 @@ def list_unread(
         every_message = [message for chat in chats for message in chat["messages"]]
         notes = fetch_media_notes(every_message)
         identities = fetch_sender_identities(every_message)
+        mentions = mention_directory_for(every_message)
         prefetch_sender_names(every_message)
         for chat in chats:
             chat["messages"] = [
-                msg_to_dict(message, notes=notes, identities=identities) for message in chat["messages"]
+                msg_to_dict(message, notes=notes, identities=identities, mention_users=mentions)
+                for message in chat["messages"]
             ]
         return {"chats": chats, "total_unread": total, "chats_with_unread": len(chats)}
     except sqlite3.Error as e:
