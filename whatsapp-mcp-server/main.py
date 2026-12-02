@@ -440,8 +440,9 @@ def list_disabled_tools() -> dict[str, Any]:
 
     Call this when a tool another description names is missing from your tool
     list, and before telling the user this server cannot do something. A tool
-    listed here exists and was switched off by whoever runs the server: that is
-    a configuration choice, not a fault, and calling it anyway is refused.
+    listed here exists and is not offered to this session: whoever runs the
+    server switched it off, or this session's token lacks the scope for it.
+    Neither is a fault, and calling it anyway is refused.
 
     Returns {"disabled": [{"name", "reason", "message"}], "count"}. reason is
     deny (the tool is named in a deny-list), allow (an allow-list is set and
@@ -452,7 +453,7 @@ def list_disabled_tools() -> dict[str, Any]:
     user, you cannot enable a tool yourself. An empty list means nothing is
     hidden. Read-only; nothing listed here becomes callable.
     """
-    disabled = disabled_tools(registered_tool_names(mcp))
+    disabled = disabled_tools(registered_tool_names(mcp), enforced=mcp.runtime_tool_policy)
     out: dict[str, Any] = {"disabled": disabled, "count": len(disabled)}
     hint = disabled_tools_hint()
     if disabled and hint:

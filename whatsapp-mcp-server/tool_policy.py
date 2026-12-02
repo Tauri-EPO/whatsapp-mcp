@@ -157,11 +157,14 @@ class ToolPolicy:
         older = IMPLIED_BY.get(name)
         if older in self.deny and name not in self.deny:
             return f"{self.denial_message(older)}, and that also disables {name}"
-        if name in self.deny:
+        # The reason picks the sentence, so the two cannot name different filters:
+        # a tool an allow-list admits through its older name is not blamed on it.
+        reason = self.denial_reason(name)
+        if reason == "deny":
             if name in self.deny_sources:
                 return f"{name} is disabled: {self.deny_sources[name]} denies it"
             return f"{name} is disabled: it is listed in {DENY_TOOLS_ENV}"
-        if self.allow and name not in self.allow:
+        if reason == "allow":
             return f"{name} is disabled: {self.allow_source} is set and does not list it"
         return (
             f"{name} is disabled: {READ_ONLY_ENV} is set, so this server may read WhatsApp "
@@ -311,29 +314,44 @@ def disabled_tools_hint() -> str | None:
         return None
 
 
-def disabled_tools(known: Collection[str]) -> list[dict[str, str]]:
-    """Every registered tool this caller is not offered, with the filter that removed it.
+def caller_denial(policy: ToolPolicy, name: str) -> tuple[str, str] | None:
+    """Why this caller is refused ``name``: (reason, message); None when it is offered.
 
-    ``known`` is ``registered_tool_names(server)``. ``reason`` is "deny", "allow"
-    or "read_only" for the deployment's own filters and "oauth_scope" when only
-    this token's scopes hide the tool; ``message`` is the refusal a direct call
-    gets. It reads the same policy the listing and the call guard read, so what
-    it names is exactly what ``tools/list`` left out.
+    ``policy`` is ``active_policy()``, read once by whoever asks about several
+    tools. The reason is "deny", "allow" or "read_only" for the deployment's own
+    filters and "oauth_scope" when only this token's scopes are in the way. The
+    listing, the call guard and ``list_disabled_tools`` all ask here, so the
+    message a client reads in advance is the one the call returns.
+    """
+    reason = policy.denial_reason(name)
+    if reason == "read_only" and not (_active is not None and _active.read_only):
+        # active_policy() turned read-only on for a token without the send scope.
+        reason = "oauth_scope"
+    elif reason is None and not oauth_allows_tool(name):
+        reason = "oauth_scope"
+    if reason is None:
+        return None
+    return reason, oauth_denial_message(name) if reason == "oauth_scope" else policy.denial_message(name)
+
+
+def disabled_tools(known: Collection[str], *, enforced: bool) -> list[dict[str, str]]:
+    """Every registered tool this caller is refused, with the filter that removed it.
+
+    ``known`` is ``registered_tool_names(server)``; ``enforced`` is the server's
+    ``runtime_tool_policy``, set by ``__main__``. With it, or with an OAuth
+    token, this is exactly what ``tools/list`` left out. A server imported
+    without ``__main__`` (tests, embedding) filters nothing and refuses only
+    through ``@mutating_tool``: there a read tool a list names still answers,
+    so it is not reported.
     """
     policy = active_policy()
-    deployment_read_only = _active is not None and _active.read_only
+    guarded = enforced or get_access_token() is not None
     out: list[dict[str, str]] = []
     for name in sorted(known):
-        reason = policy.denial_reason(name)
-        if reason == "read_only" and not deployment_read_only:
-            # active_policy() turned read-only on for a token without the send scope.
-            reason = "oauth_scope"
-        elif reason is None and not oauth_allows_tool(name):
-            reason = "oauth_scope"
-        if reason is None:
+        denial = caller_denial(policy, name)
+        if denial is None or (not guarded and name not in _MUTATING):
             continue
-        message = oauth_denial_message(name) if reason == "oauth_scope" else policy.denial_message(name)
-        out.append({"name": name, "reason": reason, "message": message})
+        out.append({"name": name, "reason": denial[0], "message": denial[1]})
     return out
 
 
@@ -371,23 +389,31 @@ def cited_tools(description: str, names: frozenset[str]) -> frozenset[str]:
 
 
 def note_disabled_mentions(
-    description: str | None, hidden: frozenset[str], known: frozenset[str], *, pointer: bool
+    description: str | None, hidden: Mapping[str, str], known: frozenset[str], *, pointer: bool
 ) -> str | None:
-    """``description`` plus one closing sentence naming the hidden tools it cites.
+    """``description`` plus a closing note naming the hidden tools it cites.
 
-    Unchanged when it cites none. ``known`` is every registered name, hidden or
-    not. ``pointer`` adds where the reason is, and is false when
-    ``list_disabled_tools`` is itself hidden.
+    Unchanged when it cites none. ``hidden`` maps each hidden tool to its
+    ``caller_denial`` reason: a tool only this token's scopes hide is not
+    switched off on the server, and is said so separately. ``known`` is every
+    registered name, hidden or not. ``pointer`` adds where the reason is, and is
+    false when ``list_disabled_tools`` is itself hidden.
     """
     if not description or not hidden:
         return description
-    cited = sorted(cited_tools(description, known) & hidden)
-    if not cited:
+    cited = sorted(name for name in cited_tools(description, known) if name in hidden)
+    switched = [name for name in cited if hidden[name] != "oauth_scope"]
+    scoped = [name for name in cited if hidden[name] == "oauth_scope"]
+    notes: list[str] = []
+    if switched:
+        notes.append(f"Switched off on this server, so not callable here: {', '.join(switched)}.")
+    if scoped:
+        notes.append(f"Outside this session's OAuth scopes, so not callable here: {', '.join(scoped)}.")
+    if not notes:
         return description
-    note = f"Switched off on this server, so not callable here: {', '.join(cited)}."
     if pointer:
-        note += f" {DISABLED_TOOLS_TOOL} gives the reason."
-    return f"{description.rstrip()}\n\n{note}"
+        notes.append(f"{DISABLED_TOOLS_TOOL} gives the reason.")
+    return f"{description.rstrip()}\n\n{' '.join(notes)}"
 
 
 def offers_download() -> bool:

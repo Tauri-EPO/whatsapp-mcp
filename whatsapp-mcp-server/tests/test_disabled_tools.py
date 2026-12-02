@@ -9,6 +9,9 @@ hint. None of that offers the tool.
 
 from __future__ import annotations
 
+import contextlib
+import json
+
 import pytest
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -41,6 +44,23 @@ def serve(monkeypatch):
         monkeypatch.setattr(main.mcp, "runtime_tool_policy", True)
 
     return install
+
+
+@contextlib.contextmanager
+def read_scope_token():
+    """An OAuth session whose token has the read scope and not the send scope."""
+    token = AccessToken(
+        token="fake",
+        client_id="fake",
+        subject="Alice",
+        scopes=["whatsapp:read"],
+        claims={"read_scope": "whatsapp:read", "send_scope": "whatsapp:send"},
+    )
+    context = auth_context_var.set(AuthenticatedUser(token))
+    try:
+        yield
+    finally:
+        auth_context_var.reset(context)
 
 
 async def offered() -> dict[str, str]:
@@ -187,42 +207,79 @@ async def test_an_oversized_hint_is_left_out_of_an_embedded_server(serve, monkey
 @pytest.mark.asyncio
 async def test_a_token_without_the_send_scope_reads_oauth_scope_not_read_only(serve):
     serve(ToolPolicy(deny=frozenset({"list_chats"})))
-    token = AccessToken(
-        token="fake",
-        client_id="fake",
-        subject="Alice",
-        scopes=["whatsapp:read"],
-        claims={"read_scope": "whatsapp:read", "send_scope": "whatsapp:send"},
-    )
-    context = auth_context_var.set(AuthenticatedUser(token))
-    try:
+    with read_scope_token():
         answer = await disabled()
         listed = await offered()
-    finally:
-        auth_context_var.reset(context)
+        refusal = await main.mcp.call_tool("send_message", {})
     reasons = {row["name"]: row["reason"] for row in answer["disabled"]}
     assert reasons == {"list_chats": "deny"} | dict.fromkeys(mutating_tools(), "oauth_scope")
     messages = {row["name"]: row["message"] for row in answer["disabled"]}
     assert messages["send_message"] == "send_message requires an OAuth scope this token does not have"
     assert set(listed) == ALL_TOOLS - set(reasons)
+    # The direct call says the same: this deployment is not read-only, the token is.
+    assert refusal.is_error and refusal.structured_content["error"] == {
+        "code": "denied",
+        "message": messages["send_message"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_scope_hidden_tool_is_not_called_switched_off_on_the_server(serve):
+    serve(ToolPolicy(deny=frozenset({"list_chats"})))
+    with read_scope_token():
+        listed = await offered()
+    # Another token can still call label_chat here; list_chats nobody can.
+    assert listed["list_labels"].endswith(
+        f"\n\nOutside this session's OAuth scopes, so not callable here: label_chat. {POINTER}"
+    )
+    assert "Switched off" not in listed["list_labels"]
+    assert listed["list_unread"].endswith(
+        "\n\nSwitched off on this server, so not callable here: list_chats. "
+        f"Outside this session's OAuth scopes, so not callable here: mark_messages_read. {POINTER}"
+    )
 
 
 @pytest.mark.asyncio
 async def test_a_read_only_deployment_stays_read_only_for_a_scoped_token(serve):
     serve(ToolPolicy(read_only=True))
-    token = AccessToken(
-        token="fake",
-        client_id="fake",
-        subject="Alice",
-        scopes=["whatsapp:read"],
-        claims={"read_scope": "whatsapp:read", "send_scope": "whatsapp:send"},
-    )
-    context = auth_context_var.set(AuthenticatedUser(token))
-    try:
+    with read_scope_token():
         answer = await disabled()
-    finally:
-        auth_context_var.reset(context)
+        refusal = await main.mcp.call_tool("send_message", {})
     assert {row["reason"] for row in answer["disabled"]} == {"read_only"}
+    assert "WHATSAPP_READ_ONLY is set" in refusal.structured_content["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_older_name_in_the_allow_list_is_not_blamed_for_a_read_only_refusal(serve):
+    """reset_group_invite_link rides on get_group_invite_link in the allow-list; read-only stops it."""
+    serve(ToolPolicy(read_only=True, allow=frozenset({"get_group_invite_link", "list_disabled_tools"})))
+    rows = {row["name"]: row for row in (await disabled())["disabled"]}
+    for name in ("get_group_invite_link", "reset_group_invite_link"):
+        assert rows[name]["reason"] == "read_only"
+        assert "WHATSAPP_READ_ONLY is set" in rows[name]["message"]
+        assert "WHATSAPP_ALLOW_TOOLS" not in rows[name]["message"]
+    assert rows["send_message"]["reason"] == "allow"
+
+
+@pytest.mark.asyncio
+async def test_every_listed_message_is_the_refusal_a_direct_call_returns(serve):
+    serve(
+        ToolPolicy(read_only=True, allow=ALL_TOOLS - {"list_media"}, deny=frozenset({"get_group_invite_link"})),
+    )
+    for row in (await disabled())["disabled"]:
+        refusal = await main.mcp.call_tool(row["name"], {})
+        payload = refusal.structured_content or json.loads(refusal.content[0].text)
+        assert payload["error"] == {"code": "denied", "message": row["message"]}, row["name"]
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_filters_nothing_reports_only_what_it_refuses(monkeypatch):
+    """Imported without __main__: tools/list is whole and only @mutating_tool refuses."""
+    monkeypatch.setattr(tool_policy, "_active", ToolPolicy(deny=frozenset({"list_chats", "delete_message"})))
+    monkeypatch.setattr(main.mcp, "runtime_tool_policy", False)
+    assert set(await offered()) == ALL_TOOLS
+    assert [row["name"] for row in (await disabled())["disabled"]] == ["delete_message"]
+    assert main.delete_message("5511999999999@s.whatsapp.net", "FAKEID")["error"]["code"] == "denied"
 
 
 @pytest.mark.parametrize(
@@ -237,7 +294,7 @@ async def test_a_read_only_deployment_stays_read_only_for_a_scoped_token(serve):
 )
 def test_the_list_is_exactly_what_the_policy_refuses(monkeypatch, policy):
     monkeypatch.setattr(tool_policy, "_active", policy)
-    names = {row["name"] for row in tool_policy.disabled_tools(ALL_TOOLS)}
+    names = {row["name"] for row in tool_policy.disabled_tools(ALL_TOOLS, enforced=True)}
     assert names == {name for name in ALL_TOOLS if not policy.allows(name)}
 
 
@@ -260,7 +317,7 @@ class TestMentions:
     ONE_WORD = frozenset({"annotate", "compact", "snooze"})
 
     def note(self, text: str, hidden: set[str], pointer: bool = True) -> str | None:
-        return note_disabled_mentions(text, frozenset(hidden), self.KNOWN | self.ONE_WORD, pointer=pointer)
+        return note_disabled_mentions(text, dict.fromkeys(hidden, "deny"), self.KNOWN | self.ONE_WORD, pointer=pointer)
 
     def test_a_cited_hidden_tool_gets_one_closing_sentence(self):
         text = "Drops files.\n\nTo remove a message use delete_message.\n"
@@ -295,9 +352,17 @@ class TestMentions:
         noted = self.note(text, {"annotate", "compact", "snooze"})
         assert noted is not None and noted.endswith(f"not callable here: annotate, compact. {POINTER}")
 
+    def test_scope_hidden_names_get_their_own_sentence(self):
+        text = "See send_file, then edit_message or leave_group."
+        hidden = {"send_file": "oauth_scope", "edit_message": "read_only", "leave_group": "allow"}
+        assert note_disabled_mentions(text, hidden, self.KNOWN, pointer=False) == (
+            f"{text}\n\nSwitched off on this server, so not callable here: edit_message, leave_group. "
+            "Outside this session's OAuth scopes, so not callable here: send_file."
+        )
+
     def test_no_description_and_nothing_hidden_pass_through(self):
         assert self.note("", {"delete_message"}) == ""
-        assert note_disabled_mentions(None, frozenset({"delete_message"}), self.KNOWN, pointer=True) is None
+        assert note_disabled_mentions(None, {"delete_message": "deny"}, self.KNOWN, pointer=True) is None
         assert self.note("use delete_message", set()) == "use delete_message"
 
 
