@@ -37,8 +37,6 @@ from tool_policy import (
     active_policy,
     caller_denial,
     note_disabled_mentions,
-    oauth_allows_tool,
-    oauth_denial_message,
 )
 
 logger = logging.getLogger("whatsapp_mcp")
@@ -173,7 +171,8 @@ class StrictArgumentServer(MCPServer[Any]):
     ) -> CallToolResult | InputRequiredResult:
         if tool is None:
             return await super().call_tool(name, arguments, context)
-        if self.runtime_tool_policy:
+        # The condition list_tools filters under, so a tool it hides is refused.
+        if self.runtime_tool_policy or get_access_token() is not None:
             try:
                 # The scope refusal included: a token without the send scope is
                 # told so, not that WHATSAPP_READ_ONLY is set (it is not).
@@ -182,8 +181,6 @@ class StrictArgumentServer(MCPServer[Any]):
                 return tool_error_result(exc.to_dict())
             if denial is not None:
                 return tool_error_result(ToolError("denied", denial[1]).to_dict())
-        if not oauth_allows_tool(name):
-            return tool_error_result(error("denied", oauth_denial_message(name)))
         declared = declared_arguments(tool)
         unknown = sorted(set(arguments) - declared)
         if unknown:

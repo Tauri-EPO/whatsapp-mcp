@@ -80,26 +80,28 @@ async def assert_refused(names) -> None:
         assert _error_code(result) == "denied", name
 
 
+async def refusal_of(name: str) -> str:
+    result = await main.mcp.call_tool(name, {})
+    assert _error_code(result) == "denied", name
+    payload = result.structured_content or json.loads(result.content[0].text)
+    return payload["error"]["message"]
+
+
+async def reasons() -> dict[str, str]:
+    answer = await disabled()
+    assert answer["count"] == len(answer["disabled"])
+    assert all(set(row) == {"name", "reason"} for row in answer["disabled"])
+    return {row["name"]: row["reason"] for row in answer["disabled"]}
+
+
 @pytest.mark.asyncio
 async def test_a_denied_tool_is_named_with_its_reason_and_stays_refused(serve):
     serve(ToolPolicy(deny=frozenset({"delete_message"})))
     listed = await offered()
     assert "delete_message" not in listed and "list_disabled_tools" in listed
-    answer = await disabled()
-    assert answer == {
-        "disabled": [
-            {
-                "name": "delete_message",
-                "reason": "deny",
-                "message": "delete_message is disabled: it is listed in WHATSAPP_DENY_TOOLS",
-            }
-        ],
-        "count": 1,
-    }
-    await assert_refused(["delete_message"])
-    # The direct refusal is the message the list carries.
-    refusal = await main.mcp.call_tool("delete_message", {})
-    assert refusal.structured_content["error"]["message"] == answer["disabled"][0]["message"]
+    # Name and reason, not the refusal sentence with its variable names.
+    assert await disabled() == {"disabled": [{"name": "delete_message", "reason": "deny"}], "count": 1}
+    assert await refusal_of("delete_message") == "delete_message is disabled: it is listed in WHATSAPP_DENY_TOOLS"
 
 
 @pytest.mark.asyncio
@@ -117,6 +119,23 @@ async def test_descriptions_that_cite_a_hidden_tool_say_it_is_switched_off(serve
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("denied", "citing"),
+    [
+        ("snooze", {"mark_handled", "list_unanswered"}),
+        ("annotate", {"compact", "get_notes", "list_unanswered", "snooze"}),
+        ("compact", {"annotate"}),
+    ],
+)
+async def test_a_hidden_one_word_tool_is_marked_where_it_is_cited(serve, denied, citing):
+    """Those names are English words too, so the descriptions cite them as calls."""
+    serve(ToolPolicy(deny=frozenset({denied})))
+    noted = await offered()
+    note = f"Switched off on this server, so not callable here: {denied}. {POINTER}"
+    assert {name for name, description in noted.items() if description.endswith(note)} == citing
+
+
+@pytest.mark.asyncio
 async def test_nothing_hidden_means_an_empty_list_and_untouched_descriptions(serve, monkeypatch):
     registry = {tool.name: tool.description or "" for tool in main.mcp._tool_manager.list_tools()}
     serve(ToolPolicy())
@@ -131,13 +150,11 @@ async def test_an_allow_list_reports_everything_it_leaves_out(serve):
     allow = frozenset({"list_messages", "purge_media", "list_disabled_tools"})
     serve(ToolPolicy(allow=allow))
     assert set(await offered()) == allow
-    answer = await disabled()
-    assert {row["name"] for row in answer["disabled"]} == ALL_TOOLS - allow
-    assert answer["count"] == len(ALL_TOOLS - allow)
-    assert {row["reason"] for row in answer["disabled"]} == {"allow"}
-    by_name = {row["name"]: row["message"] for row in answer["disabled"]}
-    assert by_name["send_message"] == "send_message is disabled: WHATSAPP_ALLOW_TOOLS is set and does not list it"
+    assert await reasons() == dict.fromkeys(ALL_TOOLS - allow, "allow")
     await assert_refused(ALL_TOOLS - allow)
+    assert await refusal_of("send_message") == (
+        "send_message is disabled: WHATSAPP_ALLOW_TOOLS is set and does not list it"
+    )
 
 
 @pytest.mark.asyncio
@@ -154,10 +171,7 @@ async def test_an_allow_list_without_the_tool_hides_it_and_drops_the_pointer(ser
 @pytest.mark.asyncio
 async def test_read_only_reports_every_mutating_tool_and_no_read(serve):
     serve(ToolPolicy(read_only=True))
-    answer = await disabled()
-    assert {row["name"] for row in answer["disabled"]} == mutating_tools()
-    assert {row["reason"] for row in answer["disabled"]} == {"read_only"}
-    assert all("WHATSAPP_READ_ONLY is set" in row["message"] for row in answer["disabled"])
+    assert await reasons() == dict.fromkeys(mutating_tools(), "read_only")
     assert set(await offered()) == ALL_TOOLS - mutating_tools()
     await assert_refused(mutating_tools())
 
@@ -165,27 +179,29 @@ async def test_read_only_reports_every_mutating_tool_and_no_read(serve):
 @pytest.mark.asyncio
 async def test_deny_wins_over_allow_and_read_only_in_the_reason(serve):
     serve(ToolPolicy(read_only=True, allow=frozenset({"list_disabled_tools"}), deny=frozenset({"send_message"})))
-    reasons = {row["name"]: row["reason"] for row in (await disabled())["disabled"]}
-    assert reasons["send_message"] == "deny"
-    assert reasons["edit_message"] == "allow"
-    assert reasons["list_messages"] == "allow"
+    found = await reasons()
+    assert found["send_message"] == "deny"
+    assert found["edit_message"] == "allow"
+    assert found["list_messages"] == "allow"
 
 
 @pytest.mark.asyncio
 async def test_a_tool_bound_by_an_older_name_is_reported_with_it(serve):
     serve(ToolPolicy(deny=frozenset({"get_group_invite_link"})))
-    rows = {row["name"]: row for row in (await disabled())["disabled"]}
-    assert set(rows) == {"get_group_invite_link", "reset_group_invite_link"}
-    assert rows["reset_group_invite_link"]["reason"] == "deny"
-    assert rows["reset_group_invite_link"]["message"].endswith("and that also disables reset_group_invite_link")
+    assert await reasons() == {"get_group_invite_link": "deny", "reset_group_invite_link": "deny"}
+    assert (await refusal_of("reset_group_invite_link")).endswith("and that also disables reset_group_invite_link")
 
 
 @pytest.mark.asyncio
-async def test_the_runtime_deny_origin_reaches_the_message(serve):
-    serve(ToolPolicy(deny=frozenset({"leave_group"}), deny_sources={"leave_group": "runtime tools.deny"}))
-    assert (await disabled())["disabled"] == [
-        {"name": "leave_group", "reason": "deny", "message": "leave_group is disabled: runtime tools.deny denies it"}
-    ]
+async def test_an_older_name_in_the_allow_list_is_not_blamed_for_a_read_only_refusal(serve):
+    """reset_group_invite_link rides on get_group_invite_link in the allow-list; read-only stops it."""
+    serve(ToolPolicy(read_only=True, allow=frozenset({"get_group_invite_link", "list_disabled_tools"})))
+    found = await reasons()
+    assert found["send_message"] == "allow"
+    for name in ("get_group_invite_link", "reset_group_invite_link"):
+        assert found[name] == "read_only"
+        refusal = await refusal_of(name)
+        assert "WHATSAPP_READ_ONLY is set" in refusal and "WHATSAPP_ALLOW_TOOLS" not in refusal
 
 
 @pytest.mark.asyncio
@@ -208,19 +224,13 @@ async def test_an_oversized_hint_is_left_out_of_an_embedded_server(serve, monkey
 async def test_a_token_without_the_send_scope_reads_oauth_scope_not_read_only(serve):
     serve(ToolPolicy(deny=frozenset({"list_chats"})))
     with read_scope_token():
-        answer = await disabled()
+        found = await reasons()
         listed = await offered()
-        refusal = await main.mcp.call_tool("send_message", {})
-    reasons = {row["name"]: row["reason"] for row in answer["disabled"]}
-    assert reasons == {"list_chats": "deny"} | dict.fromkeys(mutating_tools(), "oauth_scope")
-    messages = {row["name"]: row["message"] for row in answer["disabled"]}
-    assert messages["send_message"] == "send_message requires an OAuth scope this token does not have"
-    assert set(listed) == ALL_TOOLS - set(reasons)
+        refusal = await refusal_of("send_message")
+    assert found == {"list_chats": "deny"} | dict.fromkeys(mutating_tools(), "oauth_scope")
+    assert set(listed) == ALL_TOOLS - set(found)
     # The direct call says the same: this deployment is not read-only, the token is.
-    assert refusal.is_error and refusal.structured_content["error"] == {
-        "code": "denied",
-        "message": messages["send_message"],
-    }
+    assert refusal == "send_message requires an OAuth scope this token does not have"
 
 
 @pytest.mark.asyncio
@@ -243,33 +253,18 @@ async def test_a_scope_hidden_tool_is_not_called_switched_off_on_the_server(serv
 async def test_a_read_only_deployment_stays_read_only_for_a_scoped_token(serve):
     serve(ToolPolicy(read_only=True))
     with read_scope_token():
-        answer = await disabled()
-        refusal = await main.mcp.call_tool("send_message", {})
-    assert {row["reason"] for row in answer["disabled"]} == {"read_only"}
-    assert "WHATSAPP_READ_ONLY is set" in refusal.structured_content["error"]["message"]
+        found = await reasons()
+        refusal = await refusal_of("send_message")
+    assert set(found.values()) == {"read_only"}
+    assert "WHATSAPP_READ_ONLY is set" in refusal
 
 
 @pytest.mark.asyncio
-async def test_an_older_name_in_the_allow_list_is_not_blamed_for_a_read_only_refusal(serve):
-    """reset_group_invite_link rides on get_group_invite_link in the allow-list; read-only stops it."""
-    serve(ToolPolicy(read_only=True, allow=frozenset({"get_group_invite_link", "list_disabled_tools"})))
-    rows = {row["name"]: row for row in (await disabled())["disabled"]}
-    for name in ("get_group_invite_link", "reset_group_invite_link"):
-        assert rows[name]["reason"] == "read_only"
-        assert "WHATSAPP_READ_ONLY is set" in rows[name]["message"]
-        assert "WHATSAPP_ALLOW_TOOLS" not in rows[name]["message"]
-    assert rows["send_message"]["reason"] == "allow"
-
-
-@pytest.mark.asyncio
-async def test_every_listed_message_is_the_refusal_a_direct_call_returns(serve):
-    serve(
-        ToolPolicy(read_only=True, allow=ALL_TOOLS - {"list_media"}, deny=frozenset({"get_group_invite_link"})),
-    )
-    for row in (await disabled())["disabled"]:
-        refusal = await main.mcp.call_tool(row["name"], {})
-        payload = refusal.structured_content or json.loads(refusal.content[0].text)
-        assert payload["error"] == {"code": "denied", "message": row["message"]}, row["name"]
+async def test_everything_listed_is_refused_whatever_filter_hid_it(serve):
+    serve(ToolPolicy(read_only=True, allow=ALL_TOOLS - {"list_media"}, deny=frozenset({"get_group_invite_link"})))
+    found = await reasons()
+    assert set(found.values()) == {"deny", "allow", "read_only"}
+    await assert_refused(found)
 
 
 @pytest.mark.asyncio
@@ -278,8 +273,19 @@ async def test_a_server_that_filters_nothing_reports_only_what_it_refuses(monkey
     monkeypatch.setattr(tool_policy, "_active", ToolPolicy(deny=frozenset({"list_chats", "delete_message"})))
     monkeypatch.setattr(main.mcp, "runtime_tool_policy", False)
     assert set(await offered()) == ALL_TOOLS
-    assert [row["name"] for row in (await disabled())["disabled"]] == ["delete_message"]
+    assert await reasons() == {"delete_message": "deny"}
     assert main.delete_message("5511999999999@s.whatsapp.net", "FAKEID")["error"]["code"] == "denied"
+
+
+@pytest.mark.asyncio
+async def test_a_token_on_such_a_server_gets_the_tools_it_cannot_see_refused(monkeypatch):
+    """tools/list filters for any token, so the call guard has to as well."""
+    monkeypatch.setattr(tool_policy, "_active", ToolPolicy(deny=frozenset({"list_chats"})))
+    monkeypatch.setattr(main.mcp, "runtime_tool_policy", False)
+    with read_scope_token():
+        assert "list_chats" not in await offered()
+        assert (await reasons())["list_chats"] == "deny"
+        assert await refusal_of("list_chats") == "list_chats is disabled: it is listed in WHATSAPP_DENY_TOOLS"
 
 
 @pytest.mark.parametrize(

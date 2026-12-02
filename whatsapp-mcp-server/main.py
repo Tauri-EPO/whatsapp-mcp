@@ -444,14 +444,14 @@ def list_disabled_tools() -> dict[str, Any]:
     server switched it off, or this session's token lacks the scope for it.
     Neither is a fault, and calling it anyway is refused.
 
-    Returns {"disabled": [{"name", "reason", "message"}], "count"}. reason is
-    deny (the tool is named in a deny-list), allow (an allow-list is set and
-    leaves it out), read_only (the server may read WhatsApp but not act on it)
-    or oauth_scope (this session's token lacks the scope for it). message is the
-    refusal a direct call returns. hint, present when the operator wrote one, is
-    their note on how a tool gets enabled, a text or a URL: pass it on to the
-    user, you cannot enable a tool yourself. An empty list means nothing is
-    hidden. Read-only; nothing listed here becomes callable.
+    Returns {"disabled": [{"name", "reason"}], "count"}. reason is deny (the
+    tool is named in a deny-list), allow (an allow-list is set and leaves it
+    out), read_only (the server may read WhatsApp but not act on it) or
+    oauth_scope (this session's token lacks the scope for it). hint, present
+    when the operator wrote one, is their note on how a tool gets enabled, a
+    text or a URL: pass it on to the user, you cannot enable a tool yourself. An
+    empty list means nothing is hidden. Read-only; nothing listed here becomes
+    callable.
     """
     disabled = disabled_tools(registered_tool_names(mcp), enforced=mcp.runtime_tool_policy)
     out: dict[str, Any] = {"disabled": disabled, "count": len(disabled)}
@@ -1427,7 +1427,7 @@ def list_unanswered(
     ("status@broadcast") — a status post is a broadcast, not a question.
 
     Feed your decisions back or the same backlog comes round every run: mark_handled
-    once a chat is dealt with (including by phone call or by somebody else), snooze
+    once a chat is dealt with (including by phone call or by somebody else), snooze(...)
     the ones to chase later, and annotate(..., "mute", "yes") the sources nobody is
     waiting on. Those three notes are honoured here by default — a chat is only ever
     hidden because you marked it, so a store with no triage notes is unaffected — and
@@ -3069,7 +3069,7 @@ def compact(target_type: str, target_id: str, key: str, value: str) -> dict[str,
         value: The summary that replaces it; must not be empty
 
     Returns:
-        {"success": true, ..., "replaced", "replaced_at", "version"} like annotate
+        {"success": true, ..., "replaced", "replaced_at", "version"} like annotate()
     """
     return notes_compact(target_type, target_id, key, value)
 
@@ -3087,7 +3087,7 @@ def mark_handled(chat_jid: str, note: str = "") -> dict[str, Any]:
     why this is safe to use on anything you consider closed: answered by phone,
     handled by somebody else, or simply nothing to reply to.
 
-    Use snooze instead when you do mean to come back to it on a date.
+    Use snooze(...) instead when you do mean to come back to it on a date.
 
     Args:
         chat_jid: The conversation, as returned by list_unanswered / list_chats

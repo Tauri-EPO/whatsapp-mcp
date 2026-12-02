@@ -759,9 +759,10 @@ WHATSAPP_DENY_TOOLS=delete_message,leave_group,manage_group_participants,purge_m
   hidden tool ends with `Switched off on this server, so not callable here:
   delete_message.`, and the read tool
   [`list_disabled_tools`](TOOLS.md#list_disabled_tools) names every tool this
-  server has but does not offer, the filter that removed it (`deny`, `allow`,
-  `read_only`, or `oauth_scope` for a token without the scope) and the refusal a
-  direct call gets. `WHATSAPP_DISABLED_TOOLS_HINT` adds your own note to that
+  server has but does not offer and the filter that removed it (`deny`, `allow`,
+  `read_only`, or `oauth_scope` for a token without the scope), without the
+  variable names or whether a list is the deployment's or a runtime one.
+  `WHATSAPP_DISABLED_TOOLS_HINT` adds your own note to that
   answer, a sentence or a URL of at most 500 characters saying how a tool gets
   enabled; the model reads it, so keep secrets out. An allow-list is exhaustive
   here too: name `list_disabled_tools` in `WHATSAPP_ALLOW_TOOLS` to keep it. To

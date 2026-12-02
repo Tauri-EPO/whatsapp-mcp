@@ -320,8 +320,8 @@ def caller_denial(policy: ToolPolicy, name: str) -> tuple[str, str] | None:
     ``policy`` is ``active_policy()``, read once by whoever asks about several
     tools. The reason is "deny", "allow" or "read_only" for the deployment's own
     filters and "oauth_scope" when only this token's scopes are in the way. The
-    listing, the call guard and ``list_disabled_tools`` all ask here, so the
-    message a client reads in advance is the one the call returns.
+    listing, the call guard and ``list_disabled_tools`` all ask here, so a tool
+    is hidden, refused and reported for the same reason.
     """
     reason = policy.denial_reason(name)
     if reason == "read_only" and not (_active is not None and _active.read_only):
@@ -337,6 +337,10 @@ def caller_denial(policy: ToolPolicy, name: str) -> tuple[str, str] | None:
 def disabled_tools(known: Collection[str], *, enforced: bool) -> list[dict[str, str]]:
     """Every registered tool this caller is refused, with the filter that removed it.
 
+    Name and reason only: the refusal sentence names variables and where a list
+    came from, repeats on every row of a read-only server, and is what a direct
+    call already returns.
+
     ``known`` is ``registered_tool_names(server)``; ``enforced`` is the server's
     ``runtime_tool_policy``, set by ``__main__``. With it, or with an OAuth
     token, this is exactly what ``tools/list`` left out. A server imported
@@ -351,7 +355,7 @@ def disabled_tools(known: Collection[str], *, enforced: bool) -> list[dict[str, 
         denial = caller_denial(policy, name)
         if denial is None or (not guarded and name not in _MUTATING):
             continue
-        out.append({"name": name, "reason": denial[0], "message": denial[1]})
+        out.append({"name": name, "reason": denial[0]})
     return out
 
 

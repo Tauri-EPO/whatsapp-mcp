@@ -438,11 +438,7 @@ The tools this server has but does not offer to the caller, and why. `WHATSAPP_R
 ```json
 {
   "disabled": [
-    {
-      "name": "delete_message",
-      "reason": "deny",
-      "message": "delete_message is disabled: WHATSAPP_DENY_TOOLS (deploy) denies it"
-    }
+    {"name": "delete_message", "reason": "deny"}
   ],
   "count": 1,
   "hint": "Ask the admin to enable it: https://example.com/whatsapp-tools"
@@ -456,7 +452,7 @@ The tools this server has but does not offer to the caller, and why. `WHATSAPP_R
 | `read_only` | `WHATSAPP_READ_ONLY` is set and the tool is a mutating one |
 | `oauth_scope` | only this session's OAuth token lacks the scope for it |
 
-The filters are reported in the order they apply: deny, then allow, then read-only. `message` is the refusal a direct call returns, so the two never disagree. `hint` is `WHATSAPP_DISABLED_TOOLS_HINT`, present only when it is set and the list is not empty. With nothing hidden the answer is `{"disabled": [], "count": 0}`.
+The filters are reported in the order they apply: deny, then allow, then read-only. A row is the name and the reason only: the full refusal, which names the variable and whether the list is the deployment's or a runtime one, is what a direct call returns. `hint` is `WHATSAPP_DISABLED_TOOLS_HINT`, present only when it is set and the list is not empty. With nothing hidden the answer is `{"disabled": [], "count": 0}`.
 
 The listing never makes a tool callable: a tool named here is still absent from `tools/list` and still refused with `denied`. Separately, every offered tool whose description cites a hidden one ends with a sentence saying so: `Switched off on this server, so not callable here: delete_message. list_disabled_tools gives the reason.` (a one-word tool name such as `annotate` counts only when written as a call, `annotate(...)`). A tool that only the session's OAuth scopes hide is not switched off on the server, so it is named in a sentence of its own: `Outside this session's OAuth scopes, so not callable here: label_chat.`
 
