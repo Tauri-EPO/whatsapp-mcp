@@ -20,6 +20,8 @@ package main
 //     payload could not be decrypted is kept with selected_json NULL so
 //     /api/poll can report undecodable_votes instead of silently
 //     under-counting (issue #59).
+//   - outbound creation is POST /api/poll/send (poll_send.go), which stores
+//     both rows itself because this client's own sends are not echoed back.
 //
 // Polls created before the bridge ran: whatsmeow persists message secrets
 // delivered by history sync (storeHistoricalMessageSecrets), so votes for

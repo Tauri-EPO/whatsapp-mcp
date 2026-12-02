@@ -173,7 +173,8 @@ whatsapp-mcp/
 │   ├── media_retry_cooldown.go # per-message cooldown after a failed media retry, so the phone is not asked again at once
 │   ├── media_purge.go          # POST /api/media/purge: drop cached files by (id, chat) or criteria, rows untouched
 │   ├── instance_lock.go        # one bridge per store (flock / LockFileEx)
-│   ├── polls.go                # native polls: creation, votes, /api/poll
+│   ├── poll_send.go            # POST /api/poll/send: BuildPollCreation, send budget, archive media_type poll
+│   ├── polls.go                # native polls: votes, tally, GET /api/poll
 │   ├── group_members.go        # /api/group/members
 │   ├── group_members_store.go  # group_members table: rosters cached per group
 │   ├── group_events.go         # GroupInfo join/leave/promote/demote + the paced roster refresh
@@ -507,6 +508,7 @@ Local Bandit commands from the repository root (install with `python -m pip inst
 | `WEBHOOK_FORWARD_BROADCASTS` | `false` | Forward broadcast-list messages (`@broadcast`, except `status@broadcast`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. Status posts still need `WEBHOOK_FORWARD_STATUS`. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the list JID or `*@broadcast`. |
 | `WHATSAPP_PARENT_WATCHDOG_S` | `30` | Stdio parent-liveness poll interval (seconds) |
 | `WEBHOOK_FORWARD_CONNECTION_EVENTS` | `false` | POST safe connection-state transitions to `WEBHOOK_URL` when `WEBHOOK_ENABLED` is on; disconnects wait five seconds and are cancelled on a quick reconnect. Logout finishes a POST bounded to two seconds before exit. No QR, passkey material, phone/JID or message content. Strict boolean parsing. Explicit `false` refuses runtime `connection.changed`; absent/empty permits it. Runtime `storage.warning` is independent |
+| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Add saved names and phone numbers resolved from mention LIDs to the legacy and runtime webhook bodies (`webhook.go`). Off by default the bridge does not look up the contact store or the LID map for that list. The legacy body keeps raw `mentionedJids` and adds `mentionsMe` when this account was mentioned. The runtime event adds `mentions_me` in that case and has no raw JID list. Either payload adds `mentions` only when this is true. A boolean; anything else stops the bridge |
 | `WHISPER_URL` | *(unset)* | whisper.cpp `whisper-server` inference endpoint for `transcribe_audio` (`transcribe.py`). Wins over `WHISPER_BIN` |
 | `WHISPER_BIN` / `WHISPER_MODEL` | *(unset)* | Local `whisper-cli` binary + `ggml-*.bin` model, alternative backend |
 | `WHISPER_LANGUAGE` | `pt` | Default transcription language; `auto` to detect |

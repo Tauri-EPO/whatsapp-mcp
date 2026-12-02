@@ -12,7 +12,7 @@ reason: "quota"` and a subsequent read streams without retaining a cache copy.
 Local paths keep their existing behavior. See
 [Media storage backends](CONFIGURATION.md#media-storage-backends).
 
-With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
+With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_poll`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
 
 `WHATSAPP_ALLOW_TOOLS` / `WHATSAPP_DENY_TOOLS` cut the same way by name: the allow-list is exhaustive (only what it names is offered), the deny-list wins over it, and read-only wins over both. The names to use are the tool names on this page. Both variables go to both processes: the bridge maps the names to the endpoints those tools call and answers `403` on the rest. See [Per-tool allow/deny](CONFIGURATION.md#per-tool-allowdeny).
 
@@ -41,7 +41,7 @@ A full page is built for a human reading a conversation: 20 keys per message, mo
 | `count_only` (default `false`) | Return `{"count": N}` for exactly the same filters and no rows. Size a job before pulling it |
 | `fields` (default unset) | Keep only these keys on each row, e.g. `["timestamp","sender_phone","content"]`. An unknown name is `invalid_argument` and the message lists the valid ones |
 | `omit_nulls` (default `false`) | Drop keys that carry nothing: `null`, `false`, empty text, empty `notes` |
-| `max_content_chars` (default unset) | Cut the row's long text to N characters and set `content_truncated: true` on that row |
+| `max_content_chars` (default unset) | Cut the row's long text to N characters and set `content_truncated: true` on that row. On a message, `original_content` and `content_display` are cut the same way |
 
 On a 500-message text page of about 270 KB, `omit_nulls` alone brings it to about 155 KB (**-43%**), `fields=["timestamp","sender_phone","content"]` to about 65 KB (**-76%**); the exact sizes depend on the chat. The two combine; `max_content_chars` is on top of both.
 
@@ -49,8 +49,8 @@ Rules worth knowing:
 
 - **`count_only` is a count, not a page.** Combining it with `fields`, `cursor` or `page` is refused with `invalid_argument` (they describe rows that are not returned); `limit`, `omit_nulls` and `max_content_chars` are simply ignored. `list_unread` returns `{"count": N, "chats_with_unread": N}` and counts *every* matching chat, not just `limit_chats` of them. The single-row tools `get_chat` and `get_message_context` have no `count_only` — there is nothing to count — and passing it is refused as an [unknown argument](#unknown-arguments).
 - **`content_truncated` survives a projection** that did not ask for it. Shortened text is never passed off as complete.
-- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_push_name`, `sender_display`, `content`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
-- **The long text `max_content_chars` cuts is the row's own.** `content` and `original_content` on message rows (the latter sets `original_content_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` either way. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
+- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentioned_jids`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
+- **The long text `max_content_chars` cuts is the row's own.** `content`, `original_content` and `content_display` on message rows (the latter two set `original_content_truncated` and `content_display_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` for `content` and `last_message`. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
 
 ## Unknown arguments
 
@@ -888,6 +888,29 @@ unreachable bridge) the filter answers `bridge_unavailable` rather than an empty
 page — "nobody mentioned you" and "I don't know who you are" are different
 answers.
 
+**On each message.** `list_messages`, `get_message_context` and `list_unread` always include `mentions_me`. It is true when `messages.mentions` names this account's phone or LID, the same pair `bridge_status(detail=true)` reports under `owner`. When the column is non-empty the row also includes `mentioned_jids`: each entry has `jid`, `phone`, `lid`, `name` and `is_me`. `jid` prefers the phone form when the local LID map knows the number. `name` is the saved contact or chat name, with control and bidi characters removed; a name that is only the number is left out. `content` stays exactly as stored. `content_display` is set when an `@` followed by those digits can be shown as the saved name or, for a LID token, as the phone. `mentioned_jids` and `content_display` are null when there is nothing to show, and `omit_nulls` drops `mentions_me: false` together with those nulls. All three names are valid `fields` values.
+
+```json
+{
+  "content": "@100000000000001 can you look at this?",
+  "content_display": "@Eve can you look at this?",
+  "mentions_me": true,
+  "mentioned_jids": [
+    {
+      "jid": "5511999999999@s.whatsapp.net",
+      "phone": "5511999999999",
+      "lid": "100000000000001",
+      "name": "Eve",
+      "is_me": true
+    }
+  ]
+}
+```
+
+The row reads that identity from the local paired store and does not call the bridge. If the identity is unavailable, `mentions_me` is false and the list still resolves any phone or name the local map knows. The `mentions_me=True` filter still answers `bridge_unavailable` in that case: a missing identity must not hide the page, and it must not look like nobody mentioned you.
+
+A 15-digit LID that is not this account and is absent from the LID map is still reported as a phone number, the same limit as a sender with no namespace. This account's own LID is recognised from `owner` even when the map has no row for it.
+
 Two caveats worth knowing:
 
 - **Messages archived before this bridge version** have no mention field: their
@@ -1103,13 +1126,13 @@ case `success` stays `true`, the result keeps `message_id` and `chat_jid`, and
 the recipient already received it. Archive-dependent calls such as
 `get_message_context` or `edit_message` may not find that row. The bridge logs
 one ERROR with its ID and chat and increments its store-failure counter. This
-applies to `send_message`, `send_file` and `send_audio_message`.
+applies to `send_message`, `send_file`, `send_audio_message` and `send_poll`.
 
 Inbound quoted replies are stored automatically. The `quoted_message_id` field in each message returned by `list_messages` indicates which message it is replying to (or `null` for non-replies).
 
 #### Phone numbers
 
-The formatting and registered-number lookup rules apply to `send_message`, `send_file`, `send_audio_message` and the destination of `forward_message`.
+The formatting and registered-number lookup rules apply to `send_message`, `send_file`, `send_audio_message`, `send_poll` and the destination of `forward_message`.
 
 - **Format.** Use the country code first: `5511999999999`. A bare number of 7–15 ASCII digits may contain one leading `+`, ASCII space/tab, `-`, `.`, `(`, `)`, spaces U+00A0/U+202F/U+2007/U+2009, format marks U+200B/U+200E/U+200F/U+202A/U+202C/U+2066/U+2067/U+2068/U+2069/U+FEFF, and dashes U+2010/U+2011/U+2012/U+2013/U+2014. Only those separators are removed before the allow-list check and send; other characters are not accepted as separators. Letters and wildcards are not phone numbers. A normalized number longer than 15 digits is refused with `invalid_argument`; use a full JID for a legacy group ID. Existing short digit-only recipients are still checked with WhatsApp. Digit-like strings such as `192.168.1.100` and `2026-10-07` normalize to digits and are also checked with WhatsApp.
 - **Full JIDs keep their user spelling.** Chat targets have their outer whitespace trimmed and their server lowercased; device-suffixed chat targets are refused with `invalid_argument`. A formatted full phone JID such as `+55 11 99999-9999@s.whatsapp.net` keeps its user separators, even though contact lookup accepts that formatting. Prefer a digits-only phone JID; group and `@lid` users retain their spelling. Configuration entries remain literal: list digits or full JIDs, without recipient separators.
@@ -1408,6 +1431,21 @@ a paired Business account.
 Show the "typing…" indicator (`is_typing=true`, default) or clear it. WhatsApp clears it on its own after a few seconds or when a message is sent. **Parameters:** `chat_jid`, `is_typing` (optional).
 
 All five honour `WHATSAPP_ALLOWED_CHATS` in the MCP server and again in the bridge (403).
+
+### `send_poll`
+
+Create a native WhatsApp poll. A successful call is stored as `media_type = "poll"`, so `list_messages` shows it and `get_poll_results` can tally votes with the returned `message_id` and `chat_jid`.
+
+**Parameters:**
+
+- `chat_jid` (required): same destinations and [phone formatting](#phone-numbers) as `send_message`
+- `question` (required): the question, at most 255 characters after trimming
+- `options` (required): 2 to 12 distinct choices. Each choice is trimmed, must be non-empty, and is at most 100 characters. Duplicates after trimming are refused. Comparison is case-sensitive
+- `selectable_count` (optional, default `1`): how many options one voter may select. `1` is a single choice. A value from `2` up to the number of options allows multiple selections. `0` and anything larger than the option list are refused
+
+The call uses the same bearer auth, chat allow-list and send budget as `send_message`: one reservation per poll. A `rate_limited` error means stop and report to the operator. A group that only admins may post in returns `group_admin_required` and does not keep the reservation. A successful send whose archive row could not be written still returns `success` with a warning in `message`; do not send the poll again.
+
+Hidden and refused in read-only mode, and subject to `WHATSAPP_ALLOW_TOOLS` / `WHATSAPP_DENY_TOOLS` under the name `send_poll`.
 
 ### `get_poll_results`
 
@@ -2783,7 +2821,7 @@ Caveats:
 
 ### `list_unread`
 
-One call for "what is waiting for me": chats with unread inbound messages, each with its newest unread rows (oldest first within the chat), most recently active chat first. Unread = inbound and newer than the chat's read marker on any device; never-read chats count entirely. Reactions, poll votes and deleted messages are excluded, and so is the [status feed](#the-status-feed-statusbroadcast).
+One call for "what is waiting for me": chats with unread inbound messages, each with its newest unread rows (oldest first within the chat), most recently active chat first. Unread = inbound and newer than the chat's read marker on any device; never-read chats count entirely. Reactions, poll votes and deleted messages are excluded, and so is the [status feed](#the-status-feed-statusbroadcast). Each message uses the [`list_messages`](#list_messages) shape, including [`mentions_me` and `mentioned_jids`](#mentions-of-you).
 
 **Parameters:**
 
@@ -3165,7 +3203,7 @@ keep the cache fresh — only to make one group current right now.
 
 ### `get_message_context`
 
-Get messages around a specific message for context.
+Get messages around a specific message for context. Rows use the [`list_messages`](#list_messages) shape, including [`mentions_me` and `mentioned_jids`](#mentions-of-you).
 
 **Parameters:**
 

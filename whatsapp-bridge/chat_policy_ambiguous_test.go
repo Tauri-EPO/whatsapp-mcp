@@ -118,6 +118,7 @@ func TestRESTAmbiguousChatDeniedBeforeEffects(t *testing.T) {
 					{"/api/history", "chat_jid", `,"count":1`},
 					{"/api/media/purge", "chat_jid", `,"dry_run":false`},
 					{"/api/poll", "chat_jid", ""},
+					{"/api/poll/send", "chat_jid", `,"question":"Almoço?","options":["Pizza","Sushi"],"selectable_count":1`},
 				} {
 					body := `{"` + route.field + `":"` + target + `"` + route.extra + `}`
 					method, path := http.MethodPost, route.path

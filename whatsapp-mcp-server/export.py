@@ -45,6 +45,7 @@ PAGE_ONLY_FIELDS = (
     "transcript",
     "content_truncated",
     "original_content_truncated",
+    "content_display_truncated",
     "message_notes",
     "matched_original",
 )
@@ -172,9 +173,12 @@ def export_messages(
                     messages = [whatsapp._row_to_message(row) for row in rows]
                     notes = whatsapp.fetch_media_notes(messages)
                     identities = whatsapp.fetch_sender_identities(messages)
+                    mentions = whatsapp.mention_directory_for(messages)
                     whatsapp.prefetch_sender_names(messages)
                     for message in messages:
-                        record = whatsapp.msg_to_dict(message, notes=notes, identities=identities)
+                        record = whatsapp.msg_to_dict(
+                            message, notes=notes, identities=identities, mention_users=mentions
+                        )
                         if fields is not None:
                             record = {k: v for k, v in record.items() if k in fields}
                         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
