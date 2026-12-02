@@ -47,19 +47,24 @@ extra=("$@")
 # must not look like a failed check. Only stdout is the answer: gh also writes
 # to stderr on a call that succeeded (2.106 adds a "hint:" there when it runs
 # under an agent), and a state read as "hint: ... OPEN" stopped every merge.
+# What gh wrote there is kept in one file for the whole run, for the message
+# of a call that failed; where no temporary file can be made it is dropped.
+ASK_ERR="$(mktemp 2>/dev/null)" || ASK_ERR=/dev/null
+trap '[[ "$ASK_ERR" == /dev/null ]] || rm -f "$ASK_ERR"' EXIT
 ask() {
-  local attempt=0 out err
-  err="$(mktemp)" || return 1
+  local attempt=0 out
   while :; do
-    if out="$("$@" 2>"$err")"; then
-      rm -f "$err"
+    if out="$("$@" 2>"$ASK_ERR")"; then
       printf '%s' "$out"
       return 0
     fi
     attempt=$((attempt + 1))
     if ((attempt >= API_RETRIES)); then
-      echo "GitHub did not answer '$*': $out$(cat "$err")" >&2
-      rm -f "$err"
+      {
+        echo "GitHub did not answer '$*':"
+        cat "$ASK_ERR"
+        [[ -z "$out" ]] || printf '%s\n' "$out"
+      } >&2
       return 1
     fi
     sleep "$POLL"

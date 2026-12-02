@@ -221,6 +221,7 @@ def test_github_being_unreachable_has_its_own_status_and_is_not_a_failed_check(t
     done, calls = _run(tmp_path, "12", FAKE_GH_MODE="down")
     assert done.returncode == 4
     assert "did not answer" in done.stderr
+    assert "HTTP 502: Bad Gateway" in done.stderr.splitlines()  # what gh said, on a line of its own
     assert len(calls) == 2  # MERGE_API_RETRIES, then it stops
 
 
@@ -228,8 +229,11 @@ def test_a_notice_gh_writes_to_stderr_is_not_read_as_its_answer(tmp_path):
     # gh 2.106 adds a "hint:" on stderr to a successful `gh pr view` when it runs
     # under an agent; read together with stdout, the state was "hint: ... OPEN".
     notice = "hint: to wait for this pull request use gh event listen instead of polling"
-    done, calls = _run(tmp_path, "12", FAKE_GH_NOTICE=notice, FAKE_STATUSES="BEHIND,CLEAN")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    done, calls = _run(tmp_path, "12", FAKE_GH_NOTICE=notice, FAKE_STATUSES="BEHIND,CLEAN", TMPDIR=str(scratch))
     assert done.returncode == 0, done.stderr
+    assert list(scratch.iterdir()) == []  # the file that holds gh's stderr is removed on exit
     assert len(_calls(calls, "update-branch")) == 1
     merges = _calls(calls, "merge")
     assert len(merges) == 1

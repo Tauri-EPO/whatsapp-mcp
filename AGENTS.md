@@ -23,7 +23,7 @@ Read top to bottom once; afterwards jump to the section you need.
 
 A WhatsApp ↔ MCP bridge tuned for an **always-on home server** reached over **Tailscale** by remote MCP clients (an AI bot on another machine, an IDE on a laptop), sharing one WhatsApp account. Two components: a Go bridge (whatsmeow) and a Python MCP server (MCP SDK v2, streamable HTTP or stdio). Deployed with Docker Compose. `README.md` → "Why this fork" has the user-facing version of this story and a table of what differs from upstream.
 
-- **Repo:** https://github.com/Tauri-EPO/whatsapp-mcp — remote `origin`. All PRs, issues and `gh` commands target this repo. A fresh clone has four remotes and no default for `gh`: run `gh repo set-default Tauri-EPO/whatsapp-mcp` once, or pass `--repo` on every call. Without either, a bare `gh pr view N` (what review tools run) does not resolve to this repository.
+- **Repo:** https://github.com/Tauri-EPO/whatsapp-mcp — remote `origin`. All PRs, issues and `gh` commands target this repo. A clone with the lineage remotes below added has no default for `gh`: run `gh repo set-default Tauri-EPO/whatsapp-mcp` once, or pass `--repo` on every call. Without either, a bare `gh pr view N` (what review tools run) does not resolve to this repository.
 - **Default branch:** `main`. `main` is the deployable state. Releases are automatic (`release.yml` + `release-cut.yml`, see §4 "Versions"): every merge updates a release PR; once a day that PR is merged, which tags `vX.Y.Z` and publishes the GitHub Release and the `latest` images.
 - **Lineage (for ideas, not for merging — see §2):**
   - https://github.com/verygoodplugins/whatsapp-mcp — remote `upstream` (also `vgp`). Maintained fork we started from at v0.6.0 (Sept 2026).
@@ -305,7 +305,7 @@ docker compose up -d --build
 docker compose logs -f bridge                    # QR code on first run
 ```
 
-`pytest` needs `ffmpeg` on PATH: the audio and transcription tests are never skipped, and without it they fail with `ffmpeg is required to prepare audio for whisper but was not found on PATH` (64 of them on 2026-12-02). CI copies the static binary out of `mwader/static-ffmpeg:7.1`, the one the server image ships; the same works locally without root: `id=$(docker create mwader/static-ffmpeg:7.1) && docker cp "$id:/ffmpeg" ~/.local/bin/ffmpeg && docker rm "$id"`.
+`pytest` needs `ffmpeg` on PATH: the audio and transcription tests are never skipped, and without it they fail with `ffmpeg is required to prepare audio for whisper but was not found on PATH` (64 of them on 2026-12-02). CI copies the static binary out of `mwader/static-ffmpeg:7.1`, the one the server image ships; the same works locally without root, into a directory that is on PATH: `mkdir -p ~/.local/bin && id=$(docker create mwader/static-ffmpeg:7.1) && { docker cp "$id:/ffmpeg" ~/.local/bin/ffmpeg; docker rm "$id"; }`.
 
 The Python shell-script tests need Bash: on Windows, install Git for Windows (including Git Bash). The shared test resolver finds its native Bash via `git.exe`/`git --exec-path` (including shims), Program Files (64/32-bit), or the per-user LocalAppData installation, ignores the System32 WSL shim, and reports explicitly that script tests did not run if no native shell is available. POSIX hosts use `bash` from PATH.
 
@@ -322,7 +322,7 @@ docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v wamc
 # costs milliseconds; on tmpfs the whole plain suite took 3 min 16 s
 # (2026-11-23), against 620-811 s before the test store moved to a file.
 # On the Linux box, with native Docker, it took 3 min 19 s (2026-12-02).
-# -timeout 30m: the one package outgrew Go's 10m default on this box. Measured
+# -timeout 30m: the one package outgrew Go's 10m default on the Windows box. Measured
 # 2026-11-10/11 under Docker Desktop with other lanes running: 620 s, 787 s and
 # 811 s for the plain suite, with no test stuck (issue #809). A run that still
 # times out names the test it was in; read that before raising anything, and
@@ -333,15 +333,19 @@ docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v wamc
 # CI allows 40m for the complete race package: a 25m run expired near the end
 # while its active webhook test had run only 4s (#825), and the merged local
 # suite then passed in 29m40s. Individual deadlines stay unchanged.
-# One suite takes 25-35 minutes here under load
+# One suite took 25-35 minutes on the Windows box under load
 # (1463-2053 s measured); three repeats get 120m. For a single pass use
 # -race -count=1 -timeout 45m.
+# On the Linux box one pass took 29 min 8 s while other projects loaded the
+# machine (load average above 20, 2026-12-02), so the 45m timeout holds there.
 docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v wamcp-gomod:/go/pkg/mod \
   -v wamcp-gobuild:/root/.cache/go-build -w /src golang:1.27-alpine \
   sh -c 'apk add --no-cache gcc musl-dev && go test -race -count=3 -timeout 120m ./...'
 docker run --rm -v "$PWD/whatsapp-bridge:/src" -v wamcp-gomod:/go/pkg/mod \
   -w /src golangci/golangci-lint:v2.14.0 golangci-lint run
 ```
+
+On Linux these containers run as root over a bind mount of the source tree: a file a test writes there is root-owned on the host and stops `git worktree remove` halfway. Tests must not write there (§12); `find . -not -user "$USER"` after a run shows whether one did (the gates above left nothing on 2026-12-02), and such a file is removed through a container (`docker run --rm -v "$PWD:/w" alpine rm -rf /w/<path>`).
 
 **gofmt.** `golangci-lint run` fails on a file `gofmt` would rewrite (the `gofmt` formatter in `.golangci.yml`). `.gitattributes` checks every `*.go` file out with LF on every platform, so `gofmt` runs on the working copy itself, Windows included:
 
