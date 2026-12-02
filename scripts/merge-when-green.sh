@@ -44,17 +44,22 @@ shift
 extra=("$@")
 
 # One answer from gh, retried: a 502 or a rate-limit blip in an hour-long run
-# must not look like a failed check.
+# must not look like a failed check. Only stdout is the answer: gh also writes
+# to stderr on a call that succeeded (2.106 adds a "hint:" there when it runs
+# under an agent), and a state read as "hint: ... OPEN" stopped every merge.
 ask() {
-  local attempt=0 out
+  local attempt=0 out err
+  err="$(mktemp)" || return 1
   while :; do
-    if out="$("$@" 2>&1)"; then
+    if out="$("$@" 2>"$err")"; then
+      rm -f "$err"
       printf '%s' "$out"
       return 0
     fi
     attempt=$((attempt + 1))
     if ((attempt >= API_RETRIES)); then
-      echo "GitHub did not answer '$*': $out" >&2
+      echo "GitHub did not answer '$*': $out$(cat "$err")" >&2
+      rm -f "$err"
       return 1
     fi
     sleep "$POLL"
