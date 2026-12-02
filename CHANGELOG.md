@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.16.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.15.0...v2.16.0) (2026-12-02)
+
+
+### Features
+
+* add send_poll for native WhatsApp polls ([#879](https://github.com/Tauri-EPO/whatsapp-mcp/issues/879)) ([0e81e16](https://github.com/Tauri-EPO/whatsapp-mcp/commit/0e81e1699365a16ba4b7dcbdd453affa0505d522))
+* show who a group mention names ([#880](https://github.com/Tauri-EPO/whatsapp-mcp/issues/880)) ([4af9c39](https://github.com/Tauri-EPO/whatsapp-mcp/commit/4af9c39d5dd44e13e4c971d76c688d5126e180a0))
+
+
+### Bug fixes
+
+* preservar o texto completo de mensagens com várias linhas ([#878](https://github.com/Tauri-EPO/whatsapp-mcp/issues/878)) ([35e78e5](https://github.com/Tauri-EPO/whatsapp-mcp/commit/35e78e521993e7f3ff07b87995f3069fd7e1b3df))
+
+
+### Dependencies
+
+* bump modernc.org/sqlite from 1.62.0 to 1.63.0 in /whatsapp-bridge in the gomod-version-updates group ([#873](https://github.com/Tauri-EPO/whatsapp-mcp/issues/873)) ([a909aac](https://github.com/Tauri-EPO/whatsapp-mcp/commit/a909aac9c26e3875cff9373648c3e49d39bbe5bf))
+* bump pypdf from 7.1.0 to 7.1.1 in /whatsapp-mcp-server in the pip-version-updates group ([#874](https://github.com/Tauri-EPO/whatsapp-mcp/issues/874)) ([538396a](https://github.com/Tauri-EPO/whatsapp-mcp/commit/538396a6f9e1dabbbd94bbea699da3c3bc31692f))
+
 ## [2.15.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.14.2...v2.15.0) (2026-11-25)
 
 
