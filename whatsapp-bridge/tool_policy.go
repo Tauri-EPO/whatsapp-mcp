@@ -48,6 +48,7 @@ var endpointTools = map[string][]string{
 	"/api/webhook/test":         {"test_webhook"},
 	"/api/group/create":         {"create_group"},
 	"/api/send":                 {"send_message", "send_file", "send_audio_message"},
+	"/api/poll/send":            {"send_poll"},
 	"/api/react":                {"send_reaction"},
 	"/api/typing":               {"send_typing"},
 	"/api/mark-read":            {"mark_messages_read"},

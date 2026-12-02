@@ -218,8 +218,10 @@ func (b *Bridge) newRESTMux(port int, token string) *http.ServeMux {
 	mux.HandleFunc("/api/profile/about", mutate(requireMethod(http.MethodPost, handleSetAbout(profile))))
 	mux.HandleFunc("/api/profile/name", mutate(requireMethod(http.MethodPost, handleSetDisplayName(profile))))
 
-	// Poll results (see polls.go).
+	// Poll results stay a read (see polls.go). Creating one is its own route so
+	// read-only mode and the tool lists can refuse it without closing the tally.
 	mux.HandleFunc("/api/poll", auth(handlePollResults(messageStore, b.Policy)))
+	mux.HandleFunc("/api/poll/send", mutate(requireMethod(http.MethodPost, b.handleSendPoll())))
 
 	// Handler for sending messages
 	mux.HandleFunc("/api/send", mutate(requireMethod(http.MethodPost, b.handleSend(allowedMediaRoots))))
