@@ -23,7 +23,7 @@ Read top to bottom once; afterwards jump to the section you need.
 
 A WhatsApp ↔ MCP bridge tuned for an **always-on home server** reached over **Tailscale** by remote MCP clients (an AI bot on another machine, an IDE on a laptop), sharing one WhatsApp account. Two components: a Go bridge (whatsmeow) and a Python MCP server (MCP SDK v2, streamable HTTP or stdio). Deployed with Docker Compose. `README.md` → "Why this fork" has the user-facing version of this story and a table of what differs from upstream.
 
-- **Repo:** https://github.com/Tauri-EPO/whatsapp-mcp — remote `origin`. All PRs, issues and `gh` commands target this repo.
+- **Repo:** https://github.com/Tauri-EPO/whatsapp-mcp — remote `origin`. All PRs, issues and `gh` commands target this repo. A clone with the lineage remotes below added has no default for `gh`: run `gh repo set-default Tauri-EPO/whatsapp-mcp` once, or pass `--repo` on every call. Without either, a bare `gh pr view N` (what review tools run) does not resolve to this repository.
 - **Default branch:** `main`. `main` is the deployable state. Releases are automatic (`release.yml` + `release-cut.yml`, see §4 "Versions"): every merge updates a release PR; once a day that PR is merged, which tags `vX.Y.Z` and publishes the GitHub Release and the `latest` images.
 - **Lineage (for ideas, not for merging — see §2):**
   - https://github.com/verygoodplugins/whatsapp-mcp — remote `upstream` (also `vgp`). Maintained fork we started from at v0.6.0 (Sept 2026).
@@ -42,7 +42,7 @@ A WhatsApp ↔ MCP bridge tuned for an **always-on home server** reached over **
   3. Reimplement the delta against our code (`git cherry-pick -x <sha>` only when the patch applies cleanly to files we have not diverged in). Credit the source in the commit body ("Reimplements upstream VGP #NNN"), as every PR in this repo has done so far.
   4. Do not bring upstream's release commits, CHANGELOG entries or version bumps: this repo computes its own versions with release-please and `CHANGELOG.md` is generated, never hand-edited.
 - **whatsmeow protocol drift** is the one thing upstream will keep fixing before us. Monthly routine (first done 2026-09-04):
-  1. In `whatsapp-bridge/`: `go get go.mau.fi/whatsmeow@latest && go mod tidy` (inside the `golang:<version>-alpine` container on Windows). If the new version needs a newer Go, bump `go.mod`, the Dockerfile base image, `go-version` in every workflow and the golangci-lint version together — they must agree.
+  1. In `whatsapp-bridge/`: `go get go.mau.fi/whatsmeow@latest && go mod tidy` (inside the `golang:<version>-alpine` container when the host has no Go, §5). If the new version needs a newer Go, bump `go.mod`, the Dockerfile base image, `go-version` in every workflow and the golangci-lint version together — they must agree.
   2. `go vet`/`go test ./...`, `golangci-lint run`, `docker compose build`.
   3. Pair a test store, send/receive one text, one media, one poll; watch the log for new event types whatsmeow now emits.
   4. PR titled `deps: bump whatsmeow to <version>` (`deps:` cuts a patch release, so the fix reaches `latest`); commit body lists notable upstream changes.
@@ -275,7 +275,7 @@ Rules that stay true across all steps:
   - `git reset --hard`, `git checkout <other-branch>` and `git clean` belong to the directory you created. Elsewhere they wipe uncommitted work that exists nowhere else.
   - The stash stack is shared across worktrees: tag your entries (`git stash push -u -m <tag>`) and restore them by hash (`git stash apply <sha>`). Bare `git stash pop` takes whatever another session pushed last.
   - Give a review subagent your worktree path as its target; it otherwise starts in the coordinator's checkout and reviews the wrong diff.
-  - Run the Docker-based Go gates (§5) one session at a time **with the default commands**: every one of them mounts the same host Go module cache, and `go vet`/`go test` also share the `wamcp-gobuild` build-cache volume. Sessions that run in parallel use the per-session variant in §5 ("Several sessions at once") instead, with their own module-cache and build-cache volumes.
+  - Run the Docker-based Go gates (§5) one session at a time **with the default commands**: every one of them mounts the same `wamcp-gomod` module-cache volume, and `go vet`/`go test` also share the `wamcp-gobuild` build-cache volume. Sessions that run in parallel use the per-session variant in §5 ("Several sessions at once") instead, with their own module-cache and build-cache volumes.
   - After a crash, confirm the worktree still exists (`git worktree list`) before running anything in it.
 - **No new top-level dependencies** without a sentence of justification in the PR.
 - **Fake identifiers only.** The repository is public: examples, docstrings and fixtures use made-up phone numbers, JIDs, LIDs, names and hosts (`5511999999999`, `120363000000000001@g.us`, `example.ts.net`, Alice/Bob), never a value copied from a live archive. `whatsapp-mcp-server/tests/test_fake_identifiers.py` fails the Python job on a `55`-prefixed number, a user or group JID or a `*.ts.net` host that is not on its allow-list; a new fake is added there in the same PR (the failure does not print the value). A public list of common first names also checks decoded literals in Go/Python tests and serialized fixtures against reviewed fakes (Alice/Bob/Carol/Dave/Eve and John Doe/Jane Doe), without printing a rejected value. This is a heuristic, not a private contact list: arbitrary names still require review; never add a private name to the list.
@@ -305,21 +305,24 @@ docker compose up -d --build
 docker compose logs -f bridge                    # QR code on first run
 ```
 
+`pytest` needs `ffmpeg` on PATH: the audio and transcription tests are never skipped, and without it they fail with `ffmpeg is required to prepare audio for whisper but was not found on PATH` (64 of them on 2026-12-02). CI copies the static binary out of `mwader/static-ffmpeg:7.1`, the one the server image ships; the same works locally without root, into a directory that is on PATH: `mkdir -p ~/.local/bin && id=$(docker create mwader/static-ffmpeg:7.1) && { docker cp "$id:/ffmpeg" ~/.local/bin/ffmpeg; docker rm "$id"; }`.
+
 The Python shell-script tests need Bash: on Windows, install Git for Windows (including Git Bash). The shared test resolver finds its native Bash via `git.exe`/`git --exec-path` (including shims), Program Files (64/32-bit), or the per-user LocalAppData installation, ignores the System32 WSL shim, and reports explicitly that script tests did not run if no native shell is available. POSIX hosts use `bash` from PATH.
 
 The MCP server is a real package (issue #409): `pyproject.toml` declares `[build-system]` with setuptools, so `uv sync` installs it into the local venv as an editable install and `uv build --wheel` ships exactly the `[tool.setuptools] py-modules` list (a local check; the release artifacts stay the container images, so `version` in `pyproject.toml` remains nominal) — the image is unaffected, its `uv sync --no-install-project` still skips the project and the Dockerfile copies `*.py` itself.
 
-**Windows without a Go toolchain** (the primary dev box): build, test and lint the bridge inside Docker, mounting the module cache. From Git Bash with `MSYS_NO_PATHCONV=1`:
+**A dev box without a Go toolchain** (Linux since 2026-12-01, Windows with Docker Desktop before it): build, test and lint the bridge inside Docker, with the module cache and the build cache in two named volumes. On Windows, run these from Git Bash with `MSYS_NO_PATHCONV=1`:
 
 ```bash
-docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v "$USERPROFILE/go/pkg/mod:/go/pkg/mod" \
+docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v wamcp-gomod:/go/pkg/mod \
   -v wamcp-gobuild:/root/.cache/go-build -w /src golang:1.27-alpine \
   sh -c 'go vet ./... && go test -timeout 30m ./...'
 # --tmpfs /tmp: the test message store is a WAL SQLite file under t.TempDir(),
 # like production. On Docker Desktop's overlay filesystem every WAL commit
 # costs milliseconds; on tmpfs the whole plain suite took 3 min 16 s
 # (2026-11-23), against 620-811 s before the test store moved to a file.
-# -timeout 30m: the one package outgrew Go's 10m default on this box. Measured
+# On the Linux box, with native Docker, it took 3 min 19 s (2026-12-02).
+# -timeout 30m: the one package outgrew Go's 10m default on the Windows box. Measured
 # 2026-11-10/11 under Docker Desktop with other lanes running: 620 s, 787 s and
 # 811 s for the plain suite, with no test stuck (issue #809). A run that still
 # times out names the test it was in; read that before raising anything, and
@@ -330,25 +333,31 @@ docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v "$US
 # CI allows 40m for the complete race package: a 25m run expired near the end
 # while its active webhook test had run only 4s (#825), and the merged local
 # suite then passed in 29m40s. Individual deadlines stay unchanged.
-# One suite takes 25-35 minutes here under load
+# One suite took 25-35 minutes on the Windows box under load
 # (1463-2053 s measured); three repeats get 120m. For a single pass use
 # -race -count=1 -timeout 45m.
-docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v "$USERPROFILE/go/pkg/mod:/go/pkg/mod" \
+# On the Linux box one pass took 29 min 8 s while other projects loaded the
+# machine (load average above 20, 2026-12-02), so the 45m timeout holds there.
+docker run --rm --tmpfs /tmp:exec,size=4g -v "$PWD/whatsapp-bridge:/src" -v wamcp-gomod:/go/pkg/mod \
   -v wamcp-gobuild:/root/.cache/go-build -w /src golang:1.27-alpine \
   sh -c 'apk add --no-cache gcc musl-dev && go test -race -count=3 -timeout 120m ./...'
-docker run --rm -v "$PWD/whatsapp-bridge:/src" -v "$USERPROFILE/go/pkg/mod:/go/pkg/mod" \
+docker run --rm -v "$PWD/whatsapp-bridge:/src" -v wamcp-gomod:/go/pkg/mod \
   -w /src golangci/golangci-lint:v2.14.0 golangci-lint run
 ```
+
+On Linux these containers run as root over a bind mount of the source tree: a file a test writes there is root-owned on the host and stops `git worktree remove` halfway. Tests must not write there (§12); `find . -not -user "$USER"` after a run shows whether one did (the gates above left nothing on 2026-12-02), and such a file is removed through a container (`docker run --rm -v "$PWD:/w" alpine rm -rf /w/<path>`).
 
 **gofmt.** `golangci-lint run` fails on a file `gofmt` would rewrite (the `gofmt` formatter in `.golangci.yml`). `.gitattributes` checks every `*.go` file out with LF on every platform, so `gofmt` runs on the working copy itself, Windows included:
 
 ```bash
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/whatsapp-bridge:/src" -w /src golang:1.27-alpine gofmt -s -l .
+docker run --rm -v "$PWD/whatsapp-bridge:/src" -w /src golang:1.27-alpine gofmt -s -l .
 ```
+
+From Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front and use `$(pwd -W)` in place of `$PWD`.
 
 A worktree created before that attribute still holds CRLF `.go` files and gets every file listed: in a clean tree, `git ls-files -z '*.go' | xargs -0 rm -f && git checkout -- '*.go'` rewrites them with LF (git sees no change: the committed blobs were always LF).
 
-**Several sessions at once.** The commands above share the host module cache and the `wamcp-gobuild` volume, so two sessions at the same time would write the same cache. Give each session its own two volumes and nothing is shared; `$S` is any name unique to the session:
+**Several sessions at once.** The commands above share the `wamcp-gomod` and `wamcp-gobuild` volumes, so two sessions at the same time would write the same cache. Give each session its own two volumes and nothing is shared; `$S` is any name unique to the session:
 
 ```bash
 S=mylane
@@ -367,7 +376,7 @@ The price is a cold module download the first time a session uses its volumes; r
 
 `git diff --stat` after the edit must show only the hunks gofmt asked for. Note that gofmt reformats doc comments too, and turns a `''` in one into a typographic `”`: reword the comment rather than commit the curly quote.
 
-Working-copy files are CRLF (`core.autocrlf=true`); commits are LF. `*.go`, `*.sh` and `Dockerfile` are forced LF by `.gitattributes`. When editing files programmatically, read with universal newlines and write `\n`. Prefer writing whole files or line-anchored edits over shell heredocs containing backslash escapes.
+Commits are LF. A Linux checkout is LF throughout; a Windows one with `core.autocrlf=true` has CRLF working-copy files, except `*.go`, `*.sh` and `Dockerfile`, which `.gitattributes` forces to LF. When editing files programmatically, read with universal newlines and write `\n`. Under Git Bash, prefer writing whole files or line-anchored edits over shell heredocs containing backslash escapes.
 
 ## 6. CI gates
 
