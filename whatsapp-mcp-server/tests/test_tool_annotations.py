@@ -181,7 +181,7 @@ def test_local_writes_are_not_annotated_read_only():
 def test_sends_are_destructive_and_open_world():
     """A sent message cannot be taken back from the recipient."""
     annotations = _annotations()
-    for name in ("send_message", "send_file", "send_audio_message", "forward_message"):
+    for name in ("send_message", "send_file", "send_audio_message", "send_poll", "forward_message"):
         ann = annotations[name]
         assert (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint) == (False, True, True), name
 

@@ -11,8 +11,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.mau.fi/whatsmeow/types"
 )
@@ -197,6 +199,12 @@ type WebhookPayload struct {
 	QuotedContent   string   `json:"quotedContent,omitempty"`
 	QuotedIsFromMe  *bool    `json:"quotedIsFromMe,omitempty"`
 	MentionedJIDs   []string `json:"mentionedJids,omitempty"`
+	// MentionsMe is true when this account was one of MentionedJIDs. Absent
+	// otherwise, so a payload with no mention stays the shape it had before.
+	MentionsMe bool `json:"mentionsMe,omitempty"`
+	// Mentions is the same list with phone, LID and saved name filled in from
+	// the local store. MentionedJIDs stays the raw strings.
+	Mentions []webhookMention `json:"mentions,omitempty"`
 	// Media fields - populated when the message contains an image attachment
 	MessageID     string `json:"messageId,omitempty"`
 	MediaType     string `json:"mediaType,omitempty"`
@@ -278,7 +286,7 @@ func (w *webhookSender) sendJSON(ctx context.Context, payload any) {
 // should use SendWebhookWithMessageID so receiver-side idempotency can identify
 // repeated WhatsApp events; this wrapper remains for compatibility.
 func (w *webhookSender) SendWebhook(sender, content, chatJID string, isFromMe bool, quotedMessageId, quotedSender, quotedContent string, quotedIsFromMe *bool, mentionedJIDs []string) {
-	w.SendWebhookWithMessageID(sender, content, chatJID, isFromMe, quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs, "", true)
+	w.SendWebhookWithMessageID(sender, content, chatJID, isFromMe, quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs, "", true, webhookMentionView{})
 }
 
 // storedField renders WebhookPayload.Stored: nothing for a stored message.
@@ -291,7 +299,7 @@ func storedField(stored bool) *bool {
 
 // SendWebhookWithMessageID sends a text-only message and preserves the native
 // WhatsApp message ID in the payload for downstream idempotency.
-func (w *webhookSender) SendWebhookWithMessageID(sender, content, chatJID string, isFromMe bool, quotedMessageId, quotedSender, quotedContent string, quotedIsFromMe *bool, mentionedJIDs []string, messageID string, stored bool) {
+func (w *webhookSender) SendWebhookWithMessageID(sender, content, chatJID string, isFromMe bool, quotedMessageId, quotedSender, quotedContent string, quotedIsFromMe *bool, mentionedJIDs []string, messageID string, stored bool, view webhookMentionView) {
 	w.sendPayload(WebhookPayload{
 		Sender:          sender,
 		Content:         content,
@@ -302,6 +310,8 @@ func (w *webhookSender) SendWebhookWithMessageID(sender, content, chatJID string
 		QuotedContent:   quotedContent,
 		QuotedIsFromMe:  quotedIsFromMe,
 		MentionedJIDs:   mentionedJIDs,
+		MentionsMe:      view.Me,
+		Mentions:        view.Items,
 		MessageID:       messageID,
 		Stored:          storedField(stored),
 	})
@@ -422,6 +432,7 @@ func (w *webhookSender) SendWebhookWithMedia(
 	quotedMessageId, quotedSender, quotedContent string,
 	quotedIsFromMe *bool, mentionedJIDs []string,
 	messageID, mediaType, mimeType, mediaFilename string, media []byte, stored bool,
+	view webhookMentionView,
 ) {
 	if !w.enabled {
 		return
@@ -442,6 +453,8 @@ func (w *webhookSender) SendWebhookWithMedia(
 		QuotedContent:   quotedContent,
 		QuotedIsFromMe:  quotedIsFromMe,
 		MentionedJIDs:   mentionedJIDs,
+		MentionsMe:      view.Me,
+		Mentions:        view.Items,
 		MessageID:       messageID,
 		MediaType:       mediaType,
 		MimeType:        mimeType,
@@ -473,4 +486,200 @@ func (w *webhookSender) countFailure() {
 	if w != nil && w.failures != nil {
 		w.failures.Add(1)
 	}
+}
+
+// webhookMention is one @-mention with the phone, LID and saved name filled
+// from the local store. Empty fields are omitted.
+type webhookMention struct {
+	JID   string `json:"jid,omitempty"`
+	Phone string `json:"phone,omitempty"`
+	LID   string `json:"lid,omitempty"`
+	Name  string `json:"name,omitempty"`
+	IsMe  bool   `json:"isMe,omitempty"`
+}
+
+// webhookMentionView is the mention half of one inbound payload.
+type webhookMentionView struct {
+	Me    bool
+	Items []webhookMention
+}
+
+// runtime returns the same mentions for the snake_case receiver payload.
+func (view webhookMentionView) runtime() []runtimeMention {
+	if len(view.Items) == 0 {
+		return nil
+	}
+	out := make([]runtimeMention, len(view.Items))
+	for i, item := range view.Items {
+		out[i] = runtimeMention(item)
+	}
+	return out
+}
+
+// webhookMentionView reports whether this account was mentioned. Saved names
+// and phone numbers resolved from a LID are attached only when
+// WHATSAPP_WEBHOOK_RESOLVE_MENTIONS is on; the default leaves the previous
+// payload (raw mentionedJids plus mentionsMe) and does not read the contact
+// store or the LID map for those mentions.
+func (b *Bridge) webhookMentionView(raw []string) webhookMentionView {
+	if b == nil || len(raw) == 0 {
+		return webhookMentionView{}
+	}
+	client := b.currentClient()
+	phone, lid := "", ""
+	if client != nil {
+		ctx := b.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		phoneJID, lidJID := clientIdentity(client)(ctx)
+		phone, lid = phoneJID.User, lidJID.User
+	}
+	if !b.WebhookResolveMentions {
+		return webhookMentionView{Me: mentionTargetsOwner(raw, phone, lid)}
+	}
+	var alt func(types.JID) types.JID
+	var nameOf func(types.JID) string
+	if client != nil {
+		alt = storeAltJID(client)
+		nameOf = storeContactName(client)
+	}
+	me, items := resolveWebhookMentions(raw, phone, lid, alt, nameOf)
+	return webhookMentionView{Me: me, Items: items}
+}
+
+// mentionTargetsOwner is the default mentionsMe check: the raw mention user
+// equals this account's phone or LID. It does not resolve anyone else.
+func mentionTargetsOwner(raw []string, ownerPhone, ownerLID string) bool {
+	if ownerPhone == "" && ownerLID == "" {
+		return false
+	}
+	for _, rawJID := range raw {
+		parsed, err := types.ParseJID(strings.TrimSpace(rawJID))
+		if err != nil || parsed.User == "" {
+			continue
+		}
+		parsed = parsed.ToNonAD()
+		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer {
+			continue
+		}
+		if parsed.User == ownerPhone || parsed.User == ownerLID {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveWebhookMentions turns mention JIDs into phone, LID and a saved name.
+// ownerPhone and ownerLID are bare users; either may be empty. alt and nameOf
+// may be nil. Unparsable values and non-user servers are skipped.
+func resolveWebhookMentions(raw []string, ownerPhone, ownerLID string, alt func(types.JID) types.JID, nameOf func(types.JID) string) (bool, []webhookMention) {
+	seen := map[string]struct{}{}
+	var items []webhookMention
+	me := false
+	for _, rawJID := range raw {
+		parsed, err := types.ParseJID(strings.TrimSpace(rawJID))
+		if err != nil || parsed.User == "" {
+			continue
+		}
+		parsed = parsed.ToNonAD()
+		if _, ok := seen[parsed.User+"@"+parsed.Server]; ok {
+			continue
+		}
+		seen[parsed.User+"@"+parsed.Server] = struct{}{}
+		var phone, lid string
+		var phoneJID, lidJID types.JID
+		switch parsed.Server {
+		case types.HiddenUserServer:
+			lid = parsed.User
+			lidJID = parsed
+			if alt != nil {
+				other := alt(parsed).ToNonAD()
+				if other.Server == types.DefaultUserServer && other.User != "" {
+					phone = other.User
+					phoneJID = other
+				}
+			}
+		case types.DefaultUserServer:
+			phone = parsed.User
+			phoneJID = parsed
+			if alt != nil {
+				other := alt(parsed).ToNonAD()
+				if other.Server == types.HiddenUserServer && other.User != "" {
+					lid = other.User
+					lidJID = other
+				}
+			}
+		default:
+			continue
+		}
+		isMe := mentionIsOwner(parsed.User, phone, lid, ownerPhone, ownerLID)
+		if isMe {
+			me = true
+		}
+		shown := parsed
+		if !phoneJID.IsEmpty() {
+			shown = phoneJID
+		}
+		name := ""
+		if nameOf != nil {
+			if !phoneJID.IsEmpty() {
+				name = nameOf(phoneJID)
+			}
+			if name == "" && !lidJID.IsEmpty() {
+				name = nameOf(lidJID)
+			}
+		}
+		items = append(items, webhookMention{
+			JID:   shown.String(),
+			Phone: phone,
+			LID:   lid,
+			Name:  cleanMentionName(name, shown, phoneJID, lidJID),
+			IsMe:  isMe,
+		})
+	}
+	return me, items
+}
+
+func mentionIsOwner(user, phone, lid, ownerPhone, ownerLID string) bool {
+	if ownerPhone == "" && ownerLID == "" {
+		return false
+	}
+	for _, value := range []string{user, phone, lid} {
+		if value != "" && (value == ownerPhone || value == ownerLID) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanMentionName drops a label that is only a number, and the characters
+// that reorder or hide the text around it. A saved name is capped at 200
+// runes, the same bound the read path uses for a contact name.
+func cleanMentionName(name string, jid types.JID, twins ...types.JID) string {
+	if isPlaceholderName(name, jid, twins...) {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range name {
+		if unicode.IsControl(r) || reordersText(r) || r == 0x200E || r == 0x200F || r == 0x061C || r == 0x2028 || r == 0x2029 {
+			continue
+		}
+		if count == 200 {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" || cleaned == jid.String() || cleaned == jid.User {
+		return ""
+	}
+	for _, twin := range twins {
+		if !twin.IsEmpty() && (cleaned == twin.String() || cleaned == twin.User) {
+			return ""
+		}
+	}
+	return cleaned
 }

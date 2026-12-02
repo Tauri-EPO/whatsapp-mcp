@@ -137,6 +137,7 @@ func TestNewBridgeAppliesEachSwitch(t *testing.T) {
 		"forward channels":    {ForwardChannels: true},
 		"forward broadcasts":  {ForwardBroadcasts: true},
 		"connection events":   {ForwardConnection: true},
+		"resolve mentions":    {ResolveMentions: true},
 		"none":                {},
 	}
 	for name, switches := range cases {
@@ -151,6 +152,7 @@ func TestNewBridgeAppliesEachSwitch(t *testing.T) {
 			ForwardChannels:   b.ForwardChannels,
 			ForwardBroadcasts: b.ForwardBroadcasts,
 			ForwardConnection: b.ForwardConnection,
+			ResolveMentions:   b.WebhookResolveMentions,
 		}
 		if got != switches {
 			t.Errorf("%s: the bridge runs with %+v, want %+v", name, got, switches)
@@ -175,7 +177,7 @@ func TestLoadBridgeSwitchesReadsTheEnvironment(t *testing.T) {
 }
 
 func TestBridgeSwitchesRuntimeFloorsUseSingleParse(t *testing.T) {
-	keys := []string{forwardSelfEnv, mediaAutoDownloadEnv, webhookEnabledEnv, metricsEnv, webhookForwardStatusEnv, webhookForwardChannelsEnv, webhookForwardBroadcastsEnv, webhookForwardConnectionEnv}
+	keys := []string{forwardSelfEnv, mediaAutoDownloadEnv, webhookEnabledEnv, metricsEnv, webhookForwardStatusEnv, webhookForwardChannelsEnv, webhookForwardBroadcastsEnv, webhookForwardConnectionEnv, webhookResolveMentionsEnv}
 	for _, raw := range []string{"", "  ", "true", " YES ", "false", " OFF "} {
 		reads := make(map[string]int)
 		getenv := func(key string) string {
