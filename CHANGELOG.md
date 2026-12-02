@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.17.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.16.0...v2.17.0) (2026-12-02)
+
+
+### Features
+
+* list_disabled_tools says which tools the policy hides and why ([#886](https://github.com/Tauri-EPO/whatsapp-mcp/issues/886)) ([1362d41](https://github.com/Tauri-EPO/whatsapp-mcp/commit/1362d41056ae2ea02f5244fc965d9cef55ebddf2))
+
 ## [2.16.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.15.0...v2.16.0) (2026-12-02)
 
 
