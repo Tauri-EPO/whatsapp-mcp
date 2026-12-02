@@ -32,7 +32,13 @@ from referencing.exceptions import Unresolvable
 from chat_policy import policy_operation
 from errors import ERROR_CODES, ToolError, error, structured_errors, tool_error_result
 from observability import mcp_metrics_owned, metrics
-from tool_policy import active_policy, oauth_allows_tool
+from tool_policy import (
+    DISABLED_TOOLS_TOOL,
+    active_policy,
+    note_disabled_mentions,
+    oauth_allows_tool,
+    oauth_denial_message,
+)
 
 logger = logging.getLogger("whatsapp_mcp")
 
@@ -101,7 +107,18 @@ class StrictArgumentServer(MCPServer[Any]):
         tools = await super().list_tools()
         if self.runtime_tool_policy or get_access_token() is not None:
             policy = active_policy()
-            tools = [tool for tool in tools if policy.allows(tool.name) and oauth_allows_tool(tool.name)]
+            offered = [tool for tool in tools if policy.allows(tool.name) and oauth_allows_tool(tool.name)]
+            known = frozenset(tool.name for tool in tools)
+            hidden = known - {tool.name for tool in offered}
+            if hidden:
+                # A description that cites a hidden tool says so (issue #885):
+                # "use delete_message" must not read as a missing feature.
+                pointer = DISABLED_TOOLS_TOOL not in hidden
+                for index, tool in enumerate(offered):
+                    noted = note_disabled_mentions(tool.description, hidden, known, pointer=pointer)
+                    if noted != tool.description:
+                        offered[index] = tool.model_copy(update={"description": noted})
+            tools = offered
         return tools
 
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
@@ -156,7 +173,7 @@ class StrictArgumentServer(MCPServer[Any]):
             except ToolError as exc:
                 return tool_error_result(exc.to_dict())
         if not oauth_allows_tool(name):
-            return tool_error_result(error("denied", f"{name} requires an OAuth scope this token does not have"))
+            return tool_error_result(error("denied", oauth_denial_message(name)))
         declared = declared_arguments(tool)
         unknown = sorted(set(arguments) - declared)
         if unknown:

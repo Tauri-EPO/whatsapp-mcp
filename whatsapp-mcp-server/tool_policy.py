@@ -48,12 +48,19 @@ Deliberately mutating even though it reads:
   ``reset_group_invite_link`` (issue #851); naming ``get_group_invite_link`` in an
   allow or deny list still binds it (``IMPLIED_BY``), so a list written before
   the split keeps exactly the power it had.
+
+A hidden tool is still discoverable (issue #885): ``disabled_tools`` names every
+tool the caller is not offered and the filter that removed it, for the
+``list_disabled_tools`` tool, and ``note_disabled_mentions`` marks a description
+that cites one, so a client stops concluding the server lacks the feature.
+Neither makes anything callable.
 """
 
 from __future__ import annotations
 
 import functools
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -66,6 +73,14 @@ from errors import ToolError
 READ_ONLY_ENV = "WHATSAPP_READ_ONLY"
 ALLOW_TOOLS_ENV = "WHATSAPP_ALLOW_TOOLS"
 DENY_TOOLS_ENV = "WHATSAPP_DENY_TOOLS"
+DISABLED_TOOLS_HINT_ENV = "WHATSAPP_DISABLED_TOOLS_HINT"
+
+# The operator's note travels in every list_disabled_tools answer: one short
+# paragraph, not a document.
+DISABLED_TOOLS_HINT_MAX_CHARS = 500
+
+# The tool that explains a hidden one; descriptions point at it while it is offered.
+DISABLED_TOOLS_TOOL = "list_disabled_tools"
 
 _TRUE = ("1", "true", "yes", "on")
 _FALSE = ("0", "false", "no", "off")
@@ -120,13 +135,19 @@ class ToolPolicy:
     allow_source: str = field(default=ALLOW_TOOLS_ENV, compare=False)
     deny_sources: Mapping[str, str] = field(default_factory=dict, compare=False)
 
-    def allows(self, name: str) -> bool:
+    def denial_reason(self, name: str) -> str | None:
+        """The filter that removes ``name``: "deny", "allow" or "read_only"; None when offered."""
         older = IMPLIED_BY.get(name)
         if name in self.deny or older in self.deny:
-            return False
+            return "deny"
         if self.allow and name not in self.allow and older not in self.allow:
-            return False
-        return not (self.read_only and name in _MUTATING)
+            return "allow"
+        if self.read_only and name in _MUTATING:
+            return "read_only"
+        return None
+
+    def allows(self, name: str) -> bool:
+        return self.denial_reason(name) is None
 
     def blocked(self) -> tuple[str, ...]:
         """Mutating tools blocked by read-only (allow/deny also reach read tools)."""
@@ -255,6 +276,118 @@ def oauth_allows_tool(name: str) -> bool:
         return True
     required = access.claims.get("send_scope" if name in _MUTATING else "read_scope")
     return required is None or required in access.scopes
+
+
+def oauth_denial_message(name: str) -> str:
+    return f"{name} requires an OAuth scope this token does not have"
+
+
+def parse_disabled_tools_hint(raw: str | None) -> str | None:
+    """The operator's note on how a disabled tool gets enabled: text or a URL.
+
+    Whitespace runs, line breaks included, become one space. Longer than
+    ``DISABLED_TOOLS_HINT_MAX_CHARS`` is an error rather than a silent cut: half
+    an instruction or half a URL is worse than a startup message.
+    """
+    hint = " ".join((raw or "").split())
+    if not hint:
+        return None
+    if len(hint) > DISABLED_TOOLS_HINT_MAX_CHARS:
+        raise ValueError(
+            f"{DISABLED_TOOLS_HINT_ENV} has {len(hint)} characters; the limit is {DISABLED_TOOLS_HINT_MAX_CHARS}"
+        )
+    return hint
+
+
+def disabled_tools_hint() -> str | None:
+    """``WHATSAPP_DISABLED_TOOLS_HINT`` as ``list_disabled_tools`` returns it; None when unset.
+
+    ``__main__`` exits on a value over the limit. An in-process import (tests,
+    embedding) that still carries one gets no hint instead of a failing tool.
+    """
+    try:
+        return parse_disabled_tools_hint(os.environ.get(DISABLED_TOOLS_HINT_ENV))
+    except ValueError:
+        return None
+
+
+def disabled_tools(known: Collection[str]) -> list[dict[str, str]]:
+    """Every registered tool this caller is not offered, with the filter that removed it.
+
+    ``known`` is ``registered_tool_names(server)``. ``reason`` is "deny", "allow"
+    or "read_only" for the deployment's own filters and "oauth_scope" when only
+    this token's scopes hide the tool; ``message`` is the refusal a direct call
+    gets. It reads the same policy the listing and the call guard read, so what
+    it names is exactly what ``tools/list`` left out.
+    """
+    policy = active_policy()
+    deployment_read_only = _active is not None and _active.read_only
+    out: list[dict[str, str]] = []
+    for name in sorted(known):
+        reason = policy.denial_reason(name)
+        if reason == "read_only" and not deployment_read_only:
+            # active_policy() turned read-only on for a token without the send scope.
+            reason = "oauth_scope"
+        elif reason is None and not oauth_allows_tool(name):
+            reason = "oauth_scope"
+        if reason is None:
+            continue
+        message = oauth_denial_message(name) if reason == "oauth_scope" else policy.denial_message(name)
+        out.append({"name": name, "reason": reason, "message": message})
+    return out
+
+
+@functools.lru_cache(maxsize=8)
+def _mention_pattern(names: frozenset[str]) -> re.Pattern[str]:
+    """Matches one of ``names`` cited in a description.
+
+    A one-word name (annotate, compact, snooze) is also an English word, so it
+    only counts written as a call, ``annotate(...)``. Longest first, and never
+    inside a longer identifier: delete_message is not cited by
+    delete_messages_for_me.
+    """
+
+    def alternatives(group: list[str]) -> str:
+        return "|".join(re.escape(name) for name in sorted(group, key=lambda name: (-len(name), name)))
+
+    parts: list[str] = []
+    compound = [name for name in names if "_" in name]
+    if compound:
+        parts.append(rf"(?:{alternatives(compound)})(?!\w)")
+    single = [name for name in names if "_" not in name]
+    if single:
+        parts.append(rf"(?:{alternatives(single)})(?=\()")
+    return re.compile(rf"(?<![\w.])(?:{'|'.join(parts)})")
+
+
+@functools.lru_cache(maxsize=512)
+def cited_tools(description: str, names: frozenset[str]) -> frozenset[str]:
+    """The ``names`` a description cites.
+
+    Cached: descriptions and the registry are fixed once the server runs, and
+    scanning every description on each ``tools/list`` cost milliseconds.
+    """
+    return frozenset(_mention_pattern(names).findall(description))
+
+
+def note_disabled_mentions(
+    description: str | None, hidden: frozenset[str], known: frozenset[str], *, pointer: bool
+) -> str | None:
+    """``description`` plus one closing sentence naming the hidden tools it cites.
+
+    Unchanged when it cites none. ``known`` is every registered name, hidden or
+    not. ``pointer`` adds where the reason is, and is false when
+    ``list_disabled_tools`` is itself hidden.
+    """
+    if not description or not hidden:
+        return description
+    cited = sorted(cited_tools(description, known) & hidden)
+    if not cited:
+        return description
+    note = f"Switched off on this server, so not callable here: {', '.join(cited)}."
+    if pointer:
+        note += f" {DISABLED_TOOLS_TOOL} gives the reason."
+    return f"{description.rstrip()}\n\n{note}"
 
 
 def offers_download() -> bool:

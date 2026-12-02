@@ -68,11 +68,15 @@ from observability import JSON_FORMAT_ENV, METRICS_TOKEN_ENV, MetricsMiddleware,
 from parent_watchdog import install_stdio_parent_watchdog
 from private_files import tighten_existing_artifacts
 from tool_policy import (
+    DISABLED_TOOLS_HINT_ENV,
+    disabled_tools,
+    disabled_tools_hint,
     install_runtime_tool_policy,
     load_tool_policy,
     mutating_tool,
     offers_download,
     parse_bool_env,
+    parse_disabled_tools_hint,
     registered_tool_names,
 )
 from transcribe import TranscriptionError, confine_audio_path, transcribe_file, transcription_configured
@@ -426,6 +430,33 @@ def bridge_status(detail: bool = False) -> dict[str, Any]:
     out = _minimal_status(whatsapp_bridge_status(minimal=True))
     if detail:
         out["detail"] = "unavailable on this deployment"
+    return out
+
+
+@mcp.tool(annotations=_reads("List disabled tools", open_world=False))
+@tool_errors
+def list_disabled_tools() -> dict[str, Any]:
+    """Tools this server has but does not offer you, and why.
+
+    Call this when a tool another description names is missing from your tool
+    list, and before telling the user this server cannot do something. A tool
+    listed here exists and was switched off by whoever runs the server: that is
+    a configuration choice, not a fault, and calling it anyway is refused.
+
+    Returns {"disabled": [{"name", "reason", "message"}], "count"}. reason is
+    deny (the tool is named in a deny-list), allow (an allow-list is set and
+    leaves it out), read_only (the server may read WhatsApp but not act on it)
+    or oauth_scope (this session's token lacks the scope for it). message is the
+    refusal a direct call returns. hint, present when the operator wrote one, is
+    their note on how a tool gets enabled, a text or a URL: pass it on to the
+    user, you cannot enable a tool yourself. An empty list means nothing is
+    hidden. Read-only; nothing listed here becomes callable.
+    """
+    disabled = disabled_tools(registered_tool_names(mcp))
+    out: dict[str, Any] = {"disabled": disabled, "count": len(disabled)}
+    hint = disabled_tools_hint()
+    if disabled and hint:
+        out["hint"] = hint
     return out
 
 
@@ -1822,7 +1853,8 @@ def send_message(
 
     Returns:
         {"success": true, "message": ..., "message_id": ..., "chat_jid": ..., "timestamp": ...}.
-        Keep message_id + chat_jid to react to, quote, edit or delete this message later.
+        Keep message_id + chat_jid to react to, quote, edit or delete this message later
+        (send_reaction, edit_message, delete_message).
         With dry_run=true: {"success": true, "dry_run": true, "endpoint", "payload" (the exact
         JSON body), "recipient_jid" (resolved), "recipient_name"} and no message_id, because
         nothing was sent.
@@ -3618,6 +3650,7 @@ if __name__ == "__main__":
         _wrap_untrusted = parse_wrap_env(os.getenv(WRAP_ENV))
         _media_inline = parse_inline_env(os.getenv(INLINE_ENV))
         _status_detail_allowed()
+        parse_disabled_tools_hint(os.getenv(DISABLED_TOOLS_HINT_ENV))
         import runtime_settings
 
         runtime_settings.capture_environment()

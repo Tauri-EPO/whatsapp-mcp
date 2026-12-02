@@ -431,6 +431,37 @@ fail. The fields are absent — and no connection is made — when the variable 
 unset. See [Watching the published certificate](CONFIGURATION.md#watching-the-published-certificate)
 and the [certificate entry in TROUBLESHOOTING.md](TROUBLESHOOTING.md#published-https-endpoint).
 
+### `list_disabled_tools`
+
+The tools this server has but does not offer to the caller, and why. `WHATSAPP_READ_ONLY`, `WHATSAPP_ALLOW_TOOLS`, `WHATSAPP_DENY_TOOLS`, the runtime `tools.allow` / `tools.deny` and a token's OAuth scopes all remove tools from `tools/list`, while other descriptions go on naming them (`purge_media`: "To remove a message itself use delete_message"). This is where a client finds out that the tool exists and was switched off, instead of concluding the feature is missing (issue #885). Takes no arguments.
+
+```json
+{
+  "disabled": [
+    {
+      "name": "delete_message",
+      "reason": "deny",
+      "message": "delete_message is disabled: WHATSAPP_DENY_TOOLS (deploy) denies it"
+    }
+  ],
+  "count": 1,
+  "hint": "Ask the admin to enable it: https://example.com/whatsapp-tools"
+}
+```
+
+| `reason` | The tool is hidden because |
+|---|---|
+| `deny` | a deny-list names it (`WHATSAPP_DENY_TOOLS` or runtime `tools.deny`), or names the older tool it was split from (`get_group_invite_link` also binds `reset_group_invite_link`) |
+| `allow` | an allow-list is set and leaves it out |
+| `read_only` | `WHATSAPP_READ_ONLY` is set and the tool is a mutating one |
+| `oauth_scope` | only this session's OAuth token lacks the scope for it |
+
+The filters are reported in the order they apply: deny, then allow, then read-only. `message` is the refusal a direct call returns, so the two never disagree. `hint` is `WHATSAPP_DISABLED_TOOLS_HINT`, present only when it is set and the list is not empty. With nothing hidden the answer is `{"disabled": [], "count": 0}`.
+
+The listing never makes a tool callable: a tool named here is still absent from `tools/list` and still refused with `denied`. Separately, every offered tool whose description cites a hidden one ends with a sentence saying so: `Switched off on this server, so not callable here: delete_message. list_disabled_tools gives the reason.` (a one-word tool name such as `annotate` counts only when written as a call, `annotate(...)`).
+
+`list_disabled_tools` is a tool like the others. An allow-list hides it unless it is named there, and a deployment that does not want the listing puts it in `WHATSAPP_DENY_TOOLS`; in both cases the sentence in the descriptions stays, without its last part. See [Per-tool allow/deny](CONFIGURATION.md#per-tool-allowdeny).
+
 ### `coverage`
 
 What the archive actually contains, and the periods it is missing. Read-only,

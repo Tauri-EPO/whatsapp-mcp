@@ -457,6 +457,7 @@ Copy `.env.example` to `.env` and configure as needed. The bridge validates star
 | `WHATSAPP_READ_ONLY`   | *(unset = everything enabled)*           | Read-and-draft deployment: the MCP server hides every mutating tool from `tools/list` and refuses it if called anyway; the bridge answers `403` on the matching `/api/*` endpoints. See [Read-only mode](#read-only-mode-recommended-for-a-personal-assistant) |
 | `WHATSAPP_ALLOW_TOOLS`  | *(unset = every tool)*                   | Comma-separated tool names to offer, everything else is hidden (reads included); the bridge answers `403` on the endpoints of the tools left out. Set for **both** processes. See [Per-tool allow/deny](#per-tool-allowdeny) |
 | `WHATSAPP_DENY_TOOLS`   | *(unset)*                                | Comma-separated tool names never to offer, enforced on both processes. Wins over `WHATSAPP_ALLOW_TOOLS`; `WHATSAPP_READ_ONLY` wins over both |
+| `WHATSAPP_DISABLED_TOOLS_HINT` | *(unset)* | MCP server only: your note on how a hidden tool gets enabled, a sentence or a URL. `list_disabled_tools` returns it as `hint` whenever it lists at least one tool. Whitespace runs become one space; more than 500 characters stops the server. The model reads it, so no secrets. See [Per-tool allow/deny](#per-tool-allowdeny) |
 | `WHATSAPP_WRAP_UNTRUSTED` | *(unset = off)*                       | MCP server only: wrap third-party text in the results (`content`, `last_message`, transcripts, note values, group `topic`, poll `question`) in `<untrusted>…</untrusted>` delimiters. Name fields, topics and questions are sanitised in every mode, set or not. See [Marking message content as untrusted](#marking-message-content-as-untrusted) |
 | `WHATSAPP_STATUS_DETAIL` | `true` | MCP server only: allow `bridge_status(detail=true)` and `get_webhook` to return deployment internals (bridge URL, own phone/LID, build, whisper backend, cache sizes, send usage, endpoint certificate, masked runtime webhook URL and delivery counters). The default status answer is minimal either way; `false` keeps both tools compact even when an agent asks for detail, including hiding receiver URL, events, forwarding filters and delivery counters. Strict boolean; anything else stops the server |
 | `WHATSAPP_MEDIA_INLINE` | `resource`                              | MCP server only: how `read_media` returns a PDF, DOCX, XLSX, video or archive. Every answer starts with a text block carrying the type, size, `sha256` and how to read the file another way. `resource` (default) then sends an `EmbeddedResource`; `base64` sends the first 1 MiB chunk as base64 text (continue with `as_base64=true` at `next_offset`); `text` extracts PDF/DOCX/XLSX text and uses `base64` for other types or an unreadable document; neither adds a `resource_link`. Pick `base64` or `text` for a client that delivers resource blobs as corrupted text (issue #791). Any other value stops the server |
@@ -752,6 +753,20 @@ WHATSAPP_DENY_TOOLS=delete_message,leave_group,manage_group_participants,purge_m
 - Blocked tools are removed from `tools/list` before any transport starts, so the
   model never sees them; a mutating tool called anyway returns
   `{"error": {"code": "denied", ...}}` naming the list that blocked it.
+- **A hidden tool stays discoverable, never callable.** `purge_media` says "use
+  `delete_message`" whether or not that tool is offered, and a client that cannot
+  find it concludes the server lacks the feature. So a description that cites a
+  hidden tool ends with `Switched off on this server, so not callable here:
+  delete_message.`, and the read tool
+  [`list_disabled_tools`](TOOLS.md#list_disabled_tools) names every tool this
+  server has but does not offer, the filter that removed it (`deny`, `allow`,
+  `read_only`, or `oauth_scope` for a token without the scope) and the refusal a
+  direct call gets. `WHATSAPP_DISABLED_TOOLS_HINT` adds your own note to that
+  answer, a sentence or a URL of at most 500 characters saying how a tool gets
+  enabled; the model reads it, so keep secrets out. An allow-list is exhaustive
+  here too: name `list_disabled_tools` in `WHATSAPP_ALLOW_TOOLS` to keep it. To
+  remove the listing, put it in `WHATSAPP_DENY_TOOLS`; the sentence in the
+  descriptions stays.
 - **A name that is not a tool stops the process at startup**, with the offending
   entry and the list of valid names — a typo in an allow-list must not silently
   widen it. Tool names are exactly those in [TOOLS.md](TOOLS.md).
