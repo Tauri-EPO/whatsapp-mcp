@@ -32,7 +32,12 @@ from referencing.exceptions import Unresolvable
 from chat_policy import policy_operation
 from errors import ERROR_CODES, ToolError, error, structured_errors, tool_error_result
 from observability import mcp_metrics_owned, metrics
-from tool_policy import active_policy, oauth_allows_tool
+from tool_policy import (
+    DISABLED_TOOLS_TOOL,
+    active_policy,
+    caller_denial,
+    note_disabled_mentions,
+)
 
 logger = logging.getLogger("whatsapp_mcp")
 
@@ -101,7 +106,25 @@ class StrictArgumentServer(MCPServer[Any]):
         tools = await super().list_tools()
         if self.runtime_tool_policy or get_access_token() is not None:
             policy = active_policy()
-            tools = [tool for tool in tools if policy.allows(tool.name) and oauth_allows_tool(tool.name)]
+            hidden: dict[str, str] = {}
+            for tool in tools:
+                denial = caller_denial(policy, tool.name)
+                if denial is not None:
+                    hidden[tool.name] = denial[0]
+            if hidden:
+                # A description that cites a hidden tool says so (issue #885):
+                # "use delete_message" must not read as a missing feature.
+                known = frozenset(tool.name for tool in tools)
+                pointer = DISABLED_TOOLS_TOOL not in hidden
+                offered = []
+                for tool in tools:
+                    if tool.name in hidden:
+                        continue
+                    noted = note_disabled_mentions(tool.description, hidden, known, pointer=pointer)
+                    offered.append(
+                        tool if noted == tool.description else tool.model_copy(update={"description": noted})
+                    )
+                tools = offered
         return tools
 
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
@@ -148,15 +171,16 @@ class StrictArgumentServer(MCPServer[Any]):
     ) -> CallToolResult | InputRequiredResult:
         if tool is None:
             return await super().call_tool(name, arguments, context)
-        if self.runtime_tool_policy:
+        # The condition list_tools filters under, so a tool it hides is refused.
+        if self.runtime_tool_policy or get_access_token() is not None:
             try:
-                policy = active_policy()
-                if not policy.allows(name):
-                    return tool_error_result(ToolError("denied", policy.denial_message(name)).to_dict())
+                # The scope refusal included: a token without the send scope is
+                # told so, not that WHATSAPP_READ_ONLY is set (it is not).
+                denial = caller_denial(active_policy(), name)
             except ToolError as exc:
                 return tool_error_result(exc.to_dict())
-        if not oauth_allows_tool(name):
-            return tool_error_result(error("denied", f"{name} requires an OAuth scope this token does not have"))
+            if denial is not None:
+                return tool_error_result(ToolError("denied", denial[1]).to_dict())
         declared = declared_arguments(tool)
         unknown = sorted(set(arguments) - declared)
         if unknown:

@@ -226,6 +226,9 @@ services:
       # read-only wins over both. MCP server only (the bridge has no tools).
       WHATSAPP_ALLOW_TOOLS: ${WHATSAPP_ALLOW_TOOLS:-}
       WHATSAPP_DENY_TOOLS: ${WHATSAPP_DENY_TOOLS:-}
+      # Optional note list_disabled_tools returns on how a hidden tool gets
+      # enabled: a sentence or a URL, at most 500 characters. The model reads it.
+      WHATSAPP_DISABLED_TOOLS_HINT: ${WHATSAPP_DISABLED_TOOLS_HINT:-}
       # Where export_messages writes NDJSON archives. Empty = /app/store/exports
       # (inside the whatsapp-store volume). Set it to a bind-mounted path to get
       # the files on the host; export paths never escape this directory.

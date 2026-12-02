@@ -102,6 +102,7 @@ EXPECTED_UNTRUSTED = {
 # what this agent itself just wrote — nothing a third party authored.
 EXPECTED_TRUSTED = {
     "get_webhook",
+    "list_disabled_tools",  # tool names, policy messages and the operator's own hint
     "test_webhook",
     "create_group",
     "get_message_receipts",

@@ -101,6 +101,7 @@ var unenforcedTools = []string{
 	"get_notes",
 	"get_profile",
 	"get_poll_results",
+	"list_disabled_tools",
 	"list_labels",
 	"list_chats",
 	"list_group_members",
