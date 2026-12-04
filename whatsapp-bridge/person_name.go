@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types"
@@ -16,27 +17,50 @@ const ownerJIDLimit = 32
 // resolvePersonName is the one display-name order: a saved contact name
 // (full name, otherwise first name), then the push name, then the verified
 // business name. A blank result means none of those named a person.
-func resolvePersonName(jid types.JID, full, push, first, business string) string {
-	return firstPersonName(jid, full, first, push, business)
+func resolvePersonName(_ types.JID, full, push, first, business string) string {
+	return firstPersonName(full, first, push, business)
 }
 
-// firstPersonName returns the first candidate usablePersonName accepts.
-// Empty text, a number or JID, and a value made only of digits and signs
-// are not names.
-func firstPersonName(jid types.JID, candidates ...string) string {
+// firstPersonName normalizes each candidate, then keeps the first one
+// usablePersonName accepts. The returned text is that normalized value.
+func firstPersonName(candidates ...string) string {
 	for _, candidate := range candidates {
-		if !usablePersonName(candidate) {
-			continue
-		}
-		if cleaned := cleanMentionName(candidate, jid); cleaned != "" {
-			return cleaned
+		normalized := normalizePersonName(candidate)
+		if usablePersonName(normalized) {
+			return normalized
 		}
 	}
 	return ""
 }
 
+// normalizePersonName drops Unicode format characters (category Cf), turns
+// every Unicode space into an ASCII space, collapses runs of spaces and trims.
+func normalizePersonName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	pendingSpace := false
+	started := false
+	for _, r := range name {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if started {
+				pendingSpace = true
+			}
+			continue
+		}
+		if pendingSpace {
+			b.WriteByte(' ')
+			pendingSpace = false
+		}
+		b.WriteRune(r)
+		started = true
+	}
+	return b.String()
+}
+
 func usablePersonName(name string) bool {
-	name = strings.TrimSpace(name)
 	return name != "" && !jidLabel(name) && localPhoneDigits(name) == ""
 }
 
@@ -183,7 +207,7 @@ func (b *Bridge) senderDisplayName(resolved, original types.JID, pushFallback st
 	for _, contact := range contacts {
 		names = append(names, contact.BusinessName)
 	}
-	if name := firstPersonName(lookup, names...); name != "" {
+	if name := firstPersonName(names...); name != "" {
 		return name, false
 	}
 	return "", true

@@ -10,6 +10,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -1887,9 +1888,32 @@ def _jid_label(name: str) -> bool:
     return bool(user) and user.isdigit()
 
 
+def normalize_person_name(name: str | None) -> str:
+    """Drop format characters, turn Unicode spaces into ASCII spaces, collapse and trim."""
+    chars: list[str] = []
+    pending_space = False
+    started = False
+    for ch in name or "":
+        if unicodedata.category(ch) == "Cf":
+            continue
+        if ch.isspace():
+            if started:
+                pending_space = True
+            continue
+        if pending_space:
+            chars.append(" ")
+            pending_space = False
+        chars.append(ch)
+        started = True
+    return "".join(chars)
+
+
 def usable_person_name(name: str | None) -> bool:
-    """A person label: not empty, not a number or JID, not only digits and signs."""
-    text = (name or "").strip()
+    """A person label: not empty, not a number or JID, not only digits and signs.
+
+    ``name`` is the already normalized text. The caller returns that same text.
+    """
+    text = name or ""
     if not text or _jid_label(text):
         return False
     for ch in text:
@@ -1900,9 +1924,9 @@ def usable_person_name(name: str | None) -> bool:
 
 
 def first_person_name(*values: str | None) -> str | None:
-    """The first value usable_person_name accepts."""
+    """The first normalized value usable_person_name accepts, unchanged."""
     for value in values:
-        text = (value or "").strip()
+        text = normalize_person_name(value)
         if usable_person_name(text):
             return text
     return None

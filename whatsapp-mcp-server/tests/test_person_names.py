@@ -31,6 +31,47 @@ def test_resolve_person_name_order():
     assert whatsapp.first_person_name("5511888888888", "Alice") == "Alice"
 
 
+def test_person_name_normalizes_before_classifying():
+    numbers = (
+        "+55 (11) 88888-8888",
+        "+55(11)88888-8888",
+        "+55 11 88888-8888",
+        "+5511888888888",
+        "+1 954-555-0100",
+        "+19545550100",
+        "+1 (954) 555-0100",
+    )
+    marks = (
+        "\u200e",
+        "\u200f",
+        "\u202a",
+        "\u202b",
+        "\u202c",
+        "\u202d",
+        "\u202e",
+        "\u2066",
+        "\u2067",
+        "\u2068",
+        "\u2069",
+        "\u200b",
+        "\u200c",
+        "\u200d",
+        "\ufeff",
+    )
+    for number in numbers:
+        for mark in marks:
+            assert whatsapp.first_person_name(f"{mark}{number}{mark}", "Alice") == "Alice"
+            assert whatsapp.first_person_name(number[:1] + mark + number[1:], "Alice") == "Alice"
+    for number in (
+        "+55\u00a0(11)\u00a088888-8888",
+        "+55\u2003(11)\u200388888-8888",
+        "+1\u00a0954-555-0100",
+    ):
+        assert whatsapp.first_person_name(number, "Alice") == "Alice"
+    assert whatsapp.first_person_name("Alice\u200e") == "Alice"
+    assert whatsapp.first_person_name("Alice\u00a0\u2003Bob") == "Alice Bob"
+
+
 def test_parse_owner_users_rejects_a_bad_entry_without_echoing_it():
     assert whatsapp.parse_owner_users("") == set()
     assert whatsapp.parse_owner_users(f"{OWNER_PHONE}, {BOB}, {OWNER_LID}@lid") == {OWNER_PHONE, BOB_PN, OWNER_LID}

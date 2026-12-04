@@ -40,6 +40,55 @@ func TestResolvePersonName(t *testing.T) {
 	}
 }
 
+func TestPersonNameNormalizesBeforeClassifying(t *testing.T) {
+	jid := types.NewJID("5511888888888", types.DefaultUserServer)
+	numbers := []string{
+		"+55 (11) 88888-8888",
+		"+55(11)88888-8888",
+		"+55 11 88888-8888",
+		"+5511888888888",
+		"+1 954-555-0100",
+		"+19545550100",
+		"+1 (954) 555-0100",
+	}
+	marks := []rune{
+		'\u200e', '\u200f',
+		'\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+		'\u2066', '\u2067', '\u2068', '\u2069',
+		'\u200b', '\u200c', '\u200d',
+		'\ufeff',
+	}
+	for _, number := range numbers {
+		for _, mark := range marks {
+			around := string(mark) + number + string(mark)
+			inside := number[:1] + string(mark) + number[1:]
+			if got := firstPersonName(around, "Alice"); got != "Alice" {
+				t.Fatalf("mark around %q classified as %q", number, got)
+			}
+			if got := firstPersonName(inside, "Alice"); got != "Alice" {
+				t.Fatalf("mark inside %q classified as %q", number, got)
+			}
+		}
+	}
+	spaced := []string{
+		"+55\u00a0(11)\u00a088888-8888",
+		"+55\u2003(11)\u200388888-8888",
+		"+1\u00a0954-555-0100",
+		"+1\u2003954-555-0100",
+	}
+	for _, number := range spaced {
+		if got := firstPersonName(number, "Alice"); got != "Alice" {
+			t.Fatalf("unicode space in %q classified as %q", number, got)
+		}
+	}
+	if got := resolvePersonName(jid, "Alice\u200e", "Eve", "", ""); got != "Alice" {
+		t.Fatalf("normalized name = %q", got)
+	}
+	if got := firstPersonName("Alice\u00a0\u2003Bob"); got != "Alice Bob" {
+		t.Fatalf("collapsed name = %q", got)
+	}
+}
+
 func TestParseOwnerUsers(t *testing.T) {
 	users, err := parseOwnerUsers("")
 	if err != nil || users != nil {
@@ -154,6 +203,10 @@ func TestWebhookEventUsesSavedNameFromEitherIdentity(t *testing.T) {
 		}},
 		{name: "phone number does not hide lid name", contacts: map[types.JID]types.ContactInfo{
 			phone: {Found: true, FullName: phone.User},
+			lid:   {Found: true, FullName: "Alice"},
+		}},
+		{name: "marked formatted number does not hide lid name", contacts: map[types.JID]types.ContactInfo{
+			phone: {Found: true, FullName: "+\u200e55 (11) 88888\u200e-8888"},
 			lid:   {Found: true, FullName: "Alice"},
 		}},
 	}
