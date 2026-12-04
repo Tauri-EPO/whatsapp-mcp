@@ -144,6 +144,20 @@ type runtimeWebhookEvent struct {
 	ReactionRemoved     *bool            `json:"reaction_removed,omitempty"`
 	MentionsMe          bool             `json:"mentions_me,omitempty"`
 	Mentions            []runtimeMention `json:"mentions,omitempty"`
+	SenderName          string           `json:"sender_name,omitempty"`
+	SenderNameUnknown   bool             `json:"sender_name_unknown,omitempty"`
+	MentionedNames      []*string        `json:"mentioned_names,omitempty"`
+	MentionsOwner       bool             `json:"mentions_owner,omitempty"`
+}
+
+func (event runtimeWebhookEvent) withMentionView(view webhookMentionView) runtimeWebhookEvent {
+	event.MentionsMe = view.Me
+	event.Mentions = view.runtime()
+	event.SenderName = view.SenderName
+	event.SenderNameUnknown = view.SenderUnknown
+	event.MentionedNames = view.Names
+	event.MentionsOwner = view.Owner
+	return event
 }
 
 // runtimeMention is one resolved @-mention on the snake_case receiver payload.

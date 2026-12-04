@@ -97,6 +97,7 @@ NAME_KEYS = frozenset(
         "name",
         "chat_name",
         "sender_name",
+        "mentioned_names",
         "sender_push_name",
         "sender_display",
         "display",

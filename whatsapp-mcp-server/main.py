@@ -941,9 +941,15 @@ def list_messages(
     Reach for those whenever you are reading to analyse rather than to display.
 
     Each message includes sender_display showing "Name (phone)" for easy identification.
-    mentions_me is true when this account was @-mentioned. mentioned_jids, when
-    the message names someone, gives each mention as jid, phone, lid, name and
-    is_me. content stays as stored; content_display shows a saved name, or the
+    mentions_me is true when this account was @-mentioned, by its phone JID or
+    its LID. mentions_owner is true when the mention is one of the extra
+    identities in WHATSAPP_OWNER_JIDS. mentioned_jids, when the message names
+    someone, gives each mention as jid, phone, lid, name and is_me.
+    mentioned_names is the same list of display names (saved contact, then
+    push name, then verified name), with null where that person has none.
+    sender_name uses that same order when the row does not already carry a
+    real name; sender_name_unknown is true when it still has none.
+    content stays as stored; content_display shows a saved name, or the
     phone in place of an @LID, when one is known.
     is_context=true marks a row returned as a neighbour of a hit, not as a hit
     of this page. Neighbours are not checked against the hit filters or counted
@@ -1307,6 +1313,7 @@ def list_unread(
     hide_handled: bool = False,
     exclude_muted: bool = True,
     include_snoozed: bool = False,
+    only_mentions_me: bool = False,
 ) -> dict[str, Any]:
     """What is waiting for me: chats with unread inbound messages and their newest unread rows.
 
@@ -1317,8 +1324,9 @@ def list_unread(
     neither is the status feed ("status@broadcast"): a status post is a
     broadcast nobody is waiting on. Read it with
     list_messages(chat_jid="status@broadcast") when you want it.
-    Each message uses the list_messages shape, including mentions_me and
-    mentioned_jids.
+    Each message uses the list_messages shape, including mentions_me,
+    mentions_owner, mentioned_jids and mentioned_names. The chat row repeats
+    mentions_me and mentions_owner when any returned message has them.
 
     Busy accounts are dominated by group chatter nobody reads: pass
     exclude_groups=True to see only direct conversations, and max_age_days to
@@ -1357,6 +1365,10 @@ def list_unread(
         include_snoozed: Show chats whose `snooze_until` note is still in the future
                 too (default False). A message that arrived after the snooze was set
                 lifts it, here as in list_unanswered.
+        only_mentions_me: Keep only unread messages that @-mention this account
+                (phone JID or LID). The chat's mentions_me field is true when any
+                returned message does. Needs a paired identity, the same way
+                list_messages(mentions_me=True) does.
 
     Returns:
         {"chats": [{chat_jid, chat_name, is_group, unread_count, latest_unread,
@@ -1383,6 +1395,7 @@ def list_unread(
         hide_handled=hide_handled,
         exclude_muted=exclude_muted,
         include_snoozed=include_snoozed,
+        only_mentions_me=only_mentions_me,
     )
     if not count_only:
         attach_notes(unread["chats"], "chat", lambda row: row["chat_jid"])
@@ -1412,6 +1425,7 @@ def list_unanswered(
     ignore_closing_messages: bool = False,
     include_group_mentions: bool = False,
     min_messages: int = 0,
+    only_mentions_me: bool = False,
 ) -> dict[str, Any]:
     """Chats where the other side spoke last: conversations waiting for a reply from you.
 
@@ -1499,8 +1513,13 @@ def list_unanswered(
                 counts the ordinary rule alone. The `mention_*` pointer itself
                 describes the conversation, not the triage state: a row a later
                 message brought back can name a mention older than its
-                handled_at. Needs a paired deployment: the account's own LID is
+                handled_at.                 Needs a paired deployment: the account's own LID is
                 what a mention is matched against (see bridge_status(detail=true) → owner).
+        only_mentions_me: Keep only chats whose last inbound message @-mentions
+                this account (phone JID or LID). Each row carries mentions_me and
+                mentions_owner. mentions_owner is the extra identities in
+                WHATSAPP_OWNER_JIDS, not the paired account. Needs a paired
+                identity, the same way list_messages(mentions_me=True) does.
 
     Returns:
         Chat dictionaries in the list_chats shape (jid, name, push_name, name_source,
@@ -1523,6 +1542,7 @@ def list_unanswered(
                 include_snoozed=include_snoozed,
                 ignore_closing_messages=ignore_closing_messages,
                 min_messages=min_messages,
+                only_mentions_me=only_mentions_me,
             )
         }
     result = whatsapp_list_unanswered(
@@ -1540,6 +1560,7 @@ def list_unanswered(
         ignore_closing_messages=ignore_closing_messages,
         include_group_mentions=include_group_mentions,
         min_messages=min_messages,
+        only_mentions_me=only_mentions_me,
     ).to_dict()
     attach_notes(result["items"], "chat", lambda row: row["jid"])
     known = UNANSWERED_MENTION_FIELDS if include_group_mentions else UNANSWERED_FIELDS
@@ -3652,6 +3673,7 @@ if __name__ == "__main__":
         _media_inline = parse_inline_env(os.getenv(INLINE_ENV))
         _status_detail_allowed()
         parse_disabled_tools_hint(os.getenv(DISABLED_TOOLS_HINT_ENV))
+        whatsapp.parse_owner_users(os.getenv("WHATSAPP_OWNER_JIDS"))
         import runtime_settings
 
         runtime_settings.capture_environment()

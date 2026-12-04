@@ -1,0 +1,225 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
+)
+
+const ownerJIDsEnv = "WHATSAPP_OWNER_JIDS"
+
+const ownerJIDLimit = 32
+
+// resolvePersonName is the one display-name order: a saved contact name
+// (full name, otherwise first name), then the push name, then the verified
+// business name. A blank result means none of those named a person.
+func resolvePersonName(jid types.JID, full, push, first, business string) string {
+	saved := strings.TrimSpace(full)
+	if !usablePersonName(saved) {
+		saved = strings.TrimSpace(first)
+	}
+	for _, candidate := range []string{saved, strings.TrimSpace(push), strings.TrimSpace(business)} {
+		if !usablePersonName(candidate) {
+			continue
+		}
+		if cleaned := cleanMentionName(candidate, jid); cleaned != "" {
+			return cleaned
+		}
+	}
+	return ""
+}
+
+func usablePersonName(name string) bool {
+	name = strings.TrimSpace(name)
+	return name != "" && localPhoneDigits(name) == ""
+}
+
+// parseOwnerUsers reads WHATSAPP_OWNER_JIDS: extra phone numbers or user JIDs
+// that count as self for mentions_owner. Empty is none. The value is never
+// included in the error.
+func parseOwnerUsers(raw string) (map[string]struct{}, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	users := map[string]struct{}{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		user, ok := ownerUser(part)
+		if !ok {
+			return nil, errOwnerJIDs
+		}
+		if _, exists := users[user]; exists {
+			continue
+		}
+		if len(users) >= ownerJIDLimit {
+			return nil, errOwnerJIDs
+		}
+		users[user] = struct{}{}
+	}
+	if len(users) == 0 {
+		return nil, errOwnerJIDs
+	}
+	return users, nil
+}
+
+var errOwnerJIDs = errors.New("WHATSAPP_OWNER_JIDS must list at most 32 phone numbers or user JIDs")
+
+func ownerUser(part string) (string, bool) {
+	part = strings.TrimSpace(part)
+	if part == "" {
+		return "", false
+	}
+	if strings.Contains(part, "@") {
+		parsed, err := types.ParseJID(part)
+		if err != nil {
+			return "", false
+		}
+		parsed = parsed.ToNonAD()
+		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer {
+			return "", false
+		}
+		if !plainUser(parsed.User) {
+			return "", false
+		}
+		return parsed.User, true
+	}
+	if !plainUser(part) {
+		return "", false
+	}
+	return part, true
+}
+
+func plainUser(user string) bool {
+	if len(user) < 5 || len(user) > 20 {
+		return false
+	}
+	for _, ch := range user {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// storePersonName reads one contact with resolvePersonName. A miss is empty.
+func storePersonName(client *whatsmeow.Client) func(types.JID) string {
+	return func(jid types.JID) string {
+		if client == nil || client.Store == nil || client.Store.Contacts == nil || jid.IsEmpty() {
+			return ""
+		}
+		contact, err := client.Store.Contacts.GetContact(context.Background(), jid.ToNonAD())
+		if err != nil || !contact.Found {
+			return ""
+		}
+		return resolvePersonName(jid.ToNonAD(), contact.FullName, contact.PushName, contact.FirstName, contact.BusinessName)
+	}
+}
+
+// senderDisplayName resolves the sender the same way, using the event push
+// name only when the contact store has none. The bool is sender_name_unknown.
+func (b *Bridge) senderDisplayName(jid types.JID, pushFallback string) (string, bool) {
+	lookup := jid.ToNonAD()
+	var client *whatsmeow.Client
+	if b != nil {
+		client = b.currentClient()
+	}
+	// A saved name lives on the phone JID. A phone sender is asked there
+	// directly: looking up its LID would be a second LID-store read on the
+	// live path, which already resolved this sender.
+	candidates := []types.JID{lookup}
+	if lookup.Server == types.HiddenUserServer && client != nil {
+		if alt := contactPhoneOf(storeAltJID(client), lookup); !alt.IsEmpty() {
+			candidates = []types.JID{alt, lookup}
+		}
+	}
+	nameOf := storePersonName(client)
+	for i, candidate := range candidates {
+		if candidate.IsEmpty() {
+			continue
+		}
+		name := ""
+		if client != nil {
+			name = nameOf(candidate)
+		}
+		if name == "" && i == 0 {
+			name = resolvePersonName(candidate, "", pushFallback, "", "")
+		}
+		if name != "" {
+			return name, false
+		}
+	}
+	if name := resolvePersonName(lookup, "", pushFallback, "", ""); name != "" {
+		return name, false
+	}
+	return "", true
+}
+
+// contactPhoneOf returns the phone form of a LID. A phone JID is left alone:
+// the contact store is already keyed by it, and a phone-to-LID read is not
+// needed to name the person.
+func contactPhoneOf(alt func(types.JID) types.JID, jid types.JID) types.JID {
+	if alt == nil || jid.Server != types.HiddenUserServer {
+		return types.EmptyJID
+	}
+	other := alt(jid).ToNonAD()
+	if other.IsEmpty() || other == jid || other.Server != types.DefaultUserServer {
+		return types.EmptyJID
+	}
+	return other
+}
+
+// mentionDisplayNames is parallel to the raw mention list: the same length
+// and order, with a nil entry where the person has no saved, push or verified name.
+func mentionDisplayNames(raw []string, alt func(types.JID) types.JID, nameOf func(types.JID) string) []*string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]*string, len(raw))
+	for i, rawJID := range raw {
+		parsed, err := types.ParseJID(strings.TrimSpace(rawJID))
+		if err != nil || parsed.User == "" {
+			continue
+		}
+		parsed = parsed.ToNonAD()
+		if nameOf == nil || (parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer) {
+			continue
+		}
+		name := nameOf(parsed)
+		if name == "" {
+			if other := contactPhoneOf(alt, parsed); !other.IsEmpty() {
+				name = nameOf(other)
+			}
+		}
+		if name == "" {
+			continue
+		}
+		copied := name
+		out[i] = &copied
+	}
+	return out
+}
+
+// mentionTargetsUsers reports whether any raw mention is one of the extra
+// self users. It does not treat the paired account as one of them.
+func mentionTargetsUsers(raw []string, users map[string]struct{}) bool {
+	if len(users) == 0 {
+		return false
+	}
+	for _, rawJID := range raw {
+		parsed, err := types.ParseJID(strings.TrimSpace(rawJID))
+		if err != nil || parsed.User == "" {
+			continue
+		}
+		if _, ok := users[parsed.ToNonAD().User]; ok {
+			return true
+		}
+	}
+	return false
+}

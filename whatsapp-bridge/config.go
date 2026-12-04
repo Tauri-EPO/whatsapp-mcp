@@ -48,6 +48,7 @@ type bridgeConfig struct {
 	MCPFallbackBridge            bool
 
 	MCPAdminHost, MCPAdminAddress string
+	OwnerUsers                    map[string]struct{}
 }
 
 func loadBridgeConfig() (bridgeConfig, error) { return parseBridgeConfig(os.Getenv) }
@@ -87,6 +88,8 @@ func parseBridgeConfigNetwork(getenv func(string) string,
 	}
 	collect(validateSnapshotLocation(cfg.SnapshotDir, store, cfg.MediaRoots))
 	cfg.Switches, err = parseBridgeSwitches(getenv)
+	collect(err)
+	cfg.OwnerUsers, err = parseOwnerUsers(getenv(ownerJIDsEnv))
 	collect(err)
 	if value := getenv(bridgePortEnv); value != "" {
 		cfg.Port, err = strconv.Atoi(value)

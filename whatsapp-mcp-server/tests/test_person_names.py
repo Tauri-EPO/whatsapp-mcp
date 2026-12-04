@@ -1,0 +1,196 @@
+"""sender_name, mentioned_names and mentions of this account."""
+
+import sqlite3
+from datetime import datetime
+
+import pytest
+
+import main
+import whatsapp
+from tests.conftest import (
+    BOB,
+    BOB_PN,
+    CARLA,
+    FAMILY,
+    make_paired_store,
+)
+
+OWNER_PHONE = "5511999999999"
+OWNER_LID = "100000000000001"
+OTHER = "5511777777777"
+
+
+def test_resolve_person_name_order():
+    assert whatsapp.resolve_person_name("Alice", "bobby", "Eve") == "Alice"
+    assert whatsapp.resolve_person_name(None, "Bob", "Eve") == "Bob"
+    assert whatsapp.resolve_person_name("5511999999999", None, "Eve") == "Eve"
+    assert whatsapp.resolve_person_name(None, "5511888888888", None) is None
+    assert whatsapp.resolve_person_name("  ", "", None) is None
+
+
+def test_parse_owner_users_rejects_a_bad_entry_without_echoing_it():
+    assert whatsapp.parse_owner_users("") == set()
+    assert whatsapp.parse_owner_users(f"{OWNER_PHONE}, {BOB}, {OWNER_LID}@lid") == {OWNER_PHONE, BOB_PN, OWNER_LID}
+    with pytest.raises(ValueError) as exc:
+        whatsapp.parse_owner_users("not-a-jid")
+    assert "not-a-jid" not in str(exc.value)
+    with pytest.raises(ValueError):
+        whatsapp.parse_owner_users(FAMILY)
+
+
+def _message(sender: str, mentions: str | None = None, *, from_me: bool = False) -> whatsapp.Message:
+    return whatsapp.Message(
+        timestamp=datetime(2026, 9, 4, 10, 0, 0),
+        sender=sender,
+        content="hello",
+        is_from_me=from_me,
+        chat_jid=FAMILY,
+        id="M1",
+        mentions=mentions,
+    )
+
+
+def _clear_chat_name(store, jid: str) -> None:
+    with store.messages() as conn:
+        conn.execute("UPDATE chats SET name = '' WHERE jid = ?", (jid,))
+
+
+def _set_contact(store, jid: str, full, push, first, business) -> None:
+    with store.whatsmeow() as conn:
+        conn.execute("DELETE FROM whatsmeow_contacts WHERE their_jid = ?", (jid,))
+        conn.execute(
+            "INSERT INTO whatsmeow_contacts VALUES ('me', ?, ?, ?, ?, ?)",
+            (jid, first, full, push, business),
+        )
+    whatsapp._reset_name_cache()
+
+
+def test_sender_name_uses_each_source(paired_dbs):
+    _clear_chat_name(paired_dbs, BOB)
+    _set_contact(paired_dbs, BOB, "Alice", "bobby", "Eve", "Bob")
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] == "Alice"
+    assert row["sender_name_unknown"] is False
+
+    _set_contact(paired_dbs, BOB, None, "bobby", "Alice", "Eve")
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] == "Alice"  # saved first name beats push
+
+    _set_contact(paired_dbs, BOB, None, "Bob", None, "Eve")
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] == "Bob"
+    assert row["sender_push_name"] == "Bob"
+
+    _set_contact(paired_dbs, CARLA, None, None, None, "Eve")
+    row = whatsapp.msg_to_dict(_message(CARLA.split("@")[0]))
+    assert row["sender_name"] == "Eve"
+    assert row["sender_name_unknown"] is False
+
+
+def test_sender_name_unknown_when_nobody_is_named(paired_dbs):
+    row = whatsapp.msg_to_dict(_message("1000000000000030"))
+    assert row["sender_name"] is None
+    assert row["sender_name_unknown"] is True
+    assert row["sender_display"] == "1000000000000030@lid"
+    mine = whatsapp.msg_to_dict(_message(OWNER_PHONE, from_me=True))
+    assert mine["sender_name"] == "Me"
+    assert mine["sender_name_unknown"] is False
+
+
+def _paired_owner(tmp_path, monkeypatch):
+    store = make_paired_store(tmp_path)
+    with store.whatsmeow() as conn:
+        conn.execute("DELETE FROM whatsmeow_contacts WHERE their_jid IN (?, ?)", (BOB, f"{OWNER_PHONE}@s.whatsapp.net"))
+        conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY, lid TEXT)")
+        conn.execute(
+            "INSERT INTO whatsmeow_device VALUES (?, ?)",
+            (f"{OWNER_PHONE}.0:23@s.whatsapp.net", f"{OWNER_LID}:23@lid"),
+        )
+        conn.execute(
+            "INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name, push_name, business_name)"
+            " VALUES ('me', ?, NULL, 'Eve', 'bobby', NULL)",
+            (f"{OWNER_PHONE}@s.whatsapp.net",),
+        )
+        conn.execute(
+            "INSERT INTO whatsmeow_contacts (our_jid, their_jid, first_name, full_name, push_name, business_name)"
+            " VALUES ('me', ?, NULL, NULL, 'Bob', NULL)",
+            (BOB,),
+        )
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(store.messages_db))
+    monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(store.whatsmeow_db))
+    whatsapp._reset_name_cache()
+    whatsapp._reset_schema_cache()
+    whatsapp._reset_owner_cache()
+    return store
+
+
+def test_mentioned_names_follow_mentioned_jids(tmp_path, monkeypatch):
+    _paired_owner(tmp_path, monkeypatch)
+    row = whatsapp.msg_to_dict(_message("5511666666666", f"{OWNER_LID},{BOB_PN},{OTHER}"))
+    assert [entry["jid"] for entry in row["mentioned_jids"]]
+    assert row["mentioned_names"] == ["Eve", "Bob", None]
+    assert len(row["mentioned_names"]) == len(row["mentioned_jids"])
+    assert row["mentions_me"] is True
+    assert row["mentions_owner"] is False
+
+
+def test_mentions_me_matches_phone_and_lid(tmp_path, monkeypatch):
+    _paired_owner(tmp_path, monkeypatch)
+    by_phone = whatsapp.msg_to_dict(_message(BOB_PN, OWNER_PHONE))
+    by_lid = whatsapp.msg_to_dict(_message(BOB_PN, f"{OWNER_LID}@lid"))
+    assert by_phone["mentions_me"] is True
+    assert by_lid["mentions_me"] is True
+    quiet = whatsapp.msg_to_dict(_message(BOB_PN, None))
+    assert quiet["mentions_me"] is False
+    assert quiet["mentions_owner"] is False
+    assert quiet["mentioned_names"] is None
+
+
+def test_mentions_owner_is_only_the_configured_extra(tmp_path, monkeypatch):
+    _paired_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("WHATSAPP_OWNER_JIDS", OTHER)
+    row = whatsapp.msg_to_dict(_message(BOB_PN, f"{OTHER},{OWNER_PHONE}"))
+    assert row["mentions_me"] is True
+    assert row["mentions_owner"] is True
+    own = whatsapp.msg_to_dict(_message(BOB_PN, OWNER_LID))
+    assert own["mentions_me"] is True
+    assert own["mentions_owner"] is False
+
+
+def _unread_store(tmp_path, monkeypatch):
+    store = _paired_owner(tmp_path, monkeypatch)
+    with sqlite3.connect(store.messages_db) as conn:
+        conn.executemany(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, mentions) VALUES (?,?,?,?,?,?,?)",
+            [
+                ("m1", FAMILY, BOB_PN, "ping", "2026-09-04 10:00:00", 0, OWNER_LID),
+                ("m2", f"{OWNER_PHONE}@s.whatsapp.net", BOB_PN, "hello", "2026-09-04 09:00:00", 0, None),
+            ],
+        )
+    whatsapp._reset_schema_cache()
+    return store
+
+
+def test_list_unread_can_keep_only_mentions(tmp_path, monkeypatch):
+    _unread_store(tmp_path, monkeypatch)
+    listed = main.list_unread(include_snoozed=True, exclude_muted=False)
+    flags = {chat["chat_jid"]: chat["mentions_me"] for chat in listed["chats"]}
+    assert flags[FAMILY] is True
+    assert flags[f"{OWNER_PHONE}@s.whatsapp.net"] is False
+    only = main.list_unread(only_mentions_me=True, include_snoozed=True, exclude_muted=False)
+    assert [chat["chat_jid"] for chat in only["chats"]] == [FAMILY]
+    assert only["chats"][0]["messages"][0]["mentions_me"] is True
+    assert only["chats"][0]["messages"][0]["mentioned_names"] == ["Eve"]
+
+
+def test_list_unanswered_highlights_and_filters_mentions(tmp_path, monkeypatch):
+    _unread_store(tmp_path, monkeypatch)
+    page = main.list_unanswered(include_snoozed=True, exclude_muted=False, hide_handled=False)
+    by_jid = {item["jid"]: item for item in page["items"]}
+    assert by_jid[FAMILY]["mentions_me"] is True
+    assert by_jid[f"{OWNER_PHONE}@s.whatsapp.net"]["mentions_me"] is False
+    only = main.list_unanswered(only_mentions_me=True, include_snoozed=True, exclude_muted=False, hide_handled=False)
+    assert [item["jid"] for item in only["items"]] == [FAMILY]
+    assert main.list_unanswered(only_mentions_me=True, count_only=True, hide_handled=False, exclude_muted=False) == {
+        "count": 1
+    }
