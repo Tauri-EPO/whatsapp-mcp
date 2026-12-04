@@ -27,6 +27,8 @@ func TestResolvePersonName(t *testing.T) {
 		{name: "push when no saved name", push: "Bob", biz: "Eve", want: "Bob"},
 		{name: "verified alone", biz: "Eve", want: "Eve"},
 		{name: "number is not a name", full: "5511999999999", push: "5511888888888", biz: "+55 11 77777-7777", want: ""},
+		{name: "jid is not a name", full: "5511888888888@s.whatsapp.net", first: "Alice", want: "Alice"},
+		{name: "signs around a number are not a name", full: "+55 (11) 88888-8888", push: "Bob", want: "Bob"},
 		{name: "blank", want: ""},
 	}
 	for _, tc := range cases {
@@ -149,6 +151,10 @@ func TestWebhookEventUsesSavedNameFromEitherIdentity(t *testing.T) {
 		}},
 		{name: "saved only on phone", contacts: map[types.JID]types.ContactInfo{
 			phone: {Found: true, FullName: "Alice"},
+		}},
+		{name: "phone number does not hide lid name", contacts: map[types.JID]types.ContactInfo{
+			phone: {Found: true, FullName: phone.User},
+			lid:   {Found: true, FullName: "Alice"},
 		}},
 	}
 	for _, tc := range cases {

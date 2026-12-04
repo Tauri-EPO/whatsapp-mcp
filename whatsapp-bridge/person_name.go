@@ -17,11 +17,14 @@ const ownerJIDLimit = 32
 // (full name, otherwise first name), then the push name, then the verified
 // business name. A blank result means none of those named a person.
 func resolvePersonName(jid types.JID, full, push, first, business string) string {
-	saved := strings.TrimSpace(full)
-	if !usablePersonName(saved) {
-		saved = strings.TrimSpace(first)
-	}
-	for _, candidate := range []string{saved, strings.TrimSpace(push), strings.TrimSpace(business)} {
+	return firstPersonName(jid, full, first, push, business)
+}
+
+// firstPersonName returns the first candidate usablePersonName accepts.
+// Empty text, a number or JID, and a value made only of digits and signs
+// are not names.
+func firstPersonName(jid types.JID, candidates ...string) string {
+	for _, candidate := range candidates {
 		if !usablePersonName(candidate) {
 			continue
 		}
@@ -34,7 +37,27 @@ func resolvePersonName(jid types.JID, full, push, first, business string) string
 
 func usablePersonName(name string) bool {
 	name = strings.TrimSpace(name)
-	return name != "" && localPhoneDigits(name) == ""
+	return name != "" && !jidLabel(name) && localPhoneDigits(name) == ""
+}
+
+// jidLabel reports a user JID written as a name, including a device suffix.
+func jidLabel(name string) bool {
+	user, server, ok := strings.Cut(strings.TrimSpace(name), "@")
+	if !ok || user == "" || server == "" {
+		return false
+	}
+	if i := strings.IndexAny(user, ":."); i >= 0 {
+		user = user[:i]
+	}
+	if user == "" {
+		return false
+	}
+	for _, ch := range user {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // parseOwnerUsers reads WHATSAPP_OWNER_JIDS: extra phone numbers or user JIDs
@@ -142,17 +165,43 @@ func (b *Bridge) senderDisplayName(resolved, original types.JID, pushFallback st
 			candidates = uniqueUserJIDs(append([]types.JID{alt}, candidates...)...)
 		}
 	}
-	// Every stored contact (the mapped phone and the LID) is read before the
-	// event push name. An empty first row must not hide a saved name on the
-	// other row, and a push name must not hide a saved name on either row.
-	full, push, first, business := contactPersonFields(client, candidates)
-	if name := resolvePersonName(lookup, full, push, first, business); name != "" {
-		return name, false
+	// Phone, then the original event JID. Each saved field is validated on its
+	// own, so a number stored as the phone's full name cannot hide the LID name.
+	// Order: full name, first name, push name (stored, then the event), verified.
+	contacts := storedPersonContacts(client, candidates)
+	names := make([]string, 0, len(contacts)*4+1)
+	for _, contact := range contacts {
+		names = append(names, contact.FullName)
 	}
-	if name := resolvePersonName(lookup, "", pushFallback, "", ""); name != "" {
+	for _, contact := range contacts {
+		names = append(names, contact.FirstName)
+	}
+	for _, contact := range contacts {
+		names = append(names, contact.PushName)
+	}
+	names = append(names, pushFallback)
+	for _, contact := range contacts {
+		names = append(names, contact.BusinessName)
+	}
+	if name := firstPersonName(lookup, names...); name != "" {
 		return name, false
 	}
 	return "", true
+}
+
+func storedPersonContacts(client *whatsmeow.Client, jids []types.JID) []types.ContactInfo {
+	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+		return nil
+	}
+	out := make([]types.ContactInfo, 0, len(jids))
+	for _, jid := range jids {
+		contact, err := client.Store.Contacts.GetContact(context.Background(), jid.ToNonAD())
+		if err != nil || !contact.Found {
+			continue
+		}
+		out = append(out, contact)
+	}
+	return out
 }
 
 func uniqueUserJIDs(jids ...types.JID) []types.JID {
@@ -177,34 +226,6 @@ func uniqueUserJIDs(jids ...types.JID) []types.JID {
 		}
 	}
 	return out
-}
-
-func contactPersonFields(client *whatsmeow.Client, jids []types.JID) (full, push, first, business string) {
-	if client == nil || client.Store == nil || client.Store.Contacts == nil {
-		return "", "", "", ""
-	}
-	for _, jid := range jids {
-		if jid.IsEmpty() {
-			continue
-		}
-		contact, err := client.Store.Contacts.GetContact(context.Background(), jid.ToNonAD())
-		if err != nil || !contact.Found {
-			continue
-		}
-		if full == "" {
-			full = contact.FullName
-		}
-		if first == "" {
-			first = contact.FirstName
-		}
-		if push == "" {
-			push = contact.PushName
-		}
-		if business == "" {
-			business = contact.BusinessName
-		}
-	}
-	return full, push, first, business
 }
 
 // contactPhoneOf returns the phone form of a LID. A phone JID is left alone:

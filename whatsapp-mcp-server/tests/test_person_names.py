@@ -26,6 +26,9 @@ def test_resolve_person_name_order():
     assert whatsapp.resolve_person_name("5511999999999", None, "Eve") == "Eve"
     assert whatsapp.resolve_person_name(None, "5511888888888", None) is None
     assert whatsapp.resolve_person_name("  ", "", None) is None
+    assert whatsapp.resolve_person_name("5511888888888@s.whatsapp.net", None, "Eve") == "Eve"
+    assert whatsapp.resolve_person_name("+55 (11) 88888-8888", "Alice", None) == "Alice"
+    assert whatsapp.first_person_name("5511888888888", "Alice") == "Alice"
 
 
 def test_parse_owner_users_rejects_a_bad_entry_without_echoing_it():

@@ -1878,17 +1878,43 @@ def _is_placeholder_name(name: str | None) -> bool:
     return name.strip().lstrip("+").replace(" ", "").replace("-", "").isdigit()
 
 
+def _jid_label(name: str) -> bool:
+    """True when the text is a user JID, including a device suffix."""
+    user, sep, server = name.partition("@")
+    if not sep or not user or not server:
+        return False
+    user = user.split(":", 1)[0].split(".", 1)[0]
+    return bool(user) and user.isdigit()
+
+
+def usable_person_name(name: str | None) -> bool:
+    """A person label: not empty, not a number or JID, not only digits and signs."""
+    text = (name or "").strip()
+    if not text or _jid_label(text):
+        return False
+    for ch in text:
+        if ch.isdigit() or ch.isspace() or ch in "+()-.":
+            continue
+        return True
+    return False
+
+
+def first_person_name(*values: str | None) -> str | None:
+    """The first value usable_person_name accepts."""
+    for value in values:
+        text = (value or "").strip()
+        if usable_person_name(text):
+            return text
+    return None
+
+
 def resolve_person_name(saved: str | None, push: str | None, verified: str | None) -> str | None:
     """One display name: saved contact, then push name, then verified name.
 
     ``saved`` is the phone-book label (full name, otherwise first name). A number
-    is not a name. None means none of the three named a person.
+    or a JID is not a name. None means none of the three named a person.
     """
-    for value in (saved, push, verified):
-        text = (value or "").strip()
-        if text and not _is_placeholder_name(text):
-            return text
-    return None
+    return first_person_name(saved, push, verified)
 
 
 def _person_name_known(name: str | None, *idents: str | None) -> bool:
@@ -2070,7 +2096,9 @@ def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[s
                 source = "push" if name == push and not full else "contacts"
                 profiles_by_contact[their_jid] = ContactProfile(name, push, source)
             if their_jid not in displays_by_contact:
-                displays_by_contact[their_jid] = resolve_person_name(full or first, push, business) or ""
+                displays_by_contact[their_jid] = (
+                    resolve_person_name(first_person_name(full_name, first_name), push_name, business_name) or ""
+                )
 
     found: dict[str, ContactProfile] = {}
     for jid in jids:
