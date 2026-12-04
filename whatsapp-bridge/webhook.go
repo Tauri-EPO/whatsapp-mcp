@@ -205,6 +205,12 @@ type WebhookPayload struct {
 	// Mentions is the same list with phone, LID and saved name filled in from
 	// the local store. MentionedJIDs stays the raw strings.
 	Mentions []webhookMention `json:"mentions,omitempty"`
+	// Additive name fields. MentionedNames matches MentionedJIDs in order and
+	// length; a null entry has no saved, push or verified name.
+	SenderName        string    `json:"sender_name,omitempty"`
+	SenderNameUnknown bool      `json:"sender_name_unknown,omitempty"`
+	MentionedNames    []*string `json:"mentioned_names,omitempty"`
+	MentionsOwner     bool      `json:"mentions_owner,omitempty"`
 	// Media fields - populated when the message contains an image attachment
 	MessageID     string `json:"messageId,omitempty"`
 	MediaType     string `json:"mediaType,omitempty"`
@@ -310,11 +316,9 @@ func (w *webhookSender) SendWebhookWithMessageID(sender, content, chatJID string
 		QuotedContent:   quotedContent,
 		QuotedIsFromMe:  quotedIsFromMe,
 		MentionedJIDs:   mentionedJIDs,
-		MentionsMe:      view.Me,
-		Mentions:        view.Items,
 		MessageID:       messageID,
 		Stored:          storedField(stored),
-	})
+	}.withMentionView(view))
 }
 
 // webhookMedia reads a cached media file for the webhook: the MIME type sniffed
@@ -453,19 +457,17 @@ func (w *webhookSender) SendWebhookWithMedia(
 		QuotedContent:   quotedContent,
 		QuotedIsFromMe:  quotedIsFromMe,
 		MentionedJIDs:   mentionedJIDs,
-		MentionsMe:      view.Me,
-		Mentions:        view.Items,
 		MessageID:       messageID,
 		MediaType:       mediaType,
 		MimeType:        mimeType,
 		MediaFilename:   mediaFilename,
 		MediaBase64:     mediaBase64,
 		Stored:          storedField(stored),
-	})
+	}.withMentionView(view))
 }
 
 // SendReactionWebhook sends a typed reaction event to the webhook endpoint.
-func (w *webhookSender) SendReactionWebhook(sender, chatJID string, isFromMe bool, messageID, reactionToMessageID, emoji string, stored bool) {
+func (w *webhookSender) SendReactionWebhook(sender, chatJID string, isFromMe bool, messageID, reactionToMessageID, emoji string, stored bool, senderName string, senderUnknown bool) {
 	removed := emoji == ""
 	w.sendPayload(WebhookPayload{
 		EventType:           "reaction",
@@ -479,7 +481,19 @@ func (w *webhookSender) SendReactionWebhook(sender, chatJID string, isFromMe boo
 		Stored:              storedField(stored),
 		ReactionEmoji:       &emoji,
 		ReactionRemoved:     &removed,
+		SenderName:          senderName,
+		SenderNameUnknown:   senderUnknown,
 	})
+}
+
+func (payload WebhookPayload) withMentionView(view webhookMentionView) WebhookPayload {
+	payload.MentionsMe = view.Me
+	payload.Mentions = view.Items
+	payload.SenderName = view.SenderName
+	payload.SenderNameUnknown = view.SenderUnknown
+	payload.MentionedNames = view.Names
+	payload.MentionsOwner = view.Owner
+	return payload
 }
 
 func (w *webhookSender) countFailure() {
@@ -500,8 +514,12 @@ type webhookMention struct {
 
 // webhookMentionView is the mention half of one inbound payload.
 type webhookMentionView struct {
-	Me    bool
-	Items []webhookMention
+	Me            bool
+	Items         []webhookMention
+	Owner         bool
+	Names         []*string
+	SenderName    string
+	SenderUnknown bool
 }
 
 // runtime returns the same mentions for the snake_case receiver payload.
@@ -516,14 +534,14 @@ func (view webhookMentionView) runtime() []runtimeMention {
 	return out
 }
 
-// webhookMentionView reports whether this account was mentioned. Saved names
-// and phone numbers resolved from a LID are attached only when
-// WHATSAPP_WEBHOOK_RESOLVE_MENTIONS is on; the default leaves the previous
-// payload (raw mentionedJids plus mentionsMe) and does not read the contact
-// store or the LID map for those mentions.
+// webhookMentionView reports whether this account was mentioned. The mentions
+// object (phone, LID and isMe per person) is attached only when
+// WHATSAPP_WEBHOOK_RESOLVE_MENTIONS is on. sender names and mentioned_names
+// always come from the local contact store, in resolvePersonName order.
 func (b *Bridge) webhookMentionView(raw []string) webhookMentionView {
+	view := webhookMentionView{}
 	if b == nil || len(raw) == 0 {
-		return webhookMentionView{}
+		return view
 	}
 	client := b.currentClient()
 	phone, lid := "", ""
@@ -535,17 +553,21 @@ func (b *Bridge) webhookMentionView(raw []string) webhookMentionView {
 		phoneJID, lidJID := clientIdentity(client)(ctx)
 		phone, lid = phoneJID.User, lidJID.User
 	}
-	if !b.WebhookResolveMentions {
-		return webhookMentionView{Me: mentionTargetsOwner(raw, phone, lid)}
-	}
 	var alt func(types.JID) types.JID
 	var nameOf func(types.JID) string
 	if client != nil {
 		alt = storeAltJID(client)
-		nameOf = storeContactName(client)
+		nameOf = storePersonName(client)
 	}
-	me, items := resolveWebhookMentions(raw, phone, lid, alt, nameOf)
-	return webhookMentionView{Me: me, Items: items}
+	view.Names = mentionDisplayNames(raw, alt, nameOf)
+	view.Owner = mentionTargetsUsers(raw, b.OwnerUsers)
+	view.Me = mentionTargetsOwner(raw, phone, lid)
+	if b.WebhookResolveMentions {
+		me, items := resolveWebhookMentions(raw, phone, lid, alt, nameOf)
+		view.Me = me
+		view.Items = items
+	}
+	return view
 }
 
 // mentionTargetsOwner is the default mentionsMe check: the raw mention user

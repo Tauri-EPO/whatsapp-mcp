@@ -272,19 +272,13 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_contact_names_uncached",
-    "fingerprint": "53a6a2fe87fd6c11a667288f0ea8a9633959992090629d21ce6f59028f900d3f",
-    "reason": "_placeholders emits only ? tokens; chunk values are bound"
-  },
-  {
-    "path": "whatsapp-mcp-server/whatsapp.py",
-    "function": "_contact_names_uncached",
     "fingerprint": "4cd84b30665b4904482fffbcfd73237dc57c4b1e45ad59a58a078954ef6d85f6",
     "reason": "_placeholders emits only ? tokens; chunk values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "lid_map_counterparts",
-    "fingerprint": "8d303da75bff23a441022b0b9009f56a84f26d184cf63ae861c37f968eeb500c",
+    "fingerprint": "d7ad09dce545318420c2b93d12c03e1a26a6c52347f1c4e6a74d6da831a35a39",
     "reason": "marks contains only ? placeholders; both chunks are bound"
   },
   {

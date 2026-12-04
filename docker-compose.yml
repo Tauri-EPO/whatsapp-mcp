@@ -142,6 +142,7 @@ services:
       WEBHOOK_FORWARD_BROADCASTS: ${WEBHOOK_FORWARD_BROADCASTS:-}
       WEBHOOK_FORWARD_CONNECTION_EVENTS: ${WEBHOOK_FORWARD_CONNECTION_EVENTS:-}
       WHATSAPP_WEBHOOK_RESOLVE_MENTIONS: ${WHATSAPP_WEBHOOK_RESOLVE_MENTIONS:-}
+      WHATSAPP_OWNER_JIDS: ${WHATSAPP_OWNER_JIDS:-}
     volumes:
       - whatsapp-store:/app/store
       - ${WHATSAPP_OUTBOX:-./outbox}:/app/outbox
@@ -220,6 +221,7 @@ services:
       WHATSAPP_BRIDGE_TIMEOUT_S: ${WHATSAPP_BRIDGE_TIMEOUT_S:-30}
       WHATSAPP_BRIDGE_TOKEN: ${WHATSAPP_BRIDGE_TOKEN:-}
       WHATSAPP_ALLOWED_CHATS: ${WHATSAPP_ALLOWED_CHATS:-}
+      WHATSAPP_OWNER_JIDS: ${WHATSAPP_OWNER_JIDS:-}
       # Read-only mode: mutating tools are hidden from tools/list and refused.
       WHATSAPP_READ_ONLY: ${WHATSAPP_READ_ONLY:-}
       # Finer than read-only: pick tools by name. Deny wins over allow, and

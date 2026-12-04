@@ -144,8 +144,12 @@ type Bridge struct {
 	ForwardBroadcasts bool
 	// WebhookResolveMentions adds saved names and phone numbers resolved from
 	// mention LIDs to both webhook payloads (WHATSAPP_WEBHOOK_RESOLVE_MENTIONS).
-	// Zero value keeps the previous body: raw mentioned JIDs and mentionsMe only.
+	// Zero value keeps the previous mentions object off. sender_name and
+	// mentioned_names are still filled from the local store.
 	WebhookResolveMentions bool
+	// OwnerUsers are extra bare phone or LID users treated as self for
+	// mentions_owner only (WHATSAPP_OWNER_JIDS). Nil means none.
+	OwnerUsers map[string]struct{}
 	// MetricsEnabled serves GET /metrics (WHATSAPP_METRICS, metrics.go).
 	MetricsEnabled bool
 	// MediaAutoDownload caches inbound media and successfully sent files (WHATSAPP_MEDIA_AUTODOWNLOAD).

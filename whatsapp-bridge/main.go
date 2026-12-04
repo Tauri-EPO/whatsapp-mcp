@@ -284,6 +284,7 @@ func runBridgeWithClientFactory(cfg bridgeConfig, factory runtimeClientFactory) 
 	}
 
 	bridge := newBridge(client, messageStore, logger, bridgeToken, storeRoot, cfg.Switches)
+	bridge.OwnerUsers = cfg.OwnerUsers
 	bridge.clientFactory = factory
 	bridge.profileMedia = &profileMedia
 	bridge.ProxyEnabled = cfg.ProxyURL != nil

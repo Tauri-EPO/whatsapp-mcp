@@ -206,8 +206,13 @@ retains `@lid` and must not be treated as a phone number. Reactions include
 false when adding a reaction); a removal carries an empty `text`.
 `stored: false` means archive persistence failed; do not attempt a media lookup.
 When the message mentions someone, `mentions_me` is true if this account was
-mentioned and is absent otherwise. `mentions` (`jid`, `phone`, `lid`, `name`,
-`is_me`) is sent only when `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true.
+mentioned and is absent otherwise. `mentions_owner` is true when the mention
+is one of `WHATSAPP_OWNER_JIDS`. `sender_name` is the saved contact, then the
+push name, then the verified name; `sender_name_unknown` is true when none of
+those exist. `mentioned_names` matches `mentionedJids` on the legacy payload
+(and the raw mention list on the runtime event), with null where the name is
+unknown. `mentions` (`jid`, `phone`, `lid`, `name`, `is_me`) is sent only when
+`WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true.
 `text` is unchanged.
 `media_reference` is present only for stored media messages; it does not assert that
 bytes are cached. Use the authenticated MCP media resource or download tool to fetch
@@ -373,7 +378,8 @@ Copy `.env.example` to `.env` and configure as needed. The bridge validates star
 | `WEBHOOK_FORWARD_CHANNELS` | `false` | Forward channel posts (`@newsletter`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the channel JID or `*@newsletter`. |
 | `WEBHOOK_FORWARD_BROADCASTS` | `false` | Forward broadcast-list messages (`@broadcast`, except `status@broadcast`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. Status posts still need `WEBHOOK_FORWARD_STATUS`. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the list JID or `*@broadcast`. |
 | `WEBHOOK_FORWARD_CONNECTION_EVENTS` | `false` | Safe lifecycle events on the existing webhook; five-second disconnect debounce, two-second logout deadline. Requires `WEBHOOK_ENABLED`; no identifiers or credentials. An explicit `false` refuses runtime `connection.changed`; absent/empty permits it. Runtime `storage.warning` is independent of this switch |
-| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Include saved names and phone numbers resolved from mention LIDs on both webhook payloads. Off by default, and the bridge does not read the contact store for that event. The legacy body keeps raw `mentionedJids` and adds `mentionsMe` when this account was mentioned. The runtime event adds `mentions_me` in that case and has no raw JID list. Either payload adds `mentions` only when this is true. A boolean; anything else stops the bridge |
+| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Include the resolved `mentions` objects on both webhook payloads. Off by default those objects are omitted. `sender_name`, `sender_name_unknown`, `mentioned_names` and `mentions_owner` are still filled from the local store. The legacy body keeps raw `mentionedJids` and adds `mentionsMe` when this account was mentioned. The runtime event adds `mentions_me` in that case and has no raw JID list. A boolean; anything else stops the bridge |
+| `WHATSAPP_OWNER_JIDS` | empty | Comma-separated extra phone numbers or user JIDs (`@s.whatsapp.net` or `@lid`) treated as self for `mentions_owner` only. `mentions_me` stays the paired account. At most 32. Empty means none. An invalid entry stops the process, and the value is not logged. Set the same value for both processes |
 | `WHATSAPP_STORE_DIR`   | `./store` (bridge), `../whatsapp-bridge/store` (MCP) | Directory holding `whatsapp.db`, `messages.db`, media, `.bridge-token`, `.bridge.lock`, `.session-keepalive`. Set the same value for both processes; absolute paths recommended for services |
 | `WHATSAPP_DB_PATH`     | `$WHATSAPP_STORE_DIR/messages.db`        | Path to SQLite database (overrides the store dir). The MCP server opens it **read-only** and fails with an error naming this path when the file is not there; it never creates it |
 | `WHATSMEOW_DB_PATH`    | `$WHATSAPP_STORE_DIR/whatsapp.db`        | whatsmeow DB used for LID ↔ phone resolution (overrides the store dir). Also read-only; the tools that use it work without it |
@@ -1629,10 +1635,13 @@ Every forwarded message is one `POST` with a JSON body: `sender`, `content`,
 `chatJID`, `isFromMe`, `messageId`, the `quoted*` fields and `mentionedJids`
 when the message has them, and for an image `mediaType`, `mimeType`,
 `mediaFilename` and `mediaBase64`. `mentionsMe` is `true` when this account
-was one of those mentions and is absent otherwise. `mentionedJids` stays the
-raw list. Saved names and phone numbers are left out unless
-`WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true; then `mentions` lists each one
-as `jid`, `phone`, `lid`, `name` and `isMe`. `content` stays the stored text,
+was one of those mentions and is absent otherwise. `mentions_owner` is `true`
+when a mention is one of `WHATSAPP_OWNER_JIDS`. `sender_name` and
+`mentioned_names` are filled from the local store; a missing name is
+`sender_name_unknown` or a null entry. `mentionedJids` stays the raw list.
+The resolved `mentions` objects (`jid`, `phone`, `lid`, `name`, `isMe`) are
+sent only when `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` is true. `content` stays
+the stored text,
 including a raw `@` LID. Reactions arrive as their own event
 ([TOOLS.md](TOOLS.md#send_reaction)).
 
