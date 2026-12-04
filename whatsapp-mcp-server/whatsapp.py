@@ -1879,48 +1879,44 @@ def _is_placeholder_name(name: str | None) -> bool:
     return name.strip().lstrip("+").replace(" ", "").replace("-", "").isdigit()
 
 
-def _jid_label(name: str) -> bool:
-    """True when the text is a user JID, including a device suffix."""
-    user, sep, server = name.partition("@")
-    if not sep or not user or not server:
-        return False
-    user = user.split(":", 1)[0].split(".", 1)[0]
-    return bool(user) and user.isdigit()
+_DROPPED_PERSON_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn"})
+_PERSON_NAME_MAX_CHARS = 200
 
 
 def normalize_person_name(name: str | None) -> str:
-    """Drop format characters, turn Unicode spaces into ASCII spaces, collapse and trim."""
+    """Drop Cc/Cf/Co/Cs/Cn, turn Z separators into spaces, collapse, trim and cap at 200."""
     chars: list[str] = []
     pending_space = False
     started = False
     for ch in name or "":
-        if unicodedata.category(ch) == "Cf":
+        category = unicodedata.category(ch)
+        if category in _DROPPED_PERSON_CATEGORIES:
             continue
-        if ch.isspace():
+        if category.startswith("Z"):
             if started:
                 pending_space = True
             continue
         if pending_space:
+            if len(chars) >= _PERSON_NAME_MAX_CHARS:
+                break
             chars.append(" ")
             pending_space = False
+        if len(chars) >= _PERSON_NAME_MAX_CHARS:
+            break
         chars.append(ch)
         started = True
     return "".join(chars)
 
 
 def usable_person_name(name: str | None) -> bool:
-    """A person label: not empty, not a number or JID, not only digits and signs.
+    """True when the normalized text has a letter and is not a JID.
 
-    ``name`` is the already normalized text. The caller returns that same text.
+    ``name`` is that normalized text. The caller returns the same value.
     """
     text = name or ""
-    if not text or _jid_label(text):
+    if not text or "@" in text:
         return False
-    for ch in text:
-        if ch.isdigit() or ch.isspace() or ch in "+()-.":
-            continue
-        return True
-    return False
+    return any(unicodedata.category(ch).startswith("L") for ch in text)
 
 
 def first_person_name(*values: str | None) -> str | None:

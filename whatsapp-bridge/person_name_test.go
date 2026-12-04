@@ -41,7 +41,6 @@ func TestResolvePersonName(t *testing.T) {
 }
 
 func TestPersonNameNormalizesBeforeClassifying(t *testing.T) {
-	jid := types.NewJID("5511888888888", types.DefaultUserServer)
 	numbers := []string{
 		"+55 (11) 88888-8888",
 		"+55(11)88888-8888",
@@ -50,42 +49,57 @@ func TestPersonNameNormalizesBeforeClassifying(t *testing.T) {
 		"+1 954-555-0100",
 		"+19545550100",
 		"+1 (954) 555-0100",
+		"+\u0665\u0665 (\u0661\u0661) \u0668\u0668\u0668\u0668\u0668-\u0668\u0668\u0668\u0668",
 	}
-	marks := []rune{
-		'\u200e', '\u200f',
+	var noise []rune
+	for r := rune(0); r <= 0x1f; r++ {
+		noise = append(noise, r)
+	}
+	noise = append(noise, 0x7f, 0x85)
+	noise = append(noise,
+		'\u00ad', '\u061c', '\u200b', '\u200c', '\u200d', '\u200e', '\u200f',
 		'\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
-		'\u2066', '\u2067', '\u2068', '\u2069',
-		'\u200b', '\u200c', '\u200d',
-		'\ufeff',
-	}
+		'\u2060', '\u2066', '\u2067', '\u2068', '\u2069', '\ufeff',
+		'\u00a0', '\u1680', '\u2000', '\u2003', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000',
+		'+', '(', ')', '-', '.', ',', ';', ':', '!', '?', '\'', '"', '/', '#', '*',
+	)
 	for _, number := range numbers {
-		for _, mark := range marks {
-			around := string(mark) + number + string(mark)
-			inside := number[:1] + string(mark) + number[1:]
-			if got := firstPersonName(around, "Alice"); got != "Alice" {
-				t.Fatalf("mark around %q classified as %q", number, got)
-			}
-			if got := firstPersonName(inside, "Alice"); got != "Alice" {
-				t.Fatalf("mark inside %q classified as %q", number, got)
+		for _, mark := range noise {
+			for _, where := range []string{"before", "inside", "after"} {
+				sample := number
+				switch where {
+				case "before":
+					sample = string(mark) + number
+				case "inside":
+					sample = number[:1] + string(mark) + number[1:]
+				case "after":
+					sample = number + string(mark)
+				}
+				if got := firstPersonName(sample); got != "" {
+					t.Fatalf("U+%04X %s a number classified as %q", mark, where, got)
+				}
+				if got := firstPersonName(sample, "Alice"); got != "Alice" {
+					t.Fatalf("U+%04X %s a number hid Alice: %q", mark, where, got)
+				}
 			}
 		}
 	}
-	spaced := []string{
-		"+55\u00a0(11)\u00a088888-8888",
-		"+55\u2003(11)\u200388888-8888",
-		"+1\u00a0954-555-0100",
-		"+1\u2003954-555-0100",
-	}
-	for _, number := range spaced {
-		if got := firstPersonName(number, "Alice"); got != "Alice" {
-			t.Fatalf("unicode space in %q classified as %q", number, got)
+	for _, name := range []string{"Álice", "Alice 😀", "山田", "علي", "Alice\u200e"} {
+		want := name
+		if name == "Alice\u200e" {
+			want = "Alice"
 		}
-	}
-	if got := resolvePersonName(jid, "Alice\u200e", "Eve", "", ""); got != "Alice" {
-		t.Fatalf("normalized name = %q", got)
+		if got := firstPersonName(name); got != want {
+			t.Fatalf("name %q normalized to %q", name, got)
+		}
 	}
 	if got := firstPersonName("Alice\u00a0\u2003Bob"); got != "Alice Bob" {
 		t.Fatalf("collapsed name = %q", got)
+	}
+	long := strings.Repeat("A", 100) + "\x00" + strings.Repeat("B", 130)
+	got := firstPersonName(long)
+	if strings.Contains(got, "\x00") || len([]rune(got)) != personNameMaxRunes {
+		t.Fatalf("capped name len=%d contains NUL=%v", len([]rune(got)), strings.Contains(got, "\x00"))
 	}
 }
 
@@ -207,6 +221,14 @@ func TestWebhookEventUsesSavedNameFromEitherIdentity(t *testing.T) {
 		}},
 		{name: "marked formatted number does not hide lid name", contacts: map[types.JID]types.ContactInfo{
 			phone: {Found: true, FullName: "+\u200e55 (11) 88888\u200e-8888"},
+			lid:   {Found: true, FullName: "Alice"},
+		}},
+		{name: "control inside a number does not hide lid name", contacts: map[types.JID]types.ContactInfo{
+			phone: {Found: true, FullName: "+\x0055 (11) 88888-8888"},
+			lid:   {Found: true, FullName: "Alice"},
+		}},
+		{name: "arabic digits do not hide lid name", contacts: map[types.JID]types.ContactInfo{
+			phone: {Found: true, FullName: "+\u0665\u0665 (\u0661\u0661) \u0668\u0668\u0668\u0668\u0668-\u0668\u0668\u0668\u0668"},
 			lid:   {Found: true, FullName: "Alice"},
 		}},
 	}

@@ -14,6 +14,10 @@ const ownerJIDsEnv = "WHATSAPP_OWNER_JIDS"
 
 const ownerJIDLimit = 32
 
+const personNameMaxRunes = 200
+
+var droppedPersonCategories = []*unicode.RangeTable{unicode.Cc, unicode.Cf, unicode.Co, unicode.Cs, unicode.Cn}
+
 // resolvePersonName is the one display-name order: a saved contact name
 // (full name, otherwise first name), then the push name, then the verified
 // business name. A blank result means none of those named a person.
@@ -33,55 +37,53 @@ func firstPersonName(candidates ...string) string {
 	return ""
 }
 
-// normalizePersonName drops Unicode format characters (category Cf), turns
-// every Unicode space into an ASCII space, collapses runs of spaces and trims.
+// normalizePersonName drops Cc, Cf, Co, Cs and Cn, turns every Z separator
+// into an ASCII space, collapses runs of spaces, trims and keeps 200 runes.
 func normalizePersonName(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
 	pendingSpace := false
 	started := false
+	runes := 0
 	for _, r := range name {
-		if unicode.Is(unicode.Cf, r) {
+		if unicode.IsOneOf(droppedPersonCategories, r) {
 			continue
 		}
-		if unicode.IsSpace(r) {
+		if unicode.Is(unicode.Zs, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
 			if started {
 				pendingSpace = true
 			}
 			continue
 		}
 		if pendingSpace {
+			if runes == personNameMaxRunes {
+				break
+			}
 			b.WriteByte(' ')
+			runes++
 			pendingSpace = false
 		}
+		if runes == personNameMaxRunes {
+			break
+		}
 		b.WriteRune(r)
+		runes++
 		started = true
 	}
 	return b.String()
 }
 
+// usablePersonName is true when the normalized text has a letter and is not a JID.
 func usablePersonName(name string) bool {
-	return name != "" && !jidLabel(name) && localPhoneDigits(name) == ""
-}
-
-// jidLabel reports a user JID written as a name, including a device suffix.
-func jidLabel(name string) bool {
-	user, server, ok := strings.Cut(strings.TrimSpace(name), "@")
-	if !ok || user == "" || server == "" {
+	if name == "" || strings.Contains(name, "@") {
 		return false
 	}
-	if i := strings.IndexAny(user, ":."); i >= 0 {
-		user = user[:i]
-	}
-	if user == "" {
-		return false
-	}
-	for _, ch := range user {
-		if ch < '0' || ch > '9' {
-			return false
+	for _, r := range name {
+		if unicode.IsLetter(r) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // parseOwnerUsers reads WHATSAPP_OWNER_JIDS: extra phone numbers or user JIDs

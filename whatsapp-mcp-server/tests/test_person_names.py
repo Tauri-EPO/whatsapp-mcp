@@ -40,36 +40,27 @@ def test_person_name_normalizes_before_classifying():
         "+1 954-555-0100",
         "+19545550100",
         "+1 (954) 555-0100",
+        "+\u0665\u0665 (\u0661\u0661) \u0668\u0668\u0668\u0668\u0668-\u0668\u0668\u0668\u0668",
     )
-    marks = (
-        "\u200e",
-        "\u200f",
-        "\u202a",
-        "\u202b",
-        "\u202c",
-        "\u202d",
-        "\u202e",
-        "\u2066",
-        "\u2067",
-        "\u2068",
-        "\u2069",
-        "\u200b",
-        "\u200c",
-        "\u200d",
-        "\ufeff",
+    noise = [chr(n) for n in range(0x20)] + ["\x7f", "\x85"]
+    noise += list(
+        "\u00ad\u061c\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff"
+        "\u00a0\u1680\u2000\u2003\u2028\u2029\u202f\u205f\u3000"
+        "+()-.,;:!?'\"/#*"
     )
     for number in numbers:
-        for mark in marks:
-            assert whatsapp.first_person_name(f"{mark}{number}{mark}", "Alice") == "Alice"
-            assert whatsapp.first_person_name(number[:1] + mark + number[1:], "Alice") == "Alice"
-    for number in (
-        "+55\u00a0(11)\u00a088888-8888",
-        "+55\u2003(11)\u200388888-8888",
-        "+1\u00a0954-555-0100",
-    ):
-        assert whatsapp.first_person_name(number, "Alice") == "Alice"
+        for mark in noise:
+            for sample in (mark + number, number[:1] + mark + number[1:], number + mark):
+                assert whatsapp.first_person_name(sample) is None
+                assert whatsapp.first_person_name(sample, "Alice") == "Alice"
+    assert whatsapp.first_person_name("Álice") == "Álice"
+    assert whatsapp.first_person_name("Alice 😀") == "Alice 😀"
+    assert whatsapp.first_person_name("山田") == "山田"
+    assert whatsapp.first_person_name("علي") == "علي"
     assert whatsapp.first_person_name("Alice\u200e") == "Alice"
     assert whatsapp.first_person_name("Alice\u00a0\u2003Bob") == "Alice Bob"
+    capped = whatsapp.first_person_name("A" * 100 + "\x00" + "B" * 130)
+    assert capped is not None and "\x00" not in capped and len(capped) == 200
 
 
 def test_parse_owner_users_rejects_a_bad_entry_without_echoing_it():
