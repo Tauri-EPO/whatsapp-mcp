@@ -149,6 +149,26 @@ def test_sender_name_unknown_when_the_label_is_not_a_name(paired_dbs):
     assert row["sender_display"] == BOB_PN
 
 
+def test_one_lid_does_not_hide_another_lids_saved_name(paired_dbs):
+    other_lid = "100000000000007"
+    _set_contact(paired_dbs, BOB, None, "Bob", None, None)
+    _set_contact(paired_dbs, f"{BOB_LID}@lid", None, None, None, None)
+    _set_contact(paired_dbs, f"{other_lid}@lid", "Alice", None, None, None)
+    with paired_dbs.whatsmeow() as conn:
+        conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", (other_lid, BOB_PN))
+    whatsapp._reset_name_cache()
+
+    whatsapp.person_display_name(f"{BOB_LID}@lid")
+    assert not whatsapp._cache_get("pn_to_lid", BOB_PN)[0]
+    assert whatsapp.person_display_name(BOB) == "Alice"
+    assert set(whatsapp._cache_get("pn_to_lid", BOB_PN)[1]) == {BOB_LID, other_lid}
+
+    whatsapp._reset_name_cache()
+    assert whatsapp.person_display_name(BOB) == "Alice"
+    assert set(whatsapp._cache_get("pn_to_lid", BOB_PN)[1]) == {BOB_LID, other_lid}
+    assert whatsapp.person_display_name(f"{other_lid}@lid") == "Alice"
+
+
 def test_lid_saved_name_beats_the_phone_push(paired_dbs):
     _set_contact(paired_dbs, BOB, None, "Bob", None, None)
     _set_contact(paired_dbs, f"{BOB_LID}@lid", "Alice", None, None, None)

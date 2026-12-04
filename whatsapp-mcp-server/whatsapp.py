@@ -2068,23 +2068,23 @@ def prefetch_sender_names(messages: Sequence[Message]) -> None:
     _contact_profiles([message.sender for message in messages if message.sender and not message.is_from_me])
 
 
-def _person_contact_keys(jid: str, pn_by_lid: dict[str, str], lid_by_pn: dict[str, str]) -> list[str]:
-    """Phone JID, then LID JID, for one requested identity. Phone comes first."""
+def _person_contact_keys(jid: str, pn_by_lid: dict[str, str], lid_by_pn: dict[str, tuple[str, ...]]) -> list[str]:
+    """Phone JID, then every LID JID, for one requested identity. Phone comes first."""
     prefix, _, suffix = jid.partition("@")
     phone = ""
-    lid = ""
+    lids: tuple[str, ...] = ()
     if suffix == LID_SERVER or (suffix == "" and prefix in pn_by_lid):
         phone = pn_by_lid.get(prefix, "")
-        lid = prefix
+        lids = (prefix,)
     elif suffix in ("", DEFAULT_USER_SERVER):
         phone = prefix
-        lid = lid_by_pn.get(prefix, "")
+        lids = lid_by_pn.get(prefix, ())
     else:
         return [jid]
     keys: list[str] = []
     if phone:
         keys.append(f"{phone}@{DEFAULT_USER_SERVER}")
-    if lid:
+    for lid in lids:
         lid_jid = f"{lid}@{LID_SERVER}"
         if lid_jid not in keys:
             keys.append(lid_jid)
@@ -2098,14 +2098,14 @@ def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[s
     users = sorted({jid.partition("@")[0] for jid in jids if jid})
     _cached_lid_counterparts(users, conn)
     pn_by_lid: dict[str, str] = {}
-    lid_by_pn: dict[str, str] = {}
+    lid_by_pn: dict[str, tuple[str, ...]] = {}
     for user in users:
         hit, phone = _cache_get("lid_to_pn", user)
         if hit and phone:
             pn_by_lid[user] = phone
-        hit, lid = _cache_get("pn_to_lid", user)
-        if hit and lid:
-            lid_by_pn[user] = lid
+        hit, lids = _cache_get("pn_to_lid", user)
+        if hit and lids:
+            lid_by_pn[user] = lids
     keys_by_jid = {jid: _person_contact_keys(jid, pn_by_lid, lid_by_pn) for jid in jids}
 
     profiles_by_contact: dict[str, ContactProfile] = {}
@@ -2199,7 +2199,8 @@ def lid_map_counterparts(users: Sequence[str], conn: sqlite3.Connection | None =
 
     The batched form of what `_sender_aliases` answers one value at a time: a
     filter that has to resolve a few thousand stored JIDs must not open a
-    connection per value. Both directions are returned; users the LID map has
+    connection per value. A phone that was asked for is mapped back to one of
+    its LIDs; a LID query returns that LID's phone only. Users the map has
     not paired are absent, and a missing or locked whatsapp.db yields {} rather
     than an error — a caller that cannot see the pairing degrades to the single
     spelling it was given. `conn` reuses a connection the caller already holds.
@@ -2207,7 +2208,9 @@ def lid_map_counterparts(users: Sequence[str], conn: sqlite3.Connection | None =
     wanted = sorted({user for user in users if user})
     if not wanted or (conn is None and not os.path.isfile(WHATSMEOW_DB_PATH)):
         return {}
+    asked = set(wanted)
     pairs: dict[str, str] = {}
+    lids_for_phone: dict[str, list[str]] = {}
     owned: sqlite3.Connection | None = None
     try:
         active = conn
@@ -2222,10 +2225,19 @@ def lid_map_counterparts(users: Sequence[str], conn: sqlite3.Connection | None =
             ).fetchall()
             for lid, pn in rows:
                 # Equal parts are the map repeating one identifier, not a pair.
-                if lid and pn and lid != pn:
-                    pairs[lid], pairs[pn] = pn, lid
-                    _cache_put("lid_to_pn", lid, pn)
-                    _cache_put("pn_to_lid", pn, lid)
+                # A row found by its LID does not list every LID of that phone,
+                # so the phone side is recorded only when the phone was asked for.
+                if not lid or not pn or lid == pn:
+                    continue
+                pairs[lid] = pn
+                _cache_put("lid_to_pn", lid, pn)
+                if pn in asked:
+                    pairs[pn] = lid
+                    found_lids = lids_for_phone.setdefault(pn, [])
+                    if lid not in found_lids:
+                        found_lids.append(lid)
+        for pn, lids in lids_for_phone.items():
+            _cache_put("pn_to_lid", pn, tuple(lids))
     except sqlite3.Error as e:
         # A shared connection lets the caller keep reading contacts after a
         # missing map. An owned connection degrades to no pairs.
@@ -2261,14 +2273,13 @@ def _cached_lid_counterparts(users: Sequence[str], conn: sqlite3.Connection | No
         except sqlite3.Error as exc:
             logger.debug("lid-map batch failed: %s", exc)
             return pairs
-        # Both directions, so a later lookup of the phone does not query again.
-        for user, other in found.items():
-            _cache_put("lid_pair", user, other)
+        # Only the users this call asked for are complete. A phone learned from
+        # one LID is not: that number can have another LID with the saved name.
         for user in unseen:
-            if not _cache_get("lid_pair", user)[0]:
-                _cache_put("lid_pair", user, None)
-            if counterpart := found.get(user):
-                pairs[user] = counterpart
+            other = found.get(user)
+            _cache_put("lid_pair", user, other)
+            if other:
+                pairs[user] = other
     return pairs
 
 
