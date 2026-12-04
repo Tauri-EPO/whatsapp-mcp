@@ -2092,21 +2092,20 @@ def _person_contact_keys(jid: str, pn_by_lid: dict[str, str], lid_by_pn: dict[st
 
 
 def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[str, ContactProfile]:
-    """The two-query core of _contact_profiles; also fills the name cache."""
+    """Contact rows for a batch; the LID map is the one the listing already loaded."""
     # A saved name may live on the phone row, the LID row, or both. The map
     # answers either direction so a phone lookup still reads the LID contact.
     users = sorted({jid.partition("@")[0] for jid in jids if jid})
+    _cached_lid_counterparts(users, conn)
     pn_by_lid: dict[str, str] = {}
     lid_by_pn: dict[str, str] = {}
-    for chunk in _in_chunks(users):
-        rows = conn.execute(
-            f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({_placeholders(chunk)}) OR pn IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
-            [*chunk, *chunk],
-        ).fetchall()
-        for lid, pn in rows:
-            if lid and pn and lid != pn:
-                pn_by_lid[lid] = pn
-                lid_by_pn[pn] = lid
+    for user in users:
+        hit, phone = _cache_get("lid_to_pn", user)
+        if hit and phone:
+            pn_by_lid[user] = phone
+        hit, lid = _cache_get("pn_to_lid", user)
+        if hit and lid:
+            lid_by_pn[user] = lid
     keys_by_jid = {jid: _person_contact_keys(jid, pn_by_lid, lid_by_pn) for jid in jids}
 
     profiles_by_contact: dict[str, ContactProfile] = {}
@@ -2195,7 +2194,7 @@ def _in_chunks(values: list[str], size: int = _SQL_IN_CHUNK) -> list[list[str]]:
     return [values[i : i + size] for i in range(0, len(values), size)]
 
 
-def lid_map_counterparts(users: Sequence[str]) -> dict[str, str]:
+def lid_map_counterparts(users: Sequence[str], conn: sqlite3.Connection | None = None) -> dict[str, str]:
     """{bare user part: the same person's user part in the other namespace}, in one query.
 
     The batched form of what `_sender_aliases` answers one value at a time: a
@@ -2203,33 +2202,43 @@ def lid_map_counterparts(users: Sequence[str]) -> dict[str, str]:
     connection per value. Both directions are returned; users the LID map has
     not paired are absent, and a missing or locked whatsapp.db yields {} rather
     than an error — a caller that cannot see the pairing degrades to the single
-    spelling it was given.
+    spelling it was given. `conn` reuses a connection the caller already holds.
     """
     wanted = sorted({user for user in users if user})
-    if not wanted or not os.path.isfile(WHATSMEOW_DB_PATH):
+    if not wanted or (conn is None and not os.path.isfile(WHATSMEOW_DB_PATH)):
         return {}
     pairs: dict[str, str] = {}
+    owned: sqlite3.Connection | None = None
     try:
-        conn = _connect_whatsmeow_db()
-        try:
-            for chunk in _in_chunks(wanted):
-                marks = _placeholders(chunk)
-                rows = conn.execute(
-                    f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks}) OR pn IN ({marks})",  # nosec B608 # marks contains only ? placeholders; both chunks are bound
-                    [*chunk, *chunk],
-                ).fetchall()
-                for lid, pn in rows:
-                    # Equal parts are the map repeating one identifier, not a pair.
-                    if lid and pn and lid != pn:
-                        pairs[lid], pairs[pn] = pn, lid
-        finally:
-            conn.close()
+        active = conn
+        if active is None:
+            owned = _connect_whatsmeow_db()
+            active = owned
+        for chunk in _in_chunks(wanted):
+            marks = _placeholders(chunk)
+            rows = active.execute(
+                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks}) OR pn IN ({marks})",  # nosec B608 # marks contains only ? placeholders; both chunks are bound
+                [*chunk, *chunk],
+            ).fetchall()
+            for lid, pn in rows:
+                # Equal parts are the map repeating one identifier, not a pair.
+                if lid and pn and lid != pn:
+                    pairs[lid], pairs[pn] = pn, lid
+                    _cache_put("lid_to_pn", lid, pn)
+                    _cache_put("pn_to_lid", pn, lid)
     except sqlite3.Error as e:
+        # A shared connection lets the caller keep reading contacts after a
+        # missing map. An owned connection degrades to no pairs.
+        if conn is not None:
+            raise
         logger.debug("lid-map batch failed: %s", e)
+    finally:
+        if owned is not None:
+            owned.close()
     return pairs
 
 
-def _cached_lid_counterparts(users: Sequence[str]) -> dict[str, str]:
+def _cached_lid_counterparts(users: Sequence[str], conn: sqlite3.Connection | None = None) -> dict[str, str]:
     """`lid_map_counterparts` behind the name cache: one query for the users not seen yet.
 
     Every chat listing asks this (`_chat_twins`), and a pairing changes about as
@@ -2247,9 +2256,18 @@ def _cached_lid_counterparts(users: Sequence[str]) -> dict[str, str]:
         elif cached:
             pairs[user] = cached
     if unseen:
-        found = lid_map_counterparts(unseen)
+        try:
+            found = lid_map_counterparts(unseen, conn)
+        except sqlite3.Error as exc:
+            logger.debug("lid-map batch failed: %s", exc)
+            return pairs
+        # Both directions, so a later lookup of the phone does not query again.
+        for user, other in found.items():
+            _cache_put("lid_pair", user, other)
         for user in unseen:
-            if counterpart := _cache_put("lid_pair", user, found.get(user)):
+            if not _cache_get("lid_pair", user)[0]:
+                _cache_put("lid_pair", user, None)
+            if counterpart := found.get(user):
                 pairs[user] = counterpart
     return pairs
 
@@ -2424,8 +2442,16 @@ def _paired_lid_chats(cur: sqlite3.Cursor) -> dict[str, str]:
     hit, cached = _cache_get("lid_chats", MESSAGES_DB_PATH)
     if hit:
         return cached
-    lid_jids = [row[0] for row in cur.execute("SELECT jid FROM chats WHERE jid LIKE '%@lid'").fetchall()]
-    counterparts = _cached_lid_counterparts([jid.split("@", 1)[0] for jid in lid_jids]) if lid_jids else {}
+    # Phone chats join the same map read. Name fallback then reuses the pairs
+    # instead of opening whatsmeow_lid_map again for the page.
+    stored = [
+        row[0]
+        for row in cur.execute("SELECT jid FROM chats WHERE jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net'").fetchall()
+    ]
+    lid_jids = [jid for jid in stored if jid.endswith("@lid")]
+    users = [jid.split("@", 1)[0] for jid in stored]
+    users.extend(alternate.split("@", 1)[0] for jid in stored if (alternate := other_phone_spelling(jid)))
+    counterparts = _cached_lid_counterparts(users) if users else {}
     paired = {
         lid_jid: f"{counterparts[lid_jid.split('@', 1)[0]]}@{DEFAULT_USER_SERVER}"
         for lid_jid in lid_jids

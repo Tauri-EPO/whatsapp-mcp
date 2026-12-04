@@ -1513,7 +1513,7 @@ def list_unanswered(
                 counts the ordinary rule alone. The `mention_*` pointer itself
                 describes the conversation, not the triage state: a row a later
                 message brought back can name a mention older than its
-                handled_at.                 Needs a paired deployment: the account's own LID is
+                handled_at. Needs a paired deployment: the account's own LID is
                 what a mention is matched against (see bridge_status(detail=true) → owner).
         only_mentions_me: Keep only chats whose last inbound message @-mentions
                 this account (phone JID or LID). Each row carries mentions_me and
