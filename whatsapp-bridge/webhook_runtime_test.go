@@ -1109,17 +1109,45 @@ func TestRuntimeWebhookOmitsNewNamesWhenTheyExceedTheLimit(t *testing.T) {
 		t.Fatal("no payload fit under the limit")
 	}
 	fitted.SenderName = strings.Repeat("b", 100)
-	delivered, err := webhookDelivery(fitted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(delivered.body, []byte("sender_name")) || !bytes.Contains(delivered.body, []byte(fitted.Text[:16])) {
-		t.Fatalf("event that used to fit was dropped or kept the new name: %d bytes", len(delivered.body))
+	if _, err := webhookDelivery(fitted); err == nil {
+		t.Fatal("a sender_name that does not fit was delivered")
 	}
 	huge := fitted
 	huge.Text = strings.Repeat("a", 70<<10)
 	if _, err := webhookDelivery(huge); err == nil {
 		t.Fatal("oversized event delivered")
+	}
+}
+
+func TestRuntimeWebhookKeepsMentionsMeWhenNamesExceedTheLimit(t *testing.T) {
+	var fitted runtimeWebhookEvent
+	for n := 60000; n < 70000; n += 20 {
+		event := runtimeWebhookEvent{
+			Event: "message.received", Type: "text", Text: strings.Repeat("a", n),
+			MentionsMe: true, MentionsOwner: true, SenderName: "Alice", SenderNameUnknown: true,
+			Timestamp: time.Unix(0, 0).UTC(),
+		}
+		if _, err := webhookDelivery(event); err != nil {
+			break
+		}
+		fitted = event
+	}
+	if fitted.Text == "" {
+		t.Fatal("no payload fit under the limit")
+	}
+	name := strings.Repeat("b", 100)
+	fitted.MentionedNames = []*string{&name}
+	delivered, err := webhookDelivery(fitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"mentions_me":true`, `"mentions_owner":true`, `"sender_name":"Alice"`, `"sender_name_unknown":true`} {
+		if !bytes.Contains(delivered.body, []byte(want)) {
+			t.Fatalf("cut dropped %s", want)
+		}
+	}
+	if bytes.Contains(delivered.body, []byte("mentioned_names")) {
+		t.Fatal("mentioned_names kept after the cut")
 	}
 }
 

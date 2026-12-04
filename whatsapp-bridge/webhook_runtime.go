@@ -546,14 +546,12 @@ func webhookDelivery(event runtimeWebhookEvent) (runtimeWebhookDelivery, error) 
 	if err != nil {
 		return runtimeWebhookDelivery{}, err
 	}
-	// Names added to a message that already fit are omitted rather than
-	// dropping the event. A payload that was already over the limit stays over.
-	if len(body) > 64<<10 && event.connection == nil && event.storage == nil {
-		event.SenderName = ""
-		event.SenderNameUnknown = false
+	// A long mention-name list on a message that already fit is omitted
+	// rather than dropping the event. mentions_me, mentions_owner,
+	// sender_name and sender_name_unknown stay. A payload that is still
+	// over the limit is refused.
+	if len(body) > 64<<10 && event.connection == nil && event.storage == nil && event.MentionedNames != nil {
 		event.MentionedNames = nil
-		event.MentionsOwner = false
-		event.MentionsMe = false
 		body, err = json.Marshal(event)
 		if err != nil {
 			return runtimeWebhookDelivery{}, err
