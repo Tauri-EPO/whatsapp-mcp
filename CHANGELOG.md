@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.17.0...v2.18.0) (2026-12-04)
+
+
+### Features
+
+* name senders and flag mentions of this account ([#893](https://github.com/Tauri-EPO/whatsapp-mcp/issues/893)) ([8ac70f8](https://github.com/Tauri-EPO/whatsapp-mcp/commit/8ac70f8b05a0f359616c7ed5b272be5415d418b9))
+
 ## [2.17.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.16.0...v2.17.0) (2026-12-02)
 
 
