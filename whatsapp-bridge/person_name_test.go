@@ -12,6 +12,7 @@ import (
 
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestResolvePersonName(t *testing.T) {
@@ -100,7 +101,8 @@ func TestSenderDisplayNameReadsContactsBeforeEventPush(t *testing.T) {
 	client.Store.Contacts = contacts
 	b := &Bridge{Client: client}
 
-	name, unknown := b.senderDisplayName(lid, "Eve")
+	// Production passes the phone resolveUserJID already returned, plus the LID.
+	name, unknown := b.senderDisplayName(phone, lid, "Eve")
 	if name != "Alice" || unknown {
 		t.Fatalf("saved LID name = %q unknown=%v", name, unknown)
 	}
@@ -112,17 +114,101 @@ func TestSenderDisplayNameReadsContactsBeforeEventPush(t *testing.T) {
 		lid: {Found: true, FullName: "Alice"},
 	}
 	contacts.seen = nil
-	name, unknown = b.senderDisplayName(lid, "Eve")
+	name, unknown = b.senderDisplayName(phone, lid, "Eve")
 	if name != "Alice" || unknown {
 		t.Fatalf("empty phone row hid the LID contact: %q unknown=%v seen=%v", name, unknown, contacts.seen)
 	}
 
+	contacts.byJID = map[types.JID]types.ContactInfo{
+		phone: {Found: true, FullName: "Alice"},
+	}
+	contacts.seen = nil
+	name, unknown = b.senderDisplayName(phone, lid, "Eve")
+	if name != "Alice" || unknown {
+		t.Fatalf("phone contact = %q unknown=%v", name, unknown)
+	}
+
 	contacts.byJID = nil
 	contacts.seen = nil
-	name, unknown = b.senderDisplayName(lid, "Eve")
+	name, unknown = b.senderDisplayName(phone, lid, "Eve")
 	if name != "Eve" || unknown {
 		t.Fatalf("event push = %q unknown=%v", name, unknown)
 	}
+}
+
+func TestWebhookEventUsesSavedNameFromEitherIdentity(t *testing.T) {
+	phone := types.NewJID("5511888888888", types.DefaultUserServer)
+	lid := types.NewJID("100000000000006", types.HiddenUserServer)
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	cases := []struct {
+		name     string
+		contacts map[types.JID]types.ContactInfo
+	}{
+		{name: "saved only on lid", contacts: map[types.JID]types.ContactInfo{
+			lid: {Found: true, FullName: "Alice"},
+		}},
+		{name: "saved only on phone", contacts: map[types.JID]types.ContactInfo{
+			phone: {Found: true, FullName: "Alice"},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, kind := range []string{"message", "reaction"} {
+				t.Run(kind, func(t *testing.T) {
+					payload := webhookSenderName(t, phone, lid, group, tc.contacts, kind)
+					if payload["sender"] != phone.User {
+						t.Fatalf("sender = %#v, want the resolved phone", payload["sender"])
+					}
+					if payload["sender_name"] != "Alice" {
+						t.Fatalf("sender_name = %#v, push must not hide the saved contact", payload["sender_name"])
+					}
+					if _, ok := payload["sender_name_unknown"]; ok {
+						t.Fatalf("known contact reported unknown: %#v", payload["sender_name_unknown"])
+					}
+				})
+			}
+		})
+	}
+}
+
+func webhookSenderName(t *testing.T, phone, lid, group types.JID, contacts map[types.JID]types.ContactInfo, kind string) map[string]any {
+	t.Helper()
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { _ = r.Body.Close() }()
+		var err error
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read webhook: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WEBHOOK_URL", srv.URL)
+	t.Setenv("WEBHOOK_ENABLED", "true")
+
+	lids := &mockLIDStore{pnByLID: map[types.JID]types.JID{lid: phone}}
+	client := newTestClient(lids)
+	client.Store.Contacts = &namedContactStore{byJID: contacts}
+	b := testBridge(t, client, newTestMessageStore(t), testLogger())
+	var msg *events.Message
+	if kind == "reaction" {
+		msg = buildReactionMessage(group, lid, false, "FAKE-TARGET", "👍")
+	} else {
+		msg = buildTextMessage(group, lid, phone, types.EmptyJID, false, "hello")
+	}
+	msg.Info.Sender = lid
+	msg.Info.SenderAlt = phone
+	msg.Info.PushName = "Eve"
+	msg.Info.IsGroup = true
+	msg.Info.ID = "FAKE-" + kind
+	b.handleEvent(msg, nil)
+
+	payload := map[string]any{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode webhook: %v body %s", err, body)
+	}
+	return payload
 }
 
 func TestMentionDisplayNamesKeepRawOrder(t *testing.T) {

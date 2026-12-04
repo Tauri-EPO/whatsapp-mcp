@@ -270,7 +270,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			removed := emoji == ""
 			senderName, senderUnknown := "", false
 			if forwardRuntime != nil || forwardLegacy {
-				senderName, senderUnknown = b.senderDisplayName(resolvedSender, msg.Info.PushName)
+				senderName, senderUnknown = b.senderDisplayName(resolvedSender, msg.Info.Sender, msg.Info.PushName)
 			}
 			b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{MessageID: msg.Info.ID, Chat: chatJID, Sender: storedSenderJID, Type: "reaction", Text: emoji, Timestamp: msgTimestamp, FromMe: msg.Info.IsFromMe, Stored: stored, ReactionToMessageID: reactedToID, ReactionRemoved: &removed, SenderName: senderName, SenderNameUnknown: senderUnknown})
 			if forwardLegacy {
@@ -408,7 +408,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	mentionView := webhookMentionView{}
 	if forwardRuntime != nil || shouldForward {
 		mentionView = b.webhookMentionView(mentionedJIDs)
-		mentionView.SenderName, mentionView.SenderUnknown = b.senderDisplayName(resolvedSender, msg.Info.PushName)
+		mentionView.SenderName, mentionView.SenderUnknown = b.senderDisplayName(resolvedSender, msg.Info.Sender, msg.Info.PushName)
 	}
 	if !bareContentEnvelope(ex.inner, content) {
 		b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{

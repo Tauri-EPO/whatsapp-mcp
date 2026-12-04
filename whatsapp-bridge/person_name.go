@@ -123,20 +123,23 @@ func storePersonName(client *whatsmeow.Client) func(types.JID) string {
 }
 
 // senderDisplayName resolves the sender the same way, using the event push
-// name only when the contact store has none. The bool is sender_name_unknown.
-func (b *Bridge) senderDisplayName(jid types.JID, pushFallback string) (string, bool) {
-	lookup := jid.ToNonAD()
+// name only when the contact store has none. resolved is the phone when the
+// event sender was a mapped LID; original is the JID on the event, kept so
+// the LID contact is still read. The bool is sender_name_unknown.
+func (b *Bridge) senderDisplayName(resolved, original types.JID, pushFallback string) (string, bool) {
+	lookup := resolved.ToNonAD()
+	fromEvent := original.ToNonAD()
 	var client *whatsmeow.Client
 	if b != nil {
 		client = b.currentClient()
 	}
-	// A saved name lives on the phone JID. A phone sender is asked there
-	// directly: looking up its LID would be a second LID-store read on the
-	// live path, which already resolved this sender.
-	candidates := []types.JID{lookup}
-	if lookup.Server == types.HiddenUserServer && client != nil {
-		if alt := contactPhoneOf(storeAltJID(client), lookup); !alt.IsEmpty() {
-			candidates = []types.JID{alt, lookup}
+	// The live path has already turned a mapped LID into a phone. Ask both
+	// contacts. Do not look the LID up again from the phone: that is a second
+	// LID-store read, and the event already carried the original JID.
+	candidates := uniqueUserJIDs(lookup, fromEvent)
+	if len(candidates) > 0 && candidates[0].Server == types.HiddenUserServer && client != nil {
+		if alt := contactPhoneOf(storeAltJID(client), candidates[0]); !alt.IsEmpty() {
+			candidates = uniqueUserJIDs(append([]types.JID{alt}, candidates...)...)
 		}
 	}
 	// Every stored contact (the mapped phone and the LID) is read before the
@@ -150,6 +153,30 @@ func (b *Bridge) senderDisplayName(jid types.JID, pushFallback string) (string, 
 		return name, false
 	}
 	return "", true
+}
+
+func uniqueUserJIDs(jids ...types.JID) []types.JID {
+	out := make([]types.JID, 0, len(jids))
+	for _, jid := range jids {
+		if jid.IsEmpty() {
+			continue
+		}
+		jid = jid.ToNonAD()
+		if jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer {
+			continue
+		}
+		seen := false
+		for _, have := range out {
+			if have == jid {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, jid)
+		}
+	}
+	return out
 }
 
 func contactPersonFields(client *whatsmeow.Client, jids []types.JID) (full, push, first, business string) {
