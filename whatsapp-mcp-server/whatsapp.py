@@ -1342,21 +1342,24 @@ def msg_to_dict(
             # unresolved LID has no phone number to fall back on, and echoing
             # its digits as a name would invent a contact called "1171581...".
             label = sender_phone if sender_phone is not None else f"{sender_lid}@lid"
-            resolved_name = get_sender_name(message.sender)
-            # Check if we got an actual name (not just the JID back)
-            if resolved_name and resolved_name not in (message.sender, bare, sender_phone):
-                sender_name = resolved_name
-                sender_display = f"{resolved_name} ({label})"
+            # Saved contact, then push name, then verified name. A chat label
+            # is only the last resort: an old chats.name must not hide the
+            # phone book.
+            display = person_display_name(message.sender) if message.sender else None
+            if not display:
+                chat_label = get_sender_name(message.sender)
+                if (
+                    chat_label
+                    and chat_label not in (message.sender, bare, sender_phone)
+                    and not _is_placeholder_name(chat_label)
+                ):
+                    display = chat_label
+            if display:
+                sender_name = display
+                sender_display = f"{display} ({label})" if label else display
             else:
                 sender_name = sender_phone
                 sender_display = label
-            display = person_display_name(message.sender) if message.sender else None
-            if display and (
-                not _person_name_known(sender_name, message.sender, bare, sender_phone, sender_lid)
-                or (sender_name == profile.name and sender_name != display)
-            ):
-                sender_name = display
-                sender_display = f"{display} ({label})" if label else display
     sender_name_unknown = (
         include_sender_name
         and not message.is_from_me

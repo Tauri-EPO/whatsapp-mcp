@@ -139,26 +139,45 @@ func (b *Bridge) senderDisplayName(jid types.JID, pushFallback string) (string, 
 			candidates = []types.JID{alt, lookup}
 		}
 	}
-	nameOf := storePersonName(client)
-	for i, candidate := range candidates {
-		if candidate.IsEmpty() {
-			continue
-		}
-		name := ""
-		if client != nil {
-			name = nameOf(candidate)
-		}
-		if name == "" && i == 0 {
-			name = resolvePersonName(candidate, "", pushFallback, "", "")
-		}
-		if name != "" {
-			return name, false
-		}
+	// Every stored contact (the mapped phone and the LID) is read before the
+	// event push name. An empty first row must not hide a saved name on the
+	// other row, and a push name must not hide a saved name on either row.
+	full, push, first, business := contactPersonFields(client, candidates)
+	if name := resolvePersonName(lookup, full, push, first, business); name != "" {
+		return name, false
 	}
 	if name := resolvePersonName(lookup, "", pushFallback, "", ""); name != "" {
 		return name, false
 	}
 	return "", true
+}
+
+func contactPersonFields(client *whatsmeow.Client, jids []types.JID) (full, push, first, business string) {
+	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+		return "", "", "", ""
+	}
+	for _, jid := range jids {
+		if jid.IsEmpty() {
+			continue
+		}
+		contact, err := client.Store.Contacts.GetContact(context.Background(), jid.ToNonAD())
+		if err != nil || !contact.Found {
+			continue
+		}
+		if full == "" {
+			full = contact.FullName
+		}
+		if first == "" {
+			first = contact.FirstName
+		}
+		if push == "" {
+			push = contact.PushName
+		}
+		if business == "" {
+			business = contact.BusinessName
+		}
+	}
+	return full, push, first, business
 }
 
 // contactPhoneOf returns the phone form of a LID. A phone JID is left alone:

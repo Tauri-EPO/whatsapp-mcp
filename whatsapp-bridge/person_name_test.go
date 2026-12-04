@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -68,6 +70,58 @@ func TestParseOwnerUsers(t *testing.T) {
 	}
 	if _, err := parseOwnerUsers(strings.Join(many, ",")); err == nil {
 		t.Fatal("33 users accepted")
+	}
+}
+
+type namedContactStore struct {
+	store.ContactStore
+	byJID map[types.JID]types.ContactInfo
+	seen  []types.JID
+}
+
+func (s *namedContactStore) GetContact(_ context.Context, jid types.JID) (types.ContactInfo, error) {
+	s.seen = append(s.seen, jid)
+	info, ok := s.byJID[jid]
+	if !ok {
+		return types.ContactInfo{}, nil
+	}
+	return info, nil
+}
+
+func TestSenderDisplayNameReadsContactsBeforeEventPush(t *testing.T) {
+	phone := types.NewJID("5511888888888", types.DefaultUserServer)
+	lid := types.NewJID("100000000000006", types.HiddenUserServer)
+	lids := &mockLIDStore{pnByLID: map[types.JID]types.JID{lid: phone}}
+	contacts := &namedContactStore{byJID: map[types.JID]types.ContactInfo{
+		phone: {Found: true, PushName: "Bob"},
+		lid:   {Found: true, FullName: "Alice"},
+	}}
+	client := newTestClient(lids)
+	client.Store.Contacts = contacts
+	b := &Bridge{Client: client}
+
+	name, unknown := b.senderDisplayName(lid, "Eve")
+	if name != "Alice" || unknown {
+		t.Fatalf("saved LID name = %q unknown=%v", name, unknown)
+	}
+	if len(contacts.seen) != 2 {
+		t.Fatalf("contacts read = %v", contacts.seen)
+	}
+
+	contacts.byJID = map[types.JID]types.ContactInfo{
+		lid: {Found: true, FullName: "Alice"},
+	}
+	contacts.seen = nil
+	name, unknown = b.senderDisplayName(lid, "Eve")
+	if name != "Alice" || unknown {
+		t.Fatalf("empty phone row hid the LID contact: %q unknown=%v seen=%v", name, unknown, contacts.seen)
+	}
+
+	contacts.byJID = nil
+	contacts.seen = nil
+	name, unknown = b.senderDisplayName(lid, "Eve")
+	if name != "Eve" || unknown {
+		t.Fatalf("event push = %q unknown=%v", name, unknown)
 	}
 }
 

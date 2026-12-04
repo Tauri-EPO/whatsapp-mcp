@@ -50,9 +50,9 @@ def _message(sender: str, mentions: str | None = None, *, from_me: bool = False)
     )
 
 
-def _clear_chat_name(store, jid: str) -> None:
+def _set_chat_name(store, jid: str, name: str) -> None:
     with store.messages() as conn:
-        conn.execute("UPDATE chats SET name = '' WHERE jid = ?", (jid,))
+        conn.execute("UPDATE chats SET name = ? WHERE jid = ?", (name, jid))
 
 
 def _set_contact(store, jid: str, full, push, first, business) -> None:
@@ -66,15 +66,17 @@ def _set_contact(store, jid: str, full, push, first, business) -> None:
 
 
 def test_sender_name_uses_each_source(paired_dbs):
-    _clear_chat_name(paired_dbs, BOB)
-    _set_contact(paired_dbs, BOB, "Alice", "bobby", "Eve", "Bob")
+    # An old chat label stays on the row. The saved contact still wins.
+    _set_chat_name(paired_dbs, BOB, "Eve")
+    _set_contact(paired_dbs, BOB, "Alice", "bobby", "Bob", "Eve")
     row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["chat_jid"].endswith("@g.us")
     assert row["sender_name"] == "Alice"
     assert row["sender_name_unknown"] is False
 
     _set_contact(paired_dbs, BOB, None, "bobby", "Alice", "Eve")
     row = whatsapp.msg_to_dict(_message(BOB_PN))
-    assert row["sender_name"] == "Alice"  # saved first name beats push
+    assert row["sender_name"] == "Alice"  # saved first name beats push and the chat label
 
     _set_contact(paired_dbs, BOB, None, "Bob", None, "Eve")
     row = whatsapp.msg_to_dict(_message(BOB_PN))
@@ -84,6 +86,11 @@ def test_sender_name_uses_each_source(paired_dbs):
     _set_contact(paired_dbs, CARLA, None, None, None, "Eve")
     row = whatsapp.msg_to_dict(_message(CARLA.split("@")[0]))
     assert row["sender_name"] == "Eve"
+    assert row["sender_name_unknown"] is False
+
+    _set_contact(paired_dbs, BOB, None, None, None, None)
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] == "Eve"  # chat label only when nothing else names the person
     assert row["sender_name_unknown"] is False
 
 
