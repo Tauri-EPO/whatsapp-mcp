@@ -272,7 +272,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_contact_names_uncached",
-    "fingerprint": "53a6a2fe87fd6c11a667288f0ea8a9633959992090629d21ce6f59028f900d3f",
+    "fingerprint": "35c5b7c234b9663f57603f5651ab53c54121fb834bec0fe0b26858dc8c803151",
     "reason": "_placeholders emits only ? tokens; chunk values are bound"
   },
   {

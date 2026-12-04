@@ -1086,6 +1086,43 @@ func TestRuntimeWebhookPinnedTransportPreservesHostSNIAndEscapedTarget(t *testin
 }
 
 // Coordinator review regressions: the receiver is real TLS, without a paired phone.
+func TestRuntimeWebhookOmitsNewNamesWhenTheyExceedTheLimit(t *testing.T) {
+	small, err := webhookDelivery(runtimeWebhookEvent{
+		Event: "message.received", Type: "text", Text: "hi", SenderName: "Alice",
+		Timestamp: time.Unix(0, 0).UTC(),
+	})
+	if err != nil || !bytes.Contains(small.body, []byte(`"sender_name":"Alice"`)) {
+		t.Fatalf("small event dropped the name: %v %s", err, small.body)
+	}
+	var fitted runtimeWebhookEvent
+	for n := 60000; n < 70000; n += 20 {
+		event := runtimeWebhookEvent{
+			Event: "message.received", Type: "text", Text: strings.Repeat("a", n),
+			Timestamp: time.Unix(0, 0).UTC(),
+		}
+		if _, err := webhookDelivery(event); err != nil {
+			break
+		}
+		fitted = event
+	}
+	if fitted.Text == "" {
+		t.Fatal("no payload fit under the limit")
+	}
+	fitted.SenderName = strings.Repeat("b", 100)
+	delivered, err := webhookDelivery(fitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(delivered.body, []byte("sender_name")) || !bytes.Contains(delivered.body, []byte(fitted.Text[:16])) {
+		t.Fatalf("event that used to fit was dropped or kept the new name: %d bytes", len(delivered.body))
+	}
+	huge := fitted
+	huge.Text = strings.Repeat("a", 70<<10)
+	if _, err := webhookDelivery(huge); err == nil {
+		t.Fatal("oversized event delivered")
+	}
+}
+
 func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 	for _, deadline := range []bool{false, true} {
 		t.Run(strconv.FormatBool(deadline), func(t *testing.T) {

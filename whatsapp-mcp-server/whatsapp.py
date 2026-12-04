@@ -1348,18 +1348,21 @@ def msg_to_dict(
             # phone book.
             display = person_display_name(message.sender) if message.sender else None
             if not display:
-                chat_label = get_sender_name(message.sender)
-                if (
-                    chat_label
-                    and chat_label not in (message.sender, bare, sender_phone)
-                    and not _is_placeholder_name(chat_label)
+                # The chat label is the last resort and the same kind of name:
+                # an emoji or the number itself is not a sender_name.
+                chat_label = normalize_person_name(get_sender_name(message.sender))
+                if usable_person_name(chat_label) and chat_label not in (
+                    message.sender,
+                    bare,
+                    sender_phone,
+                    sender_lid,
                 ):
                     display = chat_label
             if display:
                 sender_name = display
                 sender_display = f"{display} ({label})" if label else display
             else:
-                sender_name = sender_phone
+                sender_name = None
                 sender_display = label
     sender_name_unknown = (
         include_sender_name
@@ -2065,39 +2068,51 @@ def prefetch_sender_names(messages: Sequence[Message]) -> None:
     _contact_profiles([message.sender for message in messages if message.sender and not message.is_from_me])
 
 
+def _person_contact_keys(jid: str, pn_by_lid: dict[str, str], lid_by_pn: dict[str, str]) -> list[str]:
+    """Phone JID, then LID JID, for one requested identity. Phone comes first."""
+    prefix, _, suffix = jid.partition("@")
+    phone = ""
+    lid = ""
+    if suffix == LID_SERVER or (suffix == "" and prefix in pn_by_lid):
+        phone = pn_by_lid.get(prefix, "")
+        lid = prefix
+    elif suffix in ("", DEFAULT_USER_SERVER):
+        phone = prefix
+        lid = lid_by_pn.get(prefix, "")
+    else:
+        return [jid]
+    keys: list[str] = []
+    if phone:
+        keys.append(f"{phone}@{DEFAULT_USER_SERVER}")
+    if lid:
+        lid_jid = f"{lid}@{LID_SERVER}"
+        if lid_jid not in keys:
+            keys.append(lid_jid)
+    return keys or [jid if "@" in jid else f"{prefix}@{DEFAULT_USER_SERVER}"]
+
+
 def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[str, ContactProfile]:
     """The two-query core of _contact_profiles; also fills the name cache."""
-    # whatsmeow_contacts is keyed by the phone JID, so LIDs (and bare numbers,
-    # which may be either form) go through whatsmeow_lid_map first.
-    lookup: dict[str, str] = {}
-    lid_jids = []
-    for jid in jids:
-        prefix, _, suffix = jid.partition("@")
-        if suffix in ("lid", ""):
-            lid_jids.append(jid)
-        else:
-            lookup[jid] = jid
-
-    if lid_jids:
-        pn_by_lid: dict[str, str] = {}
-        for chunk in _in_chunks([jid.partition("@")[0] for jid in lid_jids]):
-            rows = conn.execute(
-                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
-                chunk,
-            ).fetchall()
-            pn_by_lid.update({lid: pn for lid, pn in rows if pn})
-        for jid in lid_jids:
-            prefix, _, suffix = jid.partition("@")
-            pn = pn_by_lid.get(prefix)
-            if pn:
-                lookup[jid] = f"{pn}@s.whatsapp.net"
-            elif suffix == "":
-                # Not in the map: a bare number may still be a phone number.
-                lookup[jid] = f"{prefix}@s.whatsapp.net"
+    # A saved name may live on the phone row, the LID row, or both. The map
+    # answers either direction so a phone lookup still reads the LID contact.
+    users = sorted({jid.partition("@")[0] for jid in jids if jid})
+    pn_by_lid: dict[str, str] = {}
+    lid_by_pn: dict[str, str] = {}
+    for chunk in _in_chunks(users):
+        rows = conn.execute(
+            f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({_placeholders(chunk)}) OR pn IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
+            [*chunk, *chunk],
+        ).fetchall()
+        for lid, pn in rows:
+            if lid and pn and lid != pn:
+                pn_by_lid[lid] = pn
+                lid_by_pn[pn] = lid
+    keys_by_jid = {jid: _person_contact_keys(jid, pn_by_lid, lid_by_pn) for jid in jids}
 
     profiles_by_contact: dict[str, ContactProfile] = {}
-    displays_by_contact: dict[str, str] = {}
-    for chunk in _in_chunks(sorted(set(lookup.values()))):
+    fields_by_contact: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
+    contact_keys = sorted({key for keys in keys_by_jid.values() for key in keys})
+    for chunk in _in_chunks(contact_keys):
         rows = conn.execute(
             "SELECT their_jid, full_name, push_name, first_name, business_name "
             f"FROM whatsmeow_contacts WHERE their_jid IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
@@ -2115,17 +2130,26 @@ def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[s
             if name and their_jid not in profiles_by_contact:
                 source = "push" if name == push and not full else "contacts"
                 profiles_by_contact[their_jid] = ContactProfile(name, push, source)
-            if their_jid not in displays_by_contact:
-                displays_by_contact[their_jid] = (
-                    resolve_person_name(first_person_name(full_name, first_name), push_name, business_name) or ""
-                )
+            if their_jid not in fields_by_contact:
+                fields_by_contact[their_jid] = (full_name, first_name, push_name, business_name)
 
     found: dict[str, ContactProfile] = {}
     for jid in jids:
-        contact = lookup.get(jid, "")
-        profile = profiles_by_contact.get(contact, _NO_PROFILE)
+        keys = keys_by_jid[jid]
+        # Full name, then first name, then push, then verified, phone before LID.
+        ordered: list[str | None] = []
+        for index in range(4):
+            for key in keys:
+                fields = fields_by_contact.get(key)
+                if fields is not None:
+                    ordered.append(fields[index])
+        profile = _NO_PROFILE
+        for key in keys:
+            if key in profiles_by_contact:
+                profile = profiles_by_contact[key]
+                break
         _cache_put("contact_profile", jid, profile)
-        _cache_put("person_name", jid, displays_by_contact.get(contact, ""))
+        _cache_put("person_name", jid, first_person_name(*ordered) or "")
         if profile != _NO_PROFILE:
             found[jid] = profile
     return found

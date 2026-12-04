@@ -543,7 +543,23 @@ func webhookDelivery(event runtimeWebhookEvent) (runtimeWebhookDelivery, error) 
 		}{event.ID, event.Event, event.storage}
 	}
 	body, err := json.Marshal(payload)
-	if err != nil || len(body) > 64<<10 {
+	if err != nil {
+		return runtimeWebhookDelivery{}, err
+	}
+	// Names added to a message that already fit are omitted rather than
+	// dropping the event. A payload that was already over the limit stays over.
+	if len(body) > 64<<10 && event.connection == nil && event.storage == nil {
+		event.SenderName = ""
+		event.SenderNameUnknown = false
+		event.MentionedNames = nil
+		event.MentionsOwner = false
+		event.MentionsMe = false
+		body, err = json.Marshal(event)
+		if err != nil {
+			return runtimeWebhookDelivery{}, err
+		}
+	}
+	if len(body) > 64<<10 {
 		return runtimeWebhookDelivery{}, errors.New("event exceeds the 64 KiB payload limit")
 	}
 	return runtimeWebhookDelivery{body: body, id: event.ID, at: time.Now(), test: event.Event == "webhook.test"}, nil

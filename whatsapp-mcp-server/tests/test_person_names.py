@@ -9,6 +9,7 @@ import main
 import whatsapp
 from tests.conftest import (
     BOB,
+    BOB_LID,
     BOB_PN,
     CARLA,
     FAMILY,
@@ -127,6 +128,34 @@ def test_sender_name_uses_each_source(paired_dbs):
     row = whatsapp.msg_to_dict(_message(BOB_PN))
     assert row["sender_name"] == "Eve"  # chat label only when nothing else names the person
     assert row["sender_name_unknown"] is False
+
+
+def test_sender_name_unknown_when_the_label_is_not_a_name(paired_dbs):
+    _set_contact(paired_dbs, BOB, None, None, None, None)
+    _set_chat_name(paired_dbs, BOB, "😀")
+    whatsapp._reset_name_cache()
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] is None
+    assert row["sender_name_unknown"] is True
+    assert row["sender_phone"] == BOB_PN
+    assert row["sender_display"] == BOB_PN
+
+    _set_chat_name(paired_dbs, BOB, BOB_PN)
+    whatsapp._reset_name_cache()
+    row = whatsapp.msg_to_dict(_message(BOB_PN))
+    assert row["sender_name"] is None
+    assert row["sender_name_unknown"] is True
+    assert row["sender_phone"] == BOB_PN
+    assert row["sender_display"] == BOB_PN
+
+
+def test_lid_saved_name_beats_the_phone_push(paired_dbs):
+    _set_contact(paired_dbs, BOB, None, "Bob", None, None)
+    _set_contact(paired_dbs, f"{BOB_LID}@lid", "Alice", None, None, None)
+    row = whatsapp.msg_to_dict(_message(BOB_LID))
+    assert row["sender_name"] == "Alice"
+    mention = whatsapp.msg_to_dict(_message("5511666666666", BOB_LID))
+    assert mention["mentioned_names"] == ["Alice"]
 
 
 def test_sender_name_unknown_when_nobody_is_named(paired_dbs):
