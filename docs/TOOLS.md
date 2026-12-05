@@ -2390,6 +2390,10 @@ Inventory of the media the archive knows about, read-only. Rows with
 `media_type` image, video, audio, document or sticker; reactions, poll votes
 and text never appear.
 
+Cached state includes recorded legacy LID directories after chat migration.
+The phone copy wins when both directories contain the file, counting it once.
+In a mixed legacy directory, files whose rows remain in the LID chat stay there.
+
 **Parameters:**
 
 - `chat_jid` / `exclude_chat_jid` (optional): one chat or a list of them (see [Chat filters](#chat-filters)); default every allowed chat
@@ -2488,6 +2492,8 @@ because `resources/read` has no envelope to put one in.
 ### `get_media_stats`
 
 Totals per chat and per media type so the agent knows where the bytes are.
+
+Cached totals use the same legacy-directory ownership rule as `list_media`.
 
 **Parameters:**
 

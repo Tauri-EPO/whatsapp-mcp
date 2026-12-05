@@ -267,7 +267,13 @@ def _statements(monkeypatch, **kwargs) -> list[str]:
     finally:
         monkeypatch.setattr(whatsapp, "_connect_messages_db", real)
     # Measure archive-query planning; runtime registry metadata is independently bounded.
-    return [q for q in executed if q.lstrip().upper().startswith(("SELECT", "WITH")) and "runtime_settings" not in q]
+    return [
+        q
+        for q in executed
+        if q.lstrip().upper().startswith(("SELECT", "WITH"))
+        and "runtime_settings" not in q
+        and "lid_chat_migrations" not in q
+    ]
 
 
 @pytest.mark.parametrize(("sort", "materialises"), [("size", False), ("date", False), ("copies", True)])
