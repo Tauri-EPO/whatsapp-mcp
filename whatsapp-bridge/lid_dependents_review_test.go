@@ -1,11 +1,70 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLIDStrandedPeerVoteSharesPhoneVoter(t *testing.T) {
+	for _, sourceNewer := range []bool{false, true} {
+		for _, undecodable := range []bool{false, true} {
+			t.Run(fmt.Sprint(sourceNewer, undecodable), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				path := lidCollisionMapping(t)
+				if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net'); INSERT INTO messages(id,chat_jid) VALUES ('POLL','222@s.whatsapp.net'); INSERT INTO polls VALUES ('POLL','111@lid','question','["A","B","C"]',1,NULL)`); err != nil {
+					t.Fatal(err)
+				}
+				now := time.Now().Truncate(time.Second)
+				source, phone := now, now.Add(time.Hour)
+				if sourceNewer {
+					source, phone = phone, source
+				}
+				var err error
+				if undecodable {
+					err = ms.StoreUndecodablePollVote("POLL", "111@lid", "111", source)
+				} else {
+					err = ms.StorePollVote("POLL", "111@lid", "111", []string{"A"}, source)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := ms.StorePollVote("POLL", "222@s.whatsapp.net", "222", []string{"B"}, phone); err != nil {
+					t.Fatal(err)
+				}
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+					t.Fatal(err)
+				}
+				var voter string
+				var selected sql.NullString
+				var count int
+				if err := ms.db.QueryRow(`SELECT COUNT(*),voter,selected_json FROM poll_votes WHERE poll_message_id='POLL'`).Scan(&count, &voter, &selected); err != nil || count != 1 || voter != "222" {
+					t.Fatal(count, voter, selected, err)
+				}
+				want := `["B"]`
+				if sourceNewer {
+					want = `["A"]`
+				}
+				if sourceNewer && undecodable {
+					if selected.Valid {
+						t.Fatal("newer undecodable vote lost", selected)
+					}
+				} else if !selected.Valid || selected.String != want {
+					t.Fatal(selected, want)
+				}
+				if err := ms.StorePollVote("POLL", "222@s.whatsapp.net", "222", []string{"C"}, now.Add(2*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				result, err := ms.PollResults("POLL", "222@s.whatsapp.net")
+				if err != nil || result.TotalVoters != 1 || len(result.Votes) != 1 || result.Votes[0].Selected[0] != "C" {
+					t.Fatal(result, err)
+				}
+			})
+		}
+	}
+}
 
 func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	for _, canonical := range []bool{false, true} {

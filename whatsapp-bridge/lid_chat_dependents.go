@@ -31,7 +31,8 @@ const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
  THEN cm.pn||'@s.whatsapp.net' ELSE v.chat_jid END AS chat_jid,
  CASE WHEN vm.pn IS NOT NULL AND vm.pn!='' AND vm.lid||'@lid' NOT IN (%s)
  AND NOT EXISTS(SELECT 1 FROM %s.whatsmeow_lid_map known WHERE known.pn=vm.lid)
- AND (v.voter LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages author
+ AND (v.voter LIKE '%%@lid' OR (v.chat_jid=vm.lid||'@lid' AND v.voter=vm.lid)
+ OR EXISTS(SELECT 1 FROM messages author
  WHERE author.chat_jid=v.chat_jid AND author.media_type='poll_vote'
  AND author.sender=v.voter AND author.sender_server='lid' AND author.target_message_id=v.poll_message_id))
  THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at
@@ -68,8 +69,9 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	}
 	// Live/history votes store the resolved bare User, not a full JID. Resolve
 	// explicit LIDs, or bare voters backed by a matching LID-authored pointer.
-	// Undecodable votes need not have pointer rows, so absence is not evidence
-	// of a LID. A known phone user always stays in its own namespace.
+	// A direct chat's own LID user is also namespace evidence when rekeying
+	// that chat, even if an undecodable vote never had a pointer message.
+	// A known phone user always stays in its own namespace.
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_votes AS ` + fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, alias, alias, alias, guardedLIDChatsSQL)); err != nil {
 		return counts, err
 	}
