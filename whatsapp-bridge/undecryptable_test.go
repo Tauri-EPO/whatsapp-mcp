@@ -536,6 +536,44 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableNamespaceChangeReusesEntryAndRequest(t *testing.T) {
+	mapping := &mockLIDStore{}
+	b, _ := unreadableBridge(t, mapping)
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	stamp := time.Now().Truncate(time.Second)
+	first := unreadableInfo("one-delivery", lid, stamp)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: first})
+	mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+	mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+	second := unreadableInfo(first.ID, phone, stamp.Add(-time.Minute))
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: second})
+	var chat, wire string
+	var raw any
+	if err := b.Store.db.QueryRow(`SELECT chat_jid,wire_chat,timestamp FROM undecryptable_messages`).Scan(&chat, &wire, &raw); err != nil || unreadableCount(t, b.Store) != 1 || chat != lid.String() || wire != lid.String() || !anchorTime(raw).Equal(second.Timestamp) {
+		t.Fatal(chat, wire, raw, err)
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	queued := len(r.jobs)
+	job := r.jobs[lid.String()+"\x00"+first.ID]
+	r.mu.Unlock()
+	if queued != 1 {
+		t.Fatal("namespace change created another queued request", queued)
+	}
+	b.sessionReady = func() bool { return true }
+	calls := 0
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
+	if !b.requestUndecryptable(&job) {
+		t.Fatal("request not sent")
+	}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: second})
+	duplicate := undecryptableRequest{info: second, chat: lid.String()}
+	if !b.requestUndecryptable(&duplicate) || calls != 1 {
+		t.Fatal("namespace change repeated sent request", calls)
+	}
+}
+
 func TestUndecryptableBatchCacheSkipsPointReadsAndOtherBatches(t *testing.T) {
 	b, rec := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)

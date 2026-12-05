@@ -271,6 +271,7 @@ type Bridge struct {
 	UndecryptableDelay    time.Duration
 	UnavailableRequest    func(context.Context, types.MessageInfo) error
 	undecryptableRequests undecryptableRequests
+	undecryptableMu       sync.Mutex // serialize alias lookup/insertion with account cleanup
 	undecryptableWait     func(context.Context, time.Duration, <-chan struct{}) bool
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub

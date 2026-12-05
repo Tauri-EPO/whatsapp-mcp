@@ -772,9 +772,6 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		if b.operatorLogout.Load() {
 			return
 		}
-		if err := b.clearUndecryptableAccount(context.WithoutCancel(b.ctx)); err != nil {
-			b.Store.undecryptableWarning("account cleanup", "", "", err)
-		}
 		b.recipientNumbers.clear()
 		code := int(v.Reason)
 		if !v.OnConnect && code == 0 {
@@ -786,6 +783,9 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			}
 			b.operatorRetiredClient.Store(b.currentClient())
 			b.runtimePaired.Store(false)
+		}
+		if err := b.clearUndecryptableAccount(context.WithoutCancel(b.ctx)); err != nil {
+			b.Store.undecryptableWarning("account cleanup", "", "", err)
 		}
 		p := b.recordConnectionProblem(code, 0, 0)
 		b.notifyConnection("logged_out", p.Kind, true, true)

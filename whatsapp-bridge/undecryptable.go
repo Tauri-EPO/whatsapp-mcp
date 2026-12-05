@@ -34,14 +34,11 @@ func (b *Bridge) undecryptableAlias(ctx context.Context, chat, wire types.JID) s
 	return alias
 }
 func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
+	b.undecryptableMu.Lock()
+	defer b.undecryptableMu.Unlock()
 	client := b.currentClient()
 	chat := resolveLIDChat(client, v.Info.Chat, v.Info.SenderAlt, v.Info.RecipientAlt, v.Info.IsFromMe)
 	sender := resolveUserJID(client, v.Info.Sender, senderAltForMessage(client, v.Info))
-	if chat.User == "" {
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
-	} else {
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp, undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), sender: storedSender(sender), own: v.Info.IsFromMe})
-	}
 	reasons := []string{"unavailable", "unavailable_view_once", "decrypt_failed", "decrypt_failed_hidden"}
 	reason := 2
 	if v.IsUnavailable {
@@ -59,6 +56,14 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		logged += "@" + namespace
 	}
 	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, logged, v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
+	if b.operatorLogout.Load() || (client != nil && b.operatorRetiredClient.Load() == client) {
+		return
+	}
+	if chat.User == "" {
+		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
+	} else {
+		b.origTimes.remember(v.Info.ID, v.Info.Timestamp, undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), sender: storedSender(sender), own: v.Info.IsFromMe})
+	}
 	if b.Store == nil || v.Info.ID == "" || v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || !undecryptableConversation(chat) {
 		return
 	}
@@ -73,14 +78,28 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	} else if exists {
 		return
 	}
-	if !b.storeLive("undecryptable entry", v.Info.ID, chat.String(), func() error {
-		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, chat.String(), user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
+	key := undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), alias: alias, sender: storedSender(sender), own: v.Info.IsFromMe}
+	var previous *undecryptableEntry
+	for _, candidate := range reader.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id) {
+		if reader.matches(candidate, key) {
+			copy := candidate
+			previous = &copy
+			entry.chat = candidate.chat
+			break
+		}
+	}
+	if !b.storeLive("undecryptable entry", v.Info.ID, entry.chat, func() error {
+		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
+		if err != nil || previous == nil || !v.Info.Timestamp.Before(previous.timestamp) {
+			return err
+		}
+		_, err = b.Store.db.ExecContext(ctx, `UPDATE undecryptable_messages SET timestamp=? WHERE id=? AND chat_jid=? AND timestamp>? AND sender=? AND sender_server IS ? AND is_from_me=?`, dbTime(v.Info.Timestamp), key.id, entry.chat, dbTime(v.Info.Timestamp), previous.sender, previous.server, previous.own)
 		return err
 	}) {
 		return
 	}
 	if v.UnavailableType != "view_once" {
-		b.queueUndecryptableRequest(v.Info, chat.String())
+		b.queueUndecryptableRequest(v.Info, entry.chat)
 	}
 }
 func (s *MessageStore) undecryptableWarning(action, id, chat string, err error) {
@@ -724,6 +743,8 @@ func (b *Bridge) resetUndecryptableRequests() {
 	}
 }
 func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
+	b.undecryptableMu.Lock()
+	defer b.undecryptableMu.Unlock()
 	b.resetUndecryptableRequests()
 	if b.Store == nil {
 		return nil
