@@ -744,7 +744,7 @@ func TestUndecryptableStartupSweepIncludesRequestedEntries(t *testing.T) {
 }
 
 func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
-	for _, path := range []string{"live", "history", "shared"} {
+	for _, path := range []string{"live", "history", "shared", "live-unknown", "history-unknown", "shared-unknown"} {
 		t.Run(path, func(t *testing.T) {
 			b, _ := unreadableBridge(t, &mockLIDStore{})
 			chat := types.NewJID("120363000000000001", types.GroupServer)
@@ -754,9 +754,14 @@ func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
 			now := original.Add(time.Hour)
 			info := unreadableInfo("collision", chat, original)
 			info.Sender = alice
+			unknown := strings.HasSuffix(path, "-unknown")
+			actualPath := strings.TrimSuffix(path, "-unknown")
+			if unknown {
+				info.Sender = types.EmptyJID
+			}
 			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 			payload := &waE2E.Message{Conversation: proto.String("Bob")}
-			if path == "live" {
+			if actualPath == "live" {
 				other := info
 				other.Sender = bob
 				other.Timestamp = now
@@ -764,11 +769,14 @@ func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
 			} else {
 				wireTimestamp := uint64(now.Unix()) //nolint:gosec // positive fixture timestamp
 				web := &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID), RemoteJID: proto.String(chat.String())}, Participant: proto.String(bob.String()), MessageTimestamp: proto.Uint64(wireTimestamp), Message: payload}
-				b.handleHistorySyncWithShares(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(chat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: web}}}}}}, false, path == "shared")
+				b.handleHistorySyncWithShares(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(chat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: web}}}}}}, false, actualPath == "shared")
 			}
 			var raw any
 			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=?`, info.ID).Scan(&raw); err != nil || !anchorTime(raw).Equal(now) || unreadableCount(t, b.Store) != 1 {
 				t.Fatal("another sender consumed evidence", raw, err)
+			}
+			if unknown {
+				return
 			}
 			b.sessionReady = func() bool { return true }
 			calls := 0

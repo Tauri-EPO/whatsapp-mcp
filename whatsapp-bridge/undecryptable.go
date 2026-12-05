@@ -59,11 +59,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	if b.operatorLogout.Load() || (client != nil && b.operatorRetiredClient.Load() == client) {
 		return
 	}
-	if chat.User == "" {
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
-	} else {
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp, undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), sender: storedSender(sender), own: v.Info.IsFromMe})
-	}
+	b.origTimes.remember(v.Info.ID, v.Info.Timestamp, undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), sender: storedSender(sender), own: v.Info.IsFromMe})
 	if b.Store == nil || v.Info.ID == "" || v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || !undecryptableConversation(chat) {
 		return
 	}
@@ -279,15 +275,22 @@ func (r *undecryptableReader) matches(entry undecryptableEntry, key undecryptabl
 	if entry.own != key.own {
 		return false
 	}
-	if entry.chat != key.chat && entry.chat != r.alias(key.chat, key.alias) {
-		return false
+	if entry.chat != key.chat {
+		alias := r.alias(key.chat, key.alias)
+		if alias == "" || entry.chat != alias {
+			return false
+		}
 	}
 	matchesSender := func(sender string) bool {
 		user, namespace := splitSenderJID(sender)
 		server, _ := namespace.(string)
 		return entry.sender == user && entry.server.Valid == (namespace != nil) && entry.server.String == server
 	}
-	return matchesSender(key.sender) || (key.sender != "" && matchesSender(r.alias(key.sender, "")))
+	if matchesSender(key.sender) {
+		return true
+	}
+	alias := r.alias(key.sender, "")
+	return alias != "" && matchesSender(alias)
 }
 func (r *undecryptableReader) delete(entry undecryptableEntry) {
 	write := func() error {
