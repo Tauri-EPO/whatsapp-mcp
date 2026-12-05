@@ -78,7 +78,7 @@ func TestMigratedCacheDownloadAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if original, err := os.ReadFile(file); err != nil || string(original) != "legacy bytes" {
+	if original, err := os.ReadFile(file); err != nil || string(original) != "legacy bytes" { //nolint:gosec // file is created by migratedCacheFixture inside this test's temporary store.
 		t.Fatal("new write changed the legacy file", string(original), err)
 	}
 }

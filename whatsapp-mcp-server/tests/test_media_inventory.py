@@ -487,13 +487,13 @@ def test_a_page_stats_its_own_rows_and_nothing_else(media_store, monkeypatch):
 
 def _count_listings(monkeypatch) -> list[str]:
     listed: list[str] = []
-    real = media_inventory.list_chat_names
+    real = media_inventory._list_chat_names
 
     def counting(chat_jid: str) -> dict[str, str]:
         listed.append(chat_jid)
         return real(chat_jid)
 
-    monkeypatch.setattr(media_inventory, "list_chat_names", counting)
+    monkeypatch.setattr(media_inventory, "_list_chat_names", counting)
     return listed
 
 
@@ -545,7 +545,7 @@ def test_an_arrival_is_seen_at_once_and_the_ttl_bounds_the_rest(media_store, mon
 
 
 def test_the_memo_is_bounded(media_store, monkeypatch):
-    monkeypatch.setattr(media_inventory, "list_chat_names", lambda chat_jid: {})
+    monkeypatch.setattr(media_inventory, "_list_chat_names", lambda chat_jid: {})
     for i in range(media_inventory.CACHE_MAX_CHATS * 2):
         media_inventory.cached_names(f"{i}@s.whatsapp.net")
     assert len(media_inventory._names) == media_inventory.CACHE_MAX_CHATS

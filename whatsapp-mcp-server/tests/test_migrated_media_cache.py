@@ -6,6 +6,8 @@ import pytest
 
 import media_inventory
 import media_read
+import media_resource
+import transcribe_worker
 import whatsapp
 from errors import ToolError
 from tests.conftest import ALICE
@@ -52,6 +54,27 @@ def test_phone_copy_wins_and_is_counted_once(migrated_cache):
     assert media_inventory.list_media_page(chat_jid=ALICE).items[0]["cached_bytes"] == 5
     assert media_inventory.media_stats(chat_jid=ALICE)["total"]["cached_bytes"] == 5
     assert media_read.cached_path(ALICE, "MOVED") == str(phone / NAME)
+
+
+def test_filename_consumers_open_the_actual_legacy_file(migrated_cache):
+    paired, cached = migrated_cache
+    cached.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(16))
+    items = media_inventory.list_media_page(chat_jid=ALICE).items
+    assert items[0]["cached_file"] == str(cached)
+    media_resource.attach_resource_links(items)
+    assert items[0]["resource_link"]["mimeType"] == "image/png"
+    assert items[0]["resource_link"]["name"] == NAME
+    assert media_inventory.lookup_cached_name(ALICE, "MOVED") == str(cached)
+    assert media_inventory.list_chat_names(ALICE)["MOVED"] == str(cached)
+    assert media_inventory.cached_names(ALICE)["MOVED"] == str(cached)
+    with paired.messages() as conn:
+        conn.execute(
+            "UPDATE messages SET media_type='audio',file_sha256=? WHERE id='MOVED'", (bytes.fromhex("aa" * 32),)
+        )
+    cached.rename(cached.with_name("audio_20260904_100000_MOVED.ogg"))
+    media_inventory.forget_cached_names()
+    pending = transcribe_worker.find_pending(1, fetch=False)
+    assert len(pending.candidates) == 1 and Path(pending.candidates[0].path).read_bytes().startswith(b"\x89PNG")
 
 
 @pytest.mark.parametrize("mixed", [False, True])

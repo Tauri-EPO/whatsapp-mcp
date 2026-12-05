@@ -18,7 +18,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -154,6 +154,18 @@ class _CacheOwnership:
                 return phone
         return chat
 
+    def names(self, chat: str, listing: Callable[[str], dict[str, str]]) -> dict[str, str]:
+        if chat not in self.legacy and chat not in self.phones:
+            return listing(chat)
+        names: dict[str, str] = {}
+        for physical in self.directories(chat):
+            for message_id, name in listing(physical).items():
+                if self.owner(physical, message_id) == chat:
+                    names.setdefault(
+                        message_id, name if physical == chat else os.path.join(chat_media_dir(physical), name)
+                    )
+        return names
+
 
 def _cache_phone_alternate(jid: str) -> str:
     if jid.endswith("@s.whatsapp.net") and (alternate := br_mobile_alternate(jid.removesuffix("@s.whatsapp.net"))):
@@ -229,7 +241,8 @@ def scan_chat_cache(chat_jid: str, ownership: _CacheOwnership | None = None) -> 
                         size = entry.stat(follow_symlinks=False).st_size
                     except OSError:
                         continue
-                    local[message_id] = CachedFile(entry.name, size)
+                    name = entry.name if physical == chat_jid else os.path.join(chat_media_dir(physical), entry.name)
+                    local[message_id] = CachedFile(name, size)
         except OSError:
             continue
         for message_id, cached in local.items():
@@ -248,7 +261,10 @@ def lookup_cached_location(chat_jid: str, message_id: str, *, refuse_unsafe: boo
 
 def lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> str | None:
     location = lookup_cached_location(chat_jid, message_id, refuse_unsafe=refuse_unsafe)
-    return location[1] if location else None
+    if location is None:
+        return None
+    physical, name = location
+    return name if physical == chat_jid else os.path.join(chat_media_dir(physical), name)
 
 
 def _lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> str | None:
@@ -287,7 +303,7 @@ def _lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool =
     return found
 
 
-def list_chat_names(chat_jid: str) -> dict[str, str]:
+def _list_chat_names(chat_jid: str) -> dict[str, str]:
     """Map message id -> cached filename for one chat, without stat-ing anything.
 
     The names alone answer "which message is this file", and reading them costs
@@ -305,6 +321,11 @@ def list_chat_names(chat_jid: str) -> dict[str, str]:
     except OSError:
         return {}
     return names
+
+
+def list_chat_names(chat_jid: str) -> dict[str, str]:
+    """Names for a logical chat, with readable legacy identities for consumers."""
+    return _CacheOwnership(wide=True).names(chat_jid, _list_chat_names)
 
 
 def _stat_cached(chat_jid: str, name: str) -> CachedFile | None:
@@ -354,7 +375,7 @@ def _dir_mtime_ns(chat_jid: str) -> int:
         return 0
 
 
-def cached_names(chat_jid: str) -> dict[str, str]:
+def _cached_names(chat_jid: str) -> dict[str, str]:
     """``list_chat_names`` memoised per process, bounded by the mtime and CACHE_TTL_S."""
     mtime, now = _dir_mtime_ns(chat_jid), time.monotonic()
     with _names_lock:
@@ -362,7 +383,7 @@ def cached_names(chat_jid: str) -> dict[str, str]:
         if entry is not None and entry[0] == mtime and now - entry[1] < CACHE_TTL_S:
             _names.move_to_end(chat_jid)
             return entry[2]
-    listed = list_chat_names(chat_jid)
+    listed = _list_chat_names(chat_jid)
     with _names_lock:
         # Expired entries can never be served again: drop them instead of
         # holding one map per file of the last CACHE_MAX_CHATS chats forever.
@@ -373,6 +394,11 @@ def cached_names(chat_jid: str) -> dict[str, str]:
         while len(_names) > CACHE_MAX_CHATS:
             _names.popitem(last=False)
     return listed
+
+
+def cached_names(chat_jid: str) -> dict[str, str]:
+    """Preferred readable identities, reusing the bounded physical listings."""
+    return _CacheOwnership(wide=True).names(chat_jid, _cached_names)
 
 
 def forget_cached_names(chat_jid: str | None = None) -> None:
@@ -426,13 +452,15 @@ class _CacheIndex:
             if self._ownership is None:
                 self._ownership = _CacheOwnership(wide=True)
             self._by_chat[chat_jid] = [
-                (physical, cached_names(physical)) for physical in self._ownership.directories(chat_jid)
+                (physical, _cached_names(physical)) for physical in self._ownership.directories(chat_jid)
             ]
         for physical, names in self._by_chat[chat_jid]:
             if self._ownership is not None and self._ownership.owner(physical, message_id) != chat_jid:
                 continue
             name = names.get(message_id)
             if name and (cached := _stat_cached(physical, name)):
+                if physical != chat_jid:
+                    cached.name = os.path.join(chat_media_dir(physical), cached.name)
                 return cached
         return None
 

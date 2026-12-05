@@ -2393,6 +2393,8 @@ and text never appear.
 Cached state includes recorded legacy LID directories after chat migration.
 The phone copy wins when both directories contain the file, counting it once.
 In a mixed legacy directory, files whose rows remain in the LID chat stay there.
+For a legacy local hit, `cached_file` carries its actual path; ordinary local
+hits keep their filename and S3 hits keep their media URI.
 
 **Parameters:**
 
