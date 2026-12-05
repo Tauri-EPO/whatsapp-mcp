@@ -100,6 +100,9 @@ maps to a different phone JID. The migration skips that chat and continues with
 others. Its rows remain readable using the LID chat JID.
 Startup also preserves that LID's sender identity and namespace in every chat,
 including groups; it excludes guarded senders before building the rewrite map.
+If only sender rows remain, `Skipping LID sender ...: mapping changed` reports
+the same guard. Startup emits one warning per affected LID, including those
+seen only as group senders; WARN includes the LID, never the phone numbers.
 Pending chat keys use the same guard, and pending sender/recipient identities
 are carried unchanged. Check the contact's number change and the session's mapping
 before deciding whether archive rows should be reassigned. The warning repeats

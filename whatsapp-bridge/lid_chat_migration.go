@@ -80,28 +80,29 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return fmt.Errorf("failed to build temporary LID mapping table: %w", err)
 	}
 
-	// Drain warnings before further writes on the transaction connection.
+	// The chat pass runs first at startup. Warn once here for either retained
+	// chat rows or guarded sender rows in any chat, including sender-only LIDs.
+	// Drain the warning cursor before further writes on this connection.
 	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
-	rows, err := tx.Query("SELECT lid_jid FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")")
-	if err != nil {
-		return err
-	}
-	var changed []string
+	rows, err := tx.Query(`SELECT guarded.lid_jid,
+ EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
+ FROM (`+guardedLIDChatsSQL(alias+".whatsmeow_lid_map")+`) guarded
+ WHERE EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
+ OR EXISTS(SELECT 1 FROM messages m WHERE m.sender=substr(guarded.lid_jid,1,length(guarded.lid_jid)-4)
+ AND (m.sender_server IS NULL OR m.sender_server='lid'))`)
+	if err != nil {return err}
+	type guardedWarning struct {lid string;chat bool}
+	var changed []guardedWarning
 	for rows.Next() {
-		var lid string
-		if err := rows.Scan(&lid); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		changed = append(changed, lid)
+	 var warning guardedWarning
+	 if err:=rows.Scan(&warning.lid,&warning.chat);err!=nil {_ = rows.Close();return err}
+	 changed=append(changed,warning)
 	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, lid := range changed {
-		logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", lid)
+	err=rows.Err();_ = rows.Close();if err!=nil {return err}
+	for _,warning:=range changed {
+	 if warning.chat {logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat",warning.lid)} else {
+	  logger.Warnf("Skipping LID sender %s: mapping changed; archived sender identity remains unchanged",warning.lid)
+	 }
 	}
 	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")"); err != nil {

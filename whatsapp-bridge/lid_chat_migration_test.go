@@ -195,6 +195,9 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if strings.Count(log.String(),"[WARN]")!=2 || strings.Count(log.String(),"Skipping LID sender 111@lid: mapping changed")!=2 {t.Fatal(log.String())}
+	for _,line:=range strings.Split(log.String(),"\n") {if strings.Contains(line,"[WARN]") && (strings.Contains(line,"222") || strings.Contains(line,"444")) {t.Fatal("phone numbers in guard warning")}}
+
 	var n int
 	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n); err != nil || n != 2 {
 		t.Fatal("guarded group senders changed", n, err)
