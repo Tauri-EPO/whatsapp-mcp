@@ -105,10 +105,12 @@ func (s *MessageStore) undecryptableWarning(action, id, chat string, err error) 
 // post-commit cleanup. No entry SQL runs inside a message transaction.
 type undecryptableReaderKey struct{}
 type undecryptableReader struct {
-	store   *MessageStore
-	ctx     context.Context
-	active  bool
-	aliases map[string]string
+	store    *MessageStore
+	ctx      context.Context
+	loaded   bool
+	fallback bool
+	entries  map[string][]undecryptableEntry
+	aliases  map[string]string
 }
 type undecryptableEntry struct {
 	id        string
@@ -128,25 +130,22 @@ func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Contex
 		return ctx, reader
 	}
 	reader := &undecryptableReader{store: s, ctx: ctx, aliases: make(map[string]string)}
-	if err := s.db.QueryRowContext(reader.ctx, `SELECT EXISTS(SELECT 1 FROM undecryptable_messages)`).Scan(&reader.active); err != nil {
-		s.undecryptableWarning("presence read", "", "", err)
-	}
 	return context.WithValue(ctx, undecryptableReaderKey{}, reader), reader
 }
-func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecryptableEntry {
-	if !r.active || key.id == "" {
-		return nil
-	}
-	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id)
+
+const undecryptableEntryCacheLimit = 4096
+
+func (r *undecryptableReader) readEntries(query string, args ...any) []undecryptableEntry {
+	rows, err := r.store.db.QueryContext(r.ctx, query, args...)
 	if err != nil {
-		r.store.undecryptableWarning("entry read", key.id, key.chat, err)
+		r.store.undecryptableWarning("entry read", "", "", err)
 		return nil
 	}
 	var entries []undecryptableEntry
 	for rows.Next() {
-		entry := undecryptableEntry{id: key.id}
+		var entry undecryptableEntry
 		var raw any
-		if err = rows.Scan(&entry.chat, &raw, &entry.sender, &entry.server, &entry.own); err != nil {
+		if err = rows.Scan(&entry.id, &entry.chat, &raw, &entry.sender, &entry.server, &entry.own); err != nil {
 			break
 		}
 		entry.timestamp = anchorTime(raw)
@@ -157,10 +156,39 @@ func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecrypta
 	}
 	_ = rows.Close()
 	if err != nil {
-		r.store.undecryptableWarning("entry read", key.id, key.chat, err)
+		r.store.undecryptableWarning("entry read", "", "", err)
 		return nil
 	}
-	matched := entries[:0]
+	return entries
+}
+
+// Lazy loading keeps receipt/edit/mark-read batches entirely off this table.
+// Normal message batches take one bounded read, including when it is empty.
+func (r *undecryptableReader) load() {
+	if r.loaded {
+		return
+	}
+	r.loaded = true
+	entries := r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages LIMIT ?`, undecryptableEntryCacheLimit+1)
+	if len(entries) > undecryptableEntryCacheLimit {
+		r.fallback = true
+		return
+	}
+	r.entries = make(map[string][]undecryptableEntry, len(entries))
+	for _, entry := range entries {
+		r.entries[entry.id] = append(r.entries[entry.id], entry)
+	}
+}
+func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecryptableEntry {
+	if key.id == "" {
+		return nil
+	}
+	r.load()
+	entries := r.entries[key.id]
+	if r.fallback {
+		entries = r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id)
+	}
+	var matched []undecryptableEntry
 	for _, entry := range entries {
 		if r.matches(entry, key) {
 			matched = append(matched, entry)
@@ -179,6 +207,10 @@ func (r *undecryptableReader) original(key undecryptableMessageKey, incoming tim
 func (r *undecryptableReader) clear(key undecryptableMessageKey) {
 	cleanup := *r
 	cleanup.ctx = context.WithoutCancel(r.ctx)
+	if !r.loaded {
+		cleanup.load()
+		r.loaded, r.fallback, r.entries = cleanup.loaded, cleanup.fallback, cleanup.entries
+	}
 	for _, entry := range cleanup.matching(key) {
 		cleanup.delete(entry)
 	}

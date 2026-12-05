@@ -530,6 +530,62 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableBatchCacheSkipsPointReadsAndOtherBatches(t *testing.T) {
+	b, rec := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("persistent-view-once", chat, time.Now()), UnavailableType: "view_once"})
+	ctx, entries := b.Store.undecryptableContext(context.Background())
+	entries.original(undecryptableMessageKey{id: "unrelated", chat: chat.String(), sender: chat.String()}, time.Now())
+	if err := b.Store.EnsureChat(chat.String(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Store.db.Exec(`ALTER TABLE undecryptable_messages RENAME TO unavailable_entries`); err != nil {
+		t.Fatal(err)
+	}
+	before := rec.String()
+	if err := b.Store.BatchContext(ctx, func(batch *messageBatch) error {
+		for _, id := range []string{"one", "two", "three"} {
+			if err := batch.StoreMessage(storedMessage{ID: id, ChatJID: chat.String(), Sender: chat.String(), Content: "readable", Timestamp: time.Now()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.Batch(func(batch *messageBatch) error {
+		return batch.excludeNonOriginalReceipts(chat.String(), "", "receipt-only")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.String() != before {
+		t.Fatal("cached or non-message batch read entry table", rec.String())
+	}
+}
+
+func TestUndecryptableBatchCacheFallsBackAboveCap(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if _, err := b.Store.db.Exec(`WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<?)
+ INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest)
+ SELECT 'cache-' || x,?,?,?,0,?,'decrypt_failed',0 FROM n`, undecryptableEntryCacheLimit, chat.String(), chat.User, chat.Server, dbTime(stamp)); err != nil {
+		t.Fatal(err)
+	}
+	_, entries := b.Store.undecryptableContext(context.Background())
+	key := undecryptableMessageKey{id: fmt.Sprintf("cache-%d", undecryptableEntryCacheLimit), chat: chat.String(), sender: chat.String()}
+	if got := entries.original(key, stamp.Add(time.Hour)); !got.Equal(stamp) {
+		t.Fatal(got)
+	}
+	later := stamp.Add(time.Minute)
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET timestamp=? WHERE id=?`, dbTime(later), key.id); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries.original(key, stamp.Add(time.Hour)); !got.Equal(later) {
+		t.Fatal("over-cap reader retained a partial cache", got)
+	}
+}
+
 func TestUndecryptableCancellationIsQuiet(t *testing.T) {
 	b, rec := unreadableBridge(t, &mockLIDStore{})
 	ctx, cancel := context.WithCancel(context.Background())
