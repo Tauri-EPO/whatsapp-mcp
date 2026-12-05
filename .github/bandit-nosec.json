@@ -8,19 +8,19 @@
   {
     "path": "whatsapp-mcp-server/media_inventory.py",
     "function": "_page_sql",
-    "fingerprint": "653d5904b41ba908d1383f6d7c938fd1b6d723d27df0b734b4c160ad65a17bc1",
+    "fingerprint": "bef9a1f652e35f1f19ebf79e3f0f549dfca89dc2c8711dec57f6438613ab9093",
     "reason": "fixed item columns, _media_filters clauses and ORDER_BY entry; caller binds values"
   },
   {
     "path": "whatsapp-mcp-server/media_inventory.py",
     "function": "_page_sql",
-    "fingerprint": "63aa38f1afdfc7be768ad63be7403fd8f7a1f99dae168ab3f951dd997712d990",
+    "fingerprint": "20907fa9e4d5d0197eb8a43e1ca8f736a812dfa6d87dfbe96b38a17d6f06adcb",
     "reason": "fixed columns, _media_filters clauses and ORDER_BY entry; caller binds both filter sets"
   },
   {
     "path": "whatsapp-mcp-server/media_inventory.py",
     "function": "_copies_for_hashes",
-    "fingerprint": "170163015af1190a491ba5504ae489a4533a35f652cdbc2221c0f1754d612713",
+    "fingerprint": "5be0888549a39d91dcf4c547855bb5d1c97c986843c90aa79b4c3c535c2bc697",
     "reason": "only hash placeholders and _media_filters clauses; hashes and copies_params are bound"
   },
   {
@@ -116,13 +116,13 @@
   {
     "path": "whatsapp-mcp-server/media_notes.py",
     "function": "visible_hashes",
-    "fingerprint": "1aa6656217888618455a5239c4367301a9886e31cc13e058284d4934197f4ad7",
+    "fingerprint": "faed119179d768c936e48b849a0f4352828e33a578ae1950d72f7cd53b16c13b",
     "reason": "only hash placeholders and policy SQL; hashes and policy values are bound"
   },
   {
     "path": "whatsapp-mcp-server/media_notes.py",
     "function": "_messages_for_hash",
-    "fingerprint": "fe5a3458d599642f3b9a8d16b7617fb9fb28395620d3188c2f867c2eda7c52f1",
+    "fingerprint": "09b180ba7d2a701181beece4adea1f4d224ff80a17bda5eb71f92a1608e58bc9",
     "reason": "fixed hash and policy predicates; params bind hash and policy values"
   },
   {
@@ -146,13 +146,13 @@
   {
     "path": "whatsapp-mcp-server/media_notes.py",
     "function": "search_media_notes",
-    "fingerprint": "835a47e24ca939ac8faf4a22f468bb41c19f05b61ab7f91c0248b78cc6920807",
+    "fingerprint": "1b143b0437e5cad675ca898c7bba0e839260e74399b7f7ea8df69ee2b8d3aecc",
     "reason": "fixed search and optional key predicates; params bind needle and key"
   },
   {
     "path": "whatsapp-mcp-server/notes.py",
     "function": "_versioned_current",
-    "fingerprint": "1b30f1851fd28f85ec76338d540c26ed08145e5f30c3afec848b5da74b7fada2",
+    "fingerprint": "005b8a6682102403421f98ed2ee1a499f15c6fbc890a5929fa7bc214a211f08f",
     "reason": "fixed _ORIGIN_SQL and ? placeholders; type, key and ids are bound"
   },
   {
@@ -164,19 +164,19 @@
   {
     "path": "whatsapp-mcp-server/notes.py",
     "function": "_current_rows",
-    "fingerprint": "4d5ac4909da47f82dd9064b5c84ea2c22bfb96aaa5c2a4032549a389de7e4932",
+    "fingerprint": "50dbabaea6cbe09445fe4d20b5817b3e65f0f924d6ac17de02f8cbaf2b4314c7",
     "reason": "fixed _ORIGIN_SQL and ? placeholders; type and ids are bound"
   },
   {
     "path": "whatsapp-mcp-server/notes.py",
     "function": "fetch_notes_for",
-    "fingerprint": "62e465e83ed684a5dff7eb2ad8a9a150a7a1886e3f0f7cce6825f60039c261e8",
+    "fingerprint": "0eaaf638ae3b7c53225d685bff66851c24dcc3525ad09a1bfa919add115d2705",
     "reason": "fixed _ORIGIN_SQL and ? placeholders; type and chunk ids are bound"
   },
   {
     "path": "whatsapp-mcp-server/notes.py",
     "function": "get_notes",
-    "fingerprint": "b6bae0188d05ca82a3ac0688a5d70052642ae41e6967f658378dc2e0326b3018",
+    "fingerprint": "025cba55ddc0cce28b0983e5d2cd04b71ef64e40e7482714094463fcb0fb7ef2",
     "reason": "fixed _ORIGIN_SQL and ? placeholders; type and ids are bound"
   },
   {
@@ -200,13 +200,13 @@
   {
     "path": "whatsapp-mcp-server/transcribe_worker.py",
     "function": "_pending_rows",
-    "fingerprint": "982e239da7800923a3fcf52f1f3a580c8788dc52e94cab2f14a2d5ed72d689a0",
+    "fingerprint": "ea8f5d5e88296eed61230062ff579a60255440dc58b34042d46599988d5315d8",
     "reason": "fixed eligibility, ingest and policy clauses; keyset, keys, policy and limit are bound"
   },
   {
     "path": "whatsapp-mcp-server/transcribe_worker.py",
     "function": "_cached_copy_paths",
-    "fingerprint": "262d9cb136c7b2d3491024b9d8d4d04e63e8be663d09f9cc4233c93a3e9f3f1d",
+    "fingerprint": "0cca7bbf9e05ebb9fa4564449dce28ea607635adafceabb13082b70c4c782ef3",
     "reason": "fixed hash and policy predicates; params bind hash and policy values"
   },
   {
@@ -236,7 +236,7 @@
   {
     "path": "whatsapp-mcp-server/triage.py",
     "function": "install_filter",
-    "fingerprint": "a4538a968f34f2b0de224c1f1bc0993546cf146282e873bd1a4ea217fb2f3e6a",
+    "fingerprint": "e973435ac2707f0f57d099921f2820523dc4983c7347d30f0d0b80368116a608",
     "reason": "fixed temp table and internal anchor expressions; returned snooze time is bound"
   },
   {
@@ -392,7 +392,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_matching_contact_chat_names",
-    "fingerprint": "00f8e7548e4d88d513edc88920babff0b532bd917d9a93a17c9409db6cee4936",
+    "fingerprint": "080dc13dc558ef84e99696e3c6433c598904943d3ae4e3e967db5c39f48fe680",
     "reason": "fixed direct/policy predicates and ? placeholders; candidates and policy are bound"
   },
   {
@@ -404,7 +404,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "list_chats_page",
-    "fingerprint": "4ba3da973fe7e7078c9f5f10422fef51ff1e8a58fc620dd98a68934e06172c55",
+    "fingerprint": "d9c16d01c0593888224a3f2fa4e04bd12f42430a1cb2e537e28773726e3b89ea",
     "reason": "fixed projections and internal twin/name/join SQL; cursor and filters are bound below"
   },
   {
@@ -434,7 +434,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "search_contacts",
-    "fingerprint": "6d1a157d55b7e7773c53c5b570c63da772ecb8029e58b5d7f7b13f3998ad7882",
+    "fingerprint": "5c98fa6675c9bdbfd324005967dfc2823b317e5298cd6a79d30b1df7d9ce58bf",
     "reason": "_like_any emits fixed column LIKE ? predicates; query and patterns are bound"
   },
   {
@@ -446,19 +446,19 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_contact_chats_page",
-    "fingerprint": "38461d686abd3500127a2eb60f13185b13b4812573067501767f22186d472e81",
+    "fingerprint": "c1f93a85725fb839d72088d310c1de041f3359e67c94eebd9e8fbf43a4d0db69",
     "reason": "fixed membership/rank and internal twin/policy SQL; aliases, keyset and limits are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_last_interaction",
-    "fingerprint": "b1a8a96a84222d84e97830b71cf4414d16b74e474b55a2094f32c71f865b579c",
+    "fingerprint": "58b04d96b1794d75557dbe8f01b53c962d43d10874c0e92acec7da2bbf8aa2a6",
     "reason": "fixed columns, policy SQL and ? placeholders; aliases and policy values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_chat",
-    "fingerprint": "f10137daa379bc7dd3819b85769a21c4e570e31e628c1efdbf3d6a635d08333f",
+    "fingerprint": "3c7c0b8d7b50d2059bda255a975fa4b55e74b686ecbf51f8f09dd11ebaf0c924",
     "reason": "fixed projections, join and policy SQL; execute below binds rows and policy values"
   },
   {
@@ -542,19 +542,19 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "coverage",
-    "fingerprint": "885bf3cf60c03217ff7590c8429660c0c53148ba506e963317cabb9f5abb3f1a",
+    "fingerprint": "1050f4b6185bcb68e18bc11e0b66047b5452c114d459b18c217496e849143586",
     "reason": "fixed scope SQL, UNION SELECT ? edges and timestamp expression; all values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "list_unread",
-    "fingerprint": "04032923f74c7fb308f03789cd85cf1da7443e72512dd4ae6ba3bab095b19f47",
+    "fingerprint": "ffc651a76e634378cb195d31d59196b321c40d34903c8fb69cfaaa12fcb98cb3",
     "reason": "fixed columns/spoken SQL and internal filters; JIDs, marker and filter values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_min_messages_clause",
-    "fingerprint": "a1262960967dcaa00ad2b8c1e3495d20915e712ca49db2341307af1afc3b11a2",
+    "fingerprint": "e2a89b69193f98f52603ace600ca53f91613efd6e9cb5a738d1091ef11546720",
     "reason": "match is internal twin SQL and spoken is fixed; caller binds both threshold values"
   },
   {
