@@ -496,6 +496,8 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 `removed.truncated` for overflow. This includes chats completely emptied by
 local cleanup, even when their chat row no longer exists in the per-chat queue.
 The same chat policy and message-time bounds apply; a row stored again is excluded.
+Restoration under a confirmed phone/LID alias also excludes the tombstone.
+An unknown message time counts without bounds and is excluded by `after`/`before`.
 A gap overlapping removed messages was emptied locally, rather than missing history;
 `request_history` may bring those messages back from the phone. Older bridge databases
 without this audit table report zero removals.
@@ -512,8 +514,9 @@ therefore one gap covering all of it, not an empty list — pairing stored
 messages alone would have nothing to pair.
 
 **A window changes what the numbers mean.** Unbounded, `first_message_time` is
-where the archive itself begins and `chats_without_messages` counts chats that
-never synced. With `after`/`before` set, both describe the window and nothing
+where the current archive begins and `chats_without_messages` counts chats with
+no live rows; inspect `removed` before treating them as never synced.
+With `after`/`before` set, both describe the window and nothing
 else — `first_message_time` is simply the first message after the bound, and a
 chat lands in `chats_without_messages` because it was quiet that period. `hint`
 says which of the two readings applies, so an agent that reads it cannot report
