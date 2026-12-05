@@ -500,12 +500,14 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		return fmt.Errorf("failed to inspect WhatsApp DB schema for LID sender migration: %w", err)
 	}
 	if lidMapTableExists == 0 {
-		if err := tx.Commit(); err != nil {
+		if err := commitLIDMigration(tx); err != nil {
 			return fmt.Errorf("failed to commit no-op LID sender migration: %w", err)
 		}
 		logger.Infof("Skipping LID sender migration: whatsmeow_lid_map table not found")
 		return nil
 	}
+
+	if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
 
 	// The sender column stores just the user-part (no @server suffix), so we
 	// match directly against whatsmeow_lid_map.lid. We pre-build a temp table
@@ -520,7 +522,7 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		  AND EXISTS (SELECT 1 FROM messages m WHERE m.sender=lm.lid
 		    AND (m.sender_server IS NULL OR m.sender_server='lid')
 		    AND m.chat_jid NOT IN (%s));
-	`, alias, guardedLIDChatsSQL(alias+".whatsmeow_lid_map"), guardedLIDChatsSQL(alias+".whatsmeow_lid_map"))); err != nil {
+	`, alias, guardedLIDChatsSQL, guardedLIDChatsSQL)); err != nil {
 		return fmt.Errorf("failed to build temporary LID sender mapping table: %w", err)
 	}
 
@@ -533,7 +535,7 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_sender_map;"); err != nil {
 			return fmt.Errorf("failed to clean temporary LID sender mapping table: %w", err)
 		}
-		if err := tx.Commit(); err != nil {
+		if err := commitLIDMigration(tx); err != nil {
 			return fmt.Errorf("failed to commit no-op LID sender migration: %w", err)
 		}
 		logger.Infof("LID sender migration: nothing to migrate")
@@ -544,7 +546,6 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 	// is a phone-number row (sender_namespace.go). It also bounds the rewrite,
 	// which used to match on the digits alone: a row already recorded as a
 	// phone number is not a LID that happens to spell the same number.
-	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	updateResult, err := tx.Exec(`
 		UPDATE messages
 		SET sender = (
@@ -553,8 +554,8 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		sender_server = 's.whatsapp.net'
 		WHERE sender IN (SELECT lid_user FROM tmp_lid_sender_map)
 		  AND (sender_server IS NULL OR sender_server = 'lid')
- AND chat_jid NOT IN (` + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + `)
- AND sender||'@lid' NOT IN (` + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + `);
+ AND chat_jid NOT IN (` + guardedLIDChatsSQL + `)
+ AND sender||'@lid' NOT IN (` + guardedLIDChatsSQL + `);
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to rewrite legacy LID senders: %w", err)
@@ -565,7 +566,7 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		return fmt.Errorf("failed to clean temporary LID sender mapping table: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := commitLIDMigration(tx); err != nil {
 		return fmt.Errorf("failed to commit LID sender migration: %w", err)
 	}
 

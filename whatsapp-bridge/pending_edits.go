@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -338,10 +337,11 @@ func (s *MessageStore) migratePendingMetadataChats(ctx context.Context, sessionP
 				if !ok {
 					continue
 				}
+				var previous string
 				var guarded bool
-				if err := batch.tx.QueryRow("SELECT EXISTS("+guardedLIDChatsSQL("(SELECT ? AS lid, ? AS pn)")+")", strings.TrimSuffix(chat, "@lid"), strings.TrimSuffix(phone, "@s.whatsapp.net")).Scan(&guarded); err != nil {
-					return err
-				}
+				err:=batch.tx.QueryRow("SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid=?",chat).Scan(&previous)
+				if err==nil {guarded,err=reconcileLIDMigrationPair(batch.tx,chat,previous,phone)} else if errors.Is(err,sql.ErrNoRows) {err=nil}
+				if err!=nil {return err}
 				if guarded {
 					continue
 				}

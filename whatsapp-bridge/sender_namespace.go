@@ -141,7 +141,8 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 
 	guard := ""
 	if hasLIDMap {
-		guarded := guardedLIDChatsSQL(alias + ".whatsmeow_lid_map")
+		if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
+		guarded := guardedLIDChatsSQL
 		guard = " AND sender||'@lid' NOT IN (" + guarded + ")"
 	}
 	classes := senderNamespaceClasses(alias, hasLIDMap, hasContacts)
@@ -170,7 +171,7 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 		return fmt.Errorf("failed to count unclassified senders: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := commitLIDMigration(tx); err != nil {
 		return fmt.Errorf("failed to commit sender namespace backfill: %w", err)
 	}
 

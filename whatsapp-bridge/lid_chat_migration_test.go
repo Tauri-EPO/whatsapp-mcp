@@ -173,7 +173,7 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 		`INSERT INTO chats(jid) VALUES ('111@lid')`,
 		`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('KEEP','111@lid','111','lid')`,
 	} {
-		if _, err := ms.db.Exec(statement); err != nil {
+		if _, err := ms.db.Exec(statement,args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,6 +240,50 @@ func TestGuardedChatClassifiesOtherSenderNamespaces(t *testing.T) {
 	}
 }
 
+func TestLIDGuardRecognizesBrazilianMobileSpellings(t *testing.T) {
+	for _,tc:=range []struct{previous,current string;guarded bool}{
+		{"551199999999","5511999999999",false},
+		{"5511999999999","551199999999",false},
+		{"5511999999999","5511888888888",true},
+	} {
+		t.Run(tc.previous+"/"+tc.current,func(t *testing.T){
+			ms:=newTestMessageStore(t);path:=lidCollisionMapping(t);now:=time.Now();ms.pendingNow=func()time.Time{return now};log:= &recordingLogger{}
+			changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn=?`,tc.current)
+			if _,err:=ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid',?,'2026-03-01 10:00:00+00:00')`,tc.previous+"@s.whatsapp.net");err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('120363000000000001@g.us')`);err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content) VALUES ('ORIGINAL','111@lid','111','lid',0,'text'),('GROUP','120363000000000001@g.us','111',NULL,0,'text')`);err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO pending_edits VALUES ('111@lid','LATER','111','lid',0,10,'edit','[]',?,?)`,now.UnixMilli(),now.Add(time.Hour).UnixMilli());err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO pending_receipts VALUES ('111@lid','LATER','111','lid','read',?,?,?)`,dbTime(now),now.UnixMilli(),now.Add(time.Minute).UnixMilli());err!=nil {t.Fatal(err)}
+			for range 2 {
+				if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,log);err!=nil {t.Fatal(err)}
+				if err:=ms.MigrateLegacyLIDSendersToPhones(path,log);err!=nil {t.Fatal(err)}
+				if err:=ms.MigrateSenderNamespaces(path,log);err!=nil {t.Fatal(err)}
+			}
+			wantChat,wantRecord,wantSender:=tc.current+"@s.whatsapp.net",tc.current+"@s.whatsapp.net",tc.current
+			if tc.guarded {wantChat,wantRecord,wantSender="111@lid",tc.previous+"@s.whatsapp.net","111"}
+			var chat,record,at,sender string;var namespace sql.NullString
+			if err:=ms.db.QueryRow(`SELECT chat_jid FROM messages WHERE id='ORIGINAL'`).Scan(&chat);err!=nil || chat!=wantChat {t.Fatal("wrong chat guard",chat,err)}
+			if err:=ms.db.QueryRow(`SELECT phone_jid,CAST(migrated_at AS TEXT) FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&record,&at);err!=nil || record!=wantRecord || at!="2026-03-01 10:00:00+00:00" {t.Fatal("record not reconciled",record,at,err)}
+			if err:=ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='GROUP'`).Scan(&sender,&namespace);err!=nil || sender!=wantSender || (tc.guarded && namespace.Valid) || (!tc.guarded && namespace.String!="s.whatsapp.net") {t.Fatal("wrong sender guard",sender,namespace,err)}
+			for _,table:=range []string{"pending_edits","pending_receipts"} {if err:=ms.db.QueryRow(`SELECT chat_jid FROM `+table).Scan(&chat);err!=nil || chat!=wantChat {t.Fatal("wrong pending guard",table,chat,err)}}
+			if strings.Contains(log.String(),"[WARN]")!=tc.guarded {t.Fatal("wrong warning",log.String())}
+		})
+	}
+}
+
+func TestLIDIdentityMigrationsNormalizeRecordedPhoneIndependently(t *testing.T) {
+	for _,namespaceOnly:=range []bool{false,true} {
+		ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+		changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='5511999999999'`)
+		if _,err:=ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','551199999999@s.whatsapp.net','2026-03-01 10:00:00+00:00'); INSERT INTO chats(jid) VALUES ('120363000000000001@g.us'); INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('GROUP','120363000000000001@g.us','111',NULL)`);err!=nil {t.Fatal(err)}
+		if namespaceOnly {if err:=ms.MigrateSenderNamespaces(path,testLogger());err!=nil {t.Fatal(err)}} else {if err:=ms.MigrateLegacyLIDSendersToPhones(path,testLogger());err!=nil {t.Fatal(err)}}
+		var record,namespace string
+		if err:=ms.db.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&record);err!=nil || record!="5511999999999@s.whatsapp.net" {t.Fatal(record,err)}
+		want:="s.whatsapp.net";if namespaceOnly {want="lid"}
+		if err:=ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GROUP'`).Scan(&namespace);err!=nil || namespace!=want {t.Fatal(namespace,err)}
+	}
+}
+
 func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
@@ -299,7 +343,7 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 	}
 }
 
-func changeLIDMap(t *testing.T, path, statement string) {
+func changeLIDMap(t *testing.T, path, statement string, args ...any) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -307,7 +351,7 @@ func changeLIDMap(t *testing.T, path, statement string) {
 	}
 	boundPool(db, sessionPoolConns)
 	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(statement); err != nil {
+	if _, err := db.Exec(statement,args...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -481,7 +525,7 @@ func TestLIDCollisionCacheReference(t *testing.T) {
 		`INSERT INTO media_cache(sha256,bytes,media_type,backend,stored_at,last_access_at) VALUES (zeroblob(32),42,'document','s3','2026-03-01 10:00:00+00:00','2026-03-01 10:00:00+00:00')`,
 		`INSERT INTO media_cache_refs(id,chat_jid,sha256) VALUES ('CACHE','111@lid',zeroblob(32))`,
 	} {
-		if _, err := ms.db.Exec(statement); err != nil {
+		if _, err := ms.db.Exec(statement,args...); err != nil {
 			t.Fatal(err)
 		}
 	}

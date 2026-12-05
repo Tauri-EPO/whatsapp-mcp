@@ -42,7 +42,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		if err := settleArchivedPendingReceipts(tx, "", now); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return commitLIDMigration(tx)
 	}
 
 	escapedPath := strings.ReplaceAll(whatsappDBPath, "'", "''")
@@ -65,6 +65,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return nil
 	}
 
+	if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
+
 	if _, err := tx.Exec(fmt.Sprintf(`
 		CREATE TEMP TABLE tmp_lid_to_phone AS
 		SELECT DISTINCT
@@ -83,10 +85,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	// The chat pass runs first at startup. Warn once here for either retained
 	// chat rows or guarded sender rows in any chat, including sender-only LIDs.
 	// Drain the warning cursor before further writes on this connection.
-	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	rows, err := tx.Query(`SELECT guarded.lid_jid,
  EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
- FROM (` + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + `) guarded
+ FROM (` + guardedLIDChatsSQL + `) guarded
  WHERE EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
  OR EXISTS(SELECT 1 FROM messages m WHERE m.sender=substr(guarded.lid_jid,1,length(guarded.lid_jid)-4)
  AND (m.sender_server IS NULL OR m.sender_server='lid'))`)
@@ -118,8 +119,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			logger.Warnf("Skipping LID sender %s: mapping changed; archived sender identity remains unchanged", warning.lid)
 		}
 	}
-	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
-	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")"); err != nil {
+	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL + ")"); err != nil {
 		return err
 	}
 
@@ -479,13 +479,39 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 	return collisions, merged, nil
 }
 
-// guardedLIDChatsSQL returns LIDs whose current phone differs from their recorded
-// migration. Startup preserves those chat keys and pending metadata, and those
-// sender identities/namespaces in every chat.
-// Pending rekeying never rewrites sender/recipient identities. Live routing is
-// separate. mapping is fixed internal SQL, never a caller-provided identifier.
-func guardedLIDChatsSQL(mapping string) string {
-	return `SELECT old.lid_jid FROM lid_chat_migrations old JOIN ` + mapping + ` lm ON old.lid_jid=lm.lid||'@lid' WHERE old.phone_jid!=lm.pn||'@s.whatsapp.net'`
+// The guarded set is computed in Go using the shared Brazilian mobile spelling
+// rule. All startup SQL reads the same transaction-local LID set.
+const guardedLIDChatsSQL = `SELECT lid_jid FROM tmp_lid_migration_guard`
+
+func reconcileLIDMigrationPair(ex sqlExecer,lid,previous,current string) (bool,error) {
+ oldPhone,oldOK:=strings.CutSuffix(previous,"@s.whatsapp.net")
+ newPhone,newOK:=strings.CutSuffix(current,"@s.whatsapp.net")
+ alternate:=brMobileAlternate(oldPhone)
+ if previous!=current && !(oldOK && newOK && alternate!="" && alternate==newPhone) {return true,nil}
+ if previous!=current {_,err:=ex.Exec("UPDATE lid_chat_migrations SET phone_jid=? WHERE lid_jid=?",current,lid);return false,err}
+ return false,nil
+}
+
+func prepareLIDMigrationGuard(tx *sql.Tx,alias string) error {
+ if _,err:=tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY)`);err!=nil {return err}
+ // Only recorded pairs drive indexed current-map lookups; drain before writes.
+ rows,err:=tx.Query(fmt.Sprintf(`SELECT old.lid_jid,old.phone_jid,lm.pn
+ FROM lid_chat_migrations old CROSS JOIN %s.whatsmeow_lid_map lm
+ WHERE lm.lid=substr(old.lid_jid,1,length(old.lid_jid)-4) AND lm.pn!=''`,alias))
+ if err!=nil {return err}
+ var pairs [][3]string
+ for rows.Next() {var pair [3]string;if err:=rows.Scan(&pair[0],&pair[1],&pair[2]);err!=nil {_ = rows.Close();return err};pairs=append(pairs,pair)}
+ err=rows.Err();_ = rows.Close();if err!=nil {return err}
+ for _,pair:=range pairs {
+  guarded,err:=reconcileLIDMigrationPair(tx,pair[0],pair[1],pair[2]+"@s.whatsapp.net");if err!=nil {return err}
+  if guarded {if _,err:=tx.Exec(`INSERT INTO tmp_lid_migration_guard VALUES (?)`,pair[0]);err!=nil {return err}}
+ }
+ return nil
+}
+
+func commitLIDMigration(tx *sql.Tx) error {
+ if _,err:=tx.Exec(`DROP TABLE IF EXISTS tmp_lid_migration_guard`);err!=nil {return err}
+ return tx.Commit()
 }
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.

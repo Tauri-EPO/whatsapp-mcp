@@ -101,6 +101,9 @@ logged rather than exposed as a metric: the startup migration has no registry.
 `Skipping LID chat ...: mapping changed` means a previously migrated LID now
 maps to a different phone JID. The migration skips that chat and continues with
 others. Its rows remain readable using the LID chat JID.
+Brazilian mobile spellings with or without the ninth digit denote the same
+number: they do not trigger this guard, and the recorded pair adopts the
+current spelling without changing its original migration timestamp.
 Startup also preserves that LID's sender identity and namespace in every chat,
 including groups; it excludes guarded senders before building the rewrite map.
 If only sender rows remain, `Skipping LID sender ...: mapping changed` reports
@@ -132,6 +135,8 @@ message ID, so a bulk deletion does not flood INFO. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
+Matching own-deletion keys are consumed by full-sync replays too, using a
+silent local identity lookup, so they cannot suppress a later phone action.
 are ignored. Echoes of this bridge's accepted or uncertain deletion patches
 are suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting the oldest
 when full. Accepted patches retain keys until consumed, with a 24-hour safety
