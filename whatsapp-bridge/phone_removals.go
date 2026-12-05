@@ -10,10 +10,28 @@ import (
 
 type phoneRemovalKey struct{ kind, chat, id string }
 type ownRemovalEntry struct {
-	created, uncertainExpiry time.Time
-	expected                 []time.Time
-	uncertain                int
-	sending, observed        bool
+	created             time.Time
+	expected, uncertain removalDeadlines
+	sending, observed   bool
+}
+
+type removalDeadlines []time.Time
+
+func (d removalDeadlines) add(deadline time.Time) removalDeadlines {
+	if len(d) == ownRemovalEchoCap {
+		d = d[1:]
+	}
+	return append(d, deadline)
+}
+
+func (d removalDeadlines) live(now time.Time) removalDeadlines {
+	live := d[:0]
+	for _, deadline := range d {
+		if deadline.After(now) {
+			live = append(live, deadline)
+		}
+	}
+	return live
 }
 
 const ownRemovalTTL = 24 * time.Hour
@@ -69,17 +87,9 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 
 func (b *Bridge) pruneOwnRemovals(now time.Time) {
 	for k, entry := range b.ownRemovals {
-		live := entry.expected[:0]
-		for _, deadline := range entry.expected {
-			if deadline.After(now) {
-				live = append(live, deadline)
-			}
-		}
-		entry.expected = live
-		if !entry.uncertainExpiry.After(now) {
-			entry.uncertain = 0
-		}
-		if len(entry.expected) == 0 && entry.uncertain == 0 && !entry.sending {
+		entry.expected = entry.expected.live(now)
+		entry.uncertain = entry.uncertain.live(now)
+		if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
 			delete(b.ownRemovals, k)
 		} else {
 			b.ownRemovals[k] = entry
@@ -114,10 +124,7 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	if !exists {
 		entry.created = now
 	}
-	if len(entry.expected) == ownRemovalEchoCap {
-		entry.expected = entry.expected[1:]
-	}
-	entry.expected = append(entry.expected, now.Add(ownRemovalTTL))
+	entry.expected = entry.expected.add(now.Add(ownRemovalTTL))
 	entry.sending, entry.observed = sending, false
 	b.ownRemovals[key] = entry
 }
@@ -138,7 +145,7 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 			} else {
 				entry.expected = nil
 			}
-			entry.uncertain, entry.uncertainExpiry = 0, time.Time{}
+			entry.uncertain = nil
 			b.ownRemovals[key] = entry
 		} else {
 			delete(b.ownRemovals, key)
@@ -152,13 +159,13 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 		if entry.sending && len(entry.expected) == 0 {
 			entry.observed = true
 		}
-	case entry.uncertain > 0:
-		entry.uncertain--
+	case len(entry.uncertain) > 0:
+		entry.uncertain = entry.uncertain[1:]
 		uncertain = true
 	default:
 		return false
 	}
-	if len(entry.expected) == 0 && entry.uncertain == 0 && !entry.sending {
+	if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
 		delete(b.ownRemovals, key)
 	} else {
 		b.ownRemovals[key] = entry
@@ -181,19 +188,17 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 	observed := entry.observed
 	if appStateAccepted(sendErr) {
 		// An accepted idempotent retry supersedes the earlier unknown attempt.
-		entry.uncertain = 0
-		entry.uncertainExpiry = time.Time{}
+		entry.uncertain = nil
 	} else if !observed {
 		if len(entry.expected) > 0 {
 			entry.expected = entry.expected[:len(entry.expected)-1]
 		}
 		if !appStateDefinitelyNotApplied(sendErr) {
-			entry.uncertain++
-			entry.uncertainExpiry = time.Now().Add(uncertainRemovalTTL)
+			entry.uncertain = entry.uncertain.add(time.Now().Add(uncertainRemovalTTL))
 		}
 	}
 	entry.sending, entry.observed = false, false
-	if len(entry.expected) == 0 && entry.uncertain == 0 {
+	if len(entry.expected) == 0 && len(entry.uncertain) == 0 {
 		delete(b.ownRemovals, key)
 	} else {
 		b.ownRemovals[key] = entry

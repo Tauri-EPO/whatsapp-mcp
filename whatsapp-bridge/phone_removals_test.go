@@ -484,6 +484,42 @@ func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
 	}
 }
 
+func TestOwnRemovalUncertainDeadlinesIndependentAndBounded(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	key := phoneRemovalKey{"delete_chat", "222@s.whatsapp.net", ""}
+	now := time.Now()
+	oldDeadline := now.Add(10 * time.Minute)
+	// An older unknown attempt has ten minutes left when a new one is sent.
+	b.ownRemovals = map[phoneRemovalKey]ownRemovalEntry{key: {created: now.Add(-50 * time.Minute), uncertain: removalDeadlines{oldDeadline}}}
+	b.rememberOwnRemoval(key, now, true)
+	b.finishOwnRemoval(key, context.DeadlineExceeded)
+	if entry := b.ownRemovals[key]; len(entry.uncertain) != 2 || !entry.uncertain[0].Equal(oldDeadline) {
+		t.Fatal("new uncertainty renewed the old attempt", entry)
+	}
+	if !b.removalEcho(key, now.Add(20*time.Minute), false) || b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("unexpired uncertainty was not observed")
+	}
+	if b.removalEcho(key, now.Add(20*time.Minute), false) || len(b.ownRemovals) != 0 {
+		t.Fatal("expired older attempt survived the new send")
+	}
+	for range ownRemovalEchoCap + 2 {
+		b.rememberOwnRemoval(key, time.Now(), true)
+		b.finishOwnRemoval(key, context.DeadlineExceeded)
+	}
+	if len(b.ownRemovals[key].uncertain) != ownRemovalEchoCap {
+		t.Fatal("unknown attempts are not capped")
+	}
+	for range ownRemovalEchoCap {
+		if !b.removalEcho(key, time.Now(), false) {
+			t.Fatal("unknown attempt disappeared")
+		}
+	}
+	if b.removalEcho(key, time.Now(), false) || b.metrics.phoneDeleteChat.Load() != 1+ownRemovalEchoCap {
+		t.Fatal("unknown attempt cap retained extra observations")
+	}
+}
+
 func TestOwnRemovalMixedExpiryEvictsOldestInsertion(t *testing.T) {
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 	now := time.Now()

@@ -207,7 +207,8 @@ patch, including repeated deletions with the same key. The cache holds at most
 512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
 expectations each have their own 24-hour deadline, with at most eight per key;
 later sends never extend earlier deadlines. A live echo consumes the oldest
-unexpired expectation. Unknown outcomes expire after one hour.
+unexpired expectation. Unknown outcomes also have independent deadlines, one
+hour each and at most eight per key; newer attempts never extend older ones.
 A matching event after an unknown outcome is logged and counted as a removal
 with `origin=uncertain` on the log line: it may be the bridge's own deletion.
 Other observed removals carry `origin=phone`. The counter has no origin label.
