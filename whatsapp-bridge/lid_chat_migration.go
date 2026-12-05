@@ -81,9 +81,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	// Drain warnings before further writes on the transaction connection.
-	rows, err := tx.Query(`SELECT m.lid_jid FROM tmp_lid_to_phone m
-		JOIN lid_chat_migrations old ON old.lid_jid=m.lid_jid
-		WHERE old.phone_jid != m.phone_jid`)
+	rows, err := tx.Query(guardedLIDChatsSQL(alias+".whatsmeow_lid_map"))
 	if err != nil {
 		return err
 	}
@@ -104,11 +102,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	for _, lid := range changed {
 		logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", lid)
 	}
-	if _, err := tx.Exec(`DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (
-		SELECT m.lid_jid FROM tmp_lid_to_phone m JOIN lid_chat_migrations old USING(lid_jid)
-		WHERE old.phone_jid != m.phone_jid)`); err != nil {
-		return err
-	}
+	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN ("+guardedLIDChatsSQL(alias+".whatsmeow_lid_map")+")"); err != nil { return err }
 
 	var mappedChats int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_to_phone;").Scan(&mappedChats); err != nil {
@@ -445,4 +439,10 @@ media_retry_sender=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(leng
 		merged += n
 	}
 	return collisions, merged, nil
+}
+
+// mapping is a fixed internal SQL source, never a caller-provided identifier.
+// All startup identity rewrites consult this same persisted-pair guard.
+func guardedLIDChatsSQL(mapping string) string {
+ return `SELECT old.lid_jid FROM lid_chat_migrations old JOIN `+mapping+` lm ON old.lid_jid=lm.lid||'@lid' WHERE old.phone_jid!=lm.pn||'@s.whatsapp.net'`
 }

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLIDCollisionMerge(t *testing.T) {
@@ -66,6 +68,35 @@ func TestLIDCollisionMerge(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
+	ms:=newTestMessageStore(t)
+	path:=lidCollisionMapping(t)
+	now:=time.Now(); ms.pendingNow=func()time.Time{return now}
+	for _, statement:=range []string{
+		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
+		`INSERT INTO chats(jid) VALUES ('111@lid')`,
+		`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('KEEP','111@lid','111','lid')`,
+	} {if _,err:=ms.db.Exec(statement);err!=nil {t.Fatal(err)}}
+	if _,err:=ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,arrived_ms,expires_ms) VALUES ('111@lid','LATER','111','lid',0,10,'edit',?,?)`,now.UnixMilli(),now.Add(time.Hour).UnixMilli());err!=nil {t.Fatal(err)}
+	if _,err:=ms.db.Exec(`INSERT INTO pending_receipts VALUES ('111@lid','LATER','111','lid','read',?,?,?)`,dbTime(now),now.UnixMilli(),now.Add(time.Minute).UnixMilli());err!=nil {t.Fatal(err)}
+	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err:=ms.migratePendingMetadataChats(context.Background(),path);err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateLegacyLIDSendersToPhones(path,testLogger());err!=nil {t.Fatal(err)}
+	var sender,server string
+	if err:=ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='KEEP' AND chat_jid='111@lid'`).Scan(&sender,&server);err!=nil || sender!="111" || server!="lid" {t.Fatalf("rewritten identity: %s %s %v",sender,server,err)}
+	for _,table:=range []string{"pending_edits","pending_receipts"} {
+		var total,kept int
+		if err:=ms.db.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN chat_jid='111@lid' THEN 1 END) FROM `+table).Scan(&total,&kept);err!=nil || total!=1 || kept!=1 {t.Fatalf("%s moved: %d/%d %v",table,kept,total,err)}
+	}
+}
+
+func changeLIDMap(t *testing.T,path,statement string) {
+	t.Helper();db,err:=sql.Open("sqlite",path);if err!=nil {t.Fatal(err)};boundPool(db,sessionPoolConns)
+	defer func(){_ = db.Close()}()
+	if _,err:=db.Exec(statement);err!=nil {t.Fatal(err)}
 }
 
 func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
