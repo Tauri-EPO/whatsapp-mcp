@@ -462,6 +462,7 @@ func (r *undecryptableReader) takeOriginal(cache *originalTimestamps, key undecr
 type undecryptableRequests struct {
 	mu                        sync.Mutex
 	stopped, running, restore bool
+	overflow                  bool
 	wait                      sync.WaitGroup
 	jobs                      map[string]undecryptableRequest
 	refused                   map[string]struct{}
@@ -523,6 +524,7 @@ func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat stri
 		return
 	}
 	if len(r.jobs) >= undecryptableRequestCapacity {
+		r.overflow = true
 		if countDrop {
 			b.metrics.undecryptableRequests[3].Add(1)
 		}
@@ -651,6 +653,7 @@ func (b *Bridge) undecryptableRequestLoop() {
 			if _, pending := r.jobs[key]; pending {
 				if done {
 					delete(r.jobs, key)
+					r.restore, r.overflow = r.restore || r.overflow, false
 				} else {
 					job.ready = time.Now().Add(30 * time.Second)
 					r.jobs[key] = job
@@ -903,6 +906,9 @@ func (b *Bridge) loadUndecryptableEntries() {
 			r := &b.undecryptableRequests
 			r.mu.Lock()
 			full := len(r.jobs) >= undecryptableRequestCapacity
+			if full {
+				r.overflow = true
+			}
 			r.mu.Unlock()
 			if full {
 				return
@@ -920,6 +926,7 @@ func (b *Bridge) resetUndecryptableRequests() {
 	r.mu.Lock()
 	clear(r.jobs)
 	r.restore = false
+	r.overflow = false
 	r.mu.Unlock()
 	if b.origTimes != nil {
 		b.origTimes.mu.Lock()

@@ -634,6 +634,55 @@ func TestUndecryptableRestoreOldestCapacity(t *testing.T) {
 	}
 }
 
+func TestUndecryptableCapacityRecoversWithoutReconnect(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	var authenticated atomic.Bool
+	b.sessionReady = authenticated.Load
+	admitted := make(chan struct{}, 1)
+	overflowKey := chat.String() + "\x00capacity-256"
+	b.undecryptableWait = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) bool {
+		b.undecryptableRequests.mu.Lock()
+		_, found := b.undecryptableRequests.jobs[overflowKey]
+		b.undecryptableRequests.mu.Unlock()
+		if found {
+			select {
+			case admitted <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+			return true
+		}
+	}
+	for i := range undecryptableRequestCapacity + 1 {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(fmt.Sprintf("capacity-%03d", i), chat, time.Now())})
+	}
+	if b.metrics.undecryptableRequests[3].Load() != 1 {
+		t.Fatal("capacity refusal missing")
+	}
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET recovered_at=? WHERE id='capacity-000'`, dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	key := chat.String() + "\x00capacity-000"
+	job := r.jobs[key]
+	job.ready = time.Now().Add(-time.Second)
+	r.jobs[key] = job
+	r.mu.Unlock()
+	authenticated.Store(true)
+	r.wake <- struct{}{}
+	select {
+	case <-admitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("overflow evidence was not restored on stable connection")
+	}
+}
+
 func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	metrics := b.renderMetrics()
