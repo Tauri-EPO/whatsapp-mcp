@@ -662,13 +662,18 @@ def test_removal_restored_under_twin_without_chat_row(removals, reverse):
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_removal_restored_under_ninth_digit_spelling(removals, reverse):
-    alternate = whatsapp.other_phone_spelling(BOB)
+    alternate = whatsapp.other_phone_spelling(ALICE)
     assert alternate is not None
-    removed_chat, live_chat = (BOB, alternate) if reverse else (alternate, BOB)
+    removed_chat, live_chat = (ALICE, alternate) if reverse else (alternate, ALICE)
     with removals.messages() as conn:
         conn.execute("INSERT OR IGNORE INTO chats(jid) VALUES (?)", (alternate,))
-        conn.execute("INSERT INTO message_removals VALUES ('restored-phone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
-        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-phone', ?, '2026-07-25')", (live_chat,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('restored-phone', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (removed_chat,),
+        )
+        conn.execute(
+            "INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-phone', ?, '2026-07-25')", (live_chat,)
+        )
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
@@ -679,7 +684,9 @@ def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypa
     with removals.messages() as conn:
         conn.execute("DELETE FROM messages WHERE chat_jid=?", (BOB,))
         conn.execute("INSERT INTO chats(jid) VALUES (?)", (lid,))
-        conn.executemany("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('live', ?, '2026-07-24')", [(BOB,), (lid,)])
+        conn.executemany(
+            "INSERT INTO messages(id,chat_jid,timestamp) VALUES ('live', ?, '2026-07-24')", [(BOB,), (lid,)]
+        )
         conn.execute(
             "INSERT INTO message_removals VALUES ('lid-only', ?, '2026-09-01', 'local_delete', '2026-07-25')", (lid,)
         )
@@ -696,6 +703,7 @@ def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypa
 @pytest.mark.parametrize("capped", [False, True])
 def test_removal_page_does_not_duplicate_split_twins(removals, monkeypatch, capped):
     from tests.conftest import BOB_LID, BOB_PN
+
     lids = [f"{BOB_LID}@lid", "123456789012345@lid"]
     with removals.whatsmeow() as conn:
         conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", ("123456789012345", BOB_PN))
@@ -703,7 +711,10 @@ def test_removal_page_does_not_duplicate_split_twins(removals, monkeypatch, capp
         for lid in lids:
             conn.execute("INSERT INTO chats(jid) VALUES (?)", (lid,))
             conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('lid-live', ?, '2026-09-01')", (lid,))
-        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-02', 'local_delete', '2026-07-25')", [(f"gone-{n}", BOB) for n in range(10)])
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-02', 'local_delete', '2026-07-25')",
+            [(f"gone-{n}", BOB) for n in range(10)],
+        )
     if capped:
         monkeypatch.setattr(whatsapp, "_chat_twin_cap", lambda cur: 0)
     rows = whatsapp.coverage(by_chat=True)["items"]
@@ -752,10 +763,12 @@ def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
         conn.execute("CREATE INDEX message_removals_time_chat ON message_removals(message_timestamp, chat_jid)")
     statements = []
     connect = whatsapp._connect_messages_db
+
     def traced():
         conn = connect()
         conn.set_trace_callback(statements.append)
         return conn
+
     monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
     assert whatsapp.coverage(chat_jid=BOB, after="2026-07-01")["removed"]["messages"] == 1
     queries = [sql for sql in statements if "FROM message_removals" in sql]

@@ -6290,15 +6290,21 @@ def _coverage_scope(
 
 
 def _removal_aliases(
-    cur: sqlite3.Cursor, extra: Sequence[str] | None = None, *,
-    clause: str = "1=1", params: Sequence[Any] = (),
+    cur: sqlite3.Cursor,
+    extra: Sequence[str] | None = None,
+    *,
+    clause: str = "1=1",
+    params: Sequence[Any] = (),
 ) -> dict[str, str]:
     """Confirmed identity pairs, including chats that no longer have a row."""
     if extra is None:
-        chats = {row[0] for row in cur.execute(
-            f"SELECT DISTINCT chat_jid FROM (SELECT chat_jid, message_timestamp AS timestamp FROM message_removals) messages WHERE {clause}",  # nosec B608 # coverage supplies fixed scope predicates; all scope values are bound
-            tuple(params),
-        )}
+        chats = {
+            row[0]
+            for row in cur.execute(
+                f"SELECT DISTINCT chat_jid FROM (SELECT chat_jid, message_timestamp AS timestamp FROM message_removals) messages WHERE {clause}",  # nosec B608 # coverage supplies fixed scope predicates; all scope values are bound
+                tuple(params),
+            )
+        }
     else:
         # A page already knows its admitted chats; never scan the audit table
         # again merely to discover identities outside that page.
@@ -6466,13 +6472,18 @@ def _coverage_by_chat(
     removal_counts: dict[str, int] = {}
     aliases_by_jid: dict[str, list[str]] = {}
     if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
-        page_members = [member for jid, *_ in rows for member in (merged[jid].aliases if merged[jid] else [jid])]
+        page_members = []
+        for jid, *_ in rows:
+            twin = merged[jid]
+            page_members.extend(twin.aliases if twin else [jid])
         identities = _removal_aliases(cur, page_members)
         stored = {row[0] for row in cur.execute("SELECT jid FROM chats")}
         owners = {member: twins.listing_jid(member) for member in stored}
         for alias, canonical in identities.items():
             if alias not in owners:
-                candidates = sorted({twins.listing_jid(member) for member in stored if identities.get(member, member) == canonical})
+                candidates = sorted(
+                    {twins.listing_jid(member) for member in stored if identities.get(member, member) == canonical}
+                )
                 if canonical in stored:
                     owners[alias] = twins.listing_jid(canonical)
                 elif candidates:
@@ -6481,7 +6492,9 @@ def _coverage_by_chat(
             twin = merged[jid]
             members = twin.aliases if twin else [jid]
             canonical = {identities.get(member, member) for member in members}
-            aliases_by_jid[jid] = [alias for alias, owner in identities.items() if owner in canonical and owners.get(alias) == jid]
+            aliases_by_jid[jid] = [
+                alias for alias, owner in identities.items() if owner in canonical and owners.get(alias) == jid
+            ]
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
         removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])
