@@ -162,6 +162,22 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 	}
 }
 
+func TestGuardedChatClassifiesOtherSenderNamespaces(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+	for _,stmt:=range []string{
+		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
+		`INSERT INTO chats(jid) VALUES ('111@lid'),('5511999999999@s.whatsapp.net')`,
+		`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me) VALUES ('OWN','111@lid','5511999999999',NULL,1),('GUARDED','111@lid','111',NULL,0)`,
+	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
+	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateLegacyLIDSendersToPhones(path,testLogger());err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateSenderNamespaces(path,testLogger());err!=nil {t.Fatal(err)}
+	var ownServer string;var guardedServer sql.NullString
+	if err:=ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='OWN'`).Scan(&ownServer);err!=nil || ownServer!="s.whatsapp.net" {t.Fatal("own sender left unclassified",ownServer,err)}
+	if err:=ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GUARDED'`).Scan(&guardedServer);err!=nil || guardedServer.Valid {t.Fatal("guarded sender classified",guardedServer,err)}
+}
+
 func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
