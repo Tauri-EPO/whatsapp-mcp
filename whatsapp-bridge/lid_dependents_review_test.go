@@ -420,6 +420,61 @@ func TestLIDGroupVoteUsesMigratedPointerWithoutPhoneCollision(t *testing.T) {
 	}
 }
 
+func TestLIDGroupLegacyPointerRekeysInOneStartup(t *testing.T) {
+	for _, deny := range []string{"", "phone_pointer", "known_phone", "guarded"} {
+		t.Run(deny, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			const group = "120363000000000001@g.us"
+			const voter = "123456789012345"
+			if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, group); err != nil {
+				t.Fatal(err)
+			}
+			changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES (?,'444')`, voter)
+			if deny == "known_phone" {
+				changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES ('333',?)`, voter)
+			}
+			if deny == "guarded" {
+				if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES (?,'222@s.whatsapp.net',?)`, voter+"@lid", dbTime(time.Now())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := ms.db.Exec(`INSERT INTO polls(message_id,chat_jid,question,options_json,selectable_count) VALUES ('POLL',?,'question','["A","B"]',1)`, group); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('LEGACY',?,'poll_vote',?,NULL,'POLL')`, group, voter); err != nil {
+				t.Fatal(err)
+			}
+			if deny == "phone_pointer" {
+				if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('PHONE',?,'poll_vote',?,'s.whatsapp.net','POLL')`, group, voter); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now().Truncate(time.Second)
+			if err := ms.StorePollVote("POLL", group, voter, []string{"A"}, now.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.StorePollVote("POLL", group, "444", []string{"B"}, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+				t.Fatal(err)
+			}
+			result, err := ms.PollResults("POLL", group)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deny == "" {
+				if result.TotalVoters != 1 || len(result.Votes) != 1 || result.Votes[0].Voter != "444" || result.Votes[0].Selected[0] != "A" {
+					t.Fatal("legacy vote requires a second startup", result)
+				}
+			} else if result.TotalVoters != 2 {
+				t.Fatal("identity exclusion ignored", result)
+			}
+		})
+	}
+}
+
 func TestLIDGuardHelperRejectsChangedOwnBinding(t *testing.T) {
 	ms := newTestMessageStore(t)
 	if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net',?)`, dbTime(time.Now())); err != nil {

@@ -111,8 +111,9 @@ pointer, or when the voter is the peer's own LID user in the legacy direct chat
 being rekeyed; explicit `@lid` voters already name their namespace. A pointer
 already rewritten to the mapped phone author is additional evidence only when
 no phone-namespace pointer for that poll/chat is authored by the bare voter
-itself. Known phone users
-are never rewritten. A bare legacy voter without namespace evidence is left
+itself. A legacy pointer with a NULL sender namespace is also evidence under
+that exclusion, so recovery finishes before the sender pass in one startup.
+Guarded LIDs and known phone users are never rewritten. A bare legacy voter without namespace evidence is left
 alone, because undecodable votes need not have a pointer message.
 After committing dependent changes, `LID dependent migration complete` reports
 counts for `polls`, `poll_votes`, `calls`, `receipt_nonoriginals` and
