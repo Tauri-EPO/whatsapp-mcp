@@ -90,6 +90,39 @@ func TestOwnRemovalKeysClearedAcrossSessions(t *testing.T) {
 	}
 }
 
+func TestOwnRemovalAcceptedRetrySupersedesUncertain(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprint(early), func(t *testing.T) {
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+			chat := types.NewJID("222", types.DefaultUserServer)
+			b.Connected = func() bool { return true }
+			patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
+			_ = b.sendRemovalAppState(context.Background(), patch)
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if early {
+					b.recordPhoneRemoval("delete_chat", chat, "", false)
+				}
+				return nil
+			}
+			if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+				t.Fatal(err)
+			}
+			if !early {
+				b.recordPhoneRemoval("delete_chat", chat, "", false)
+			}
+			if b.metrics.phoneDeleteChat.Load() != 0 || strings.Contains(log.String(), "[INFO]") {
+				t.Fatal("own retry echo counted", log.String())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if b.metrics.phoneDeleteChat.Load() != 1 {
+				t.Fatal("superseded uncertain key hid real removal")
+			}
+		})
+	}
+}
+
 func TestOwnRemovalMixedOutcomesAndReplayCounts(t *testing.T) {
 	for _, second := range []string{"uncertain", "rejected", "replay"} {
 		t.Run(second, func(t *testing.T) {

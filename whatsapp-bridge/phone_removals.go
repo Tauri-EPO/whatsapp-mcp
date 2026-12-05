@@ -124,14 +124,14 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 	}
 	uncertain := false
 	switch {
-	case entry.uncertain > 0:
-		entry.uncertain--
-		uncertain = !replay
 	case entry.expected > 0:
 		entry.expected--
 		if entry.sending && entry.expected == 0 && !replay {
 			entry.observed = true
 		}
+	case entry.uncertain > 0:
+		entry.uncertain--
+		uncertain = !replay
 	default:
 		return false
 	}
@@ -154,7 +154,11 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 		return
 	}
 	observed := entry.observed
-	if !appStateAccepted(sendErr) && !observed {
+	if appStateAccepted(sendErr) {
+		// An accepted idempotent retry supersedes the earlier unknown attempt.
+		entry.uncertain = 0
+		entry.uncertainExpiry = time.Time{}
+	} else if !observed {
 		entry.expected = max(0, entry.expected-1)
 		if !appStateDefinitelyNotApplied(sendErr) {
 			entry.uncertain++
