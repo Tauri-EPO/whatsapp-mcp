@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -8,7 +9,71 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
+
+type retryCallLIDs struct {
+	*mockLIDStore
+	failures, lookups int
+}
+
+func (s *retryCallLIDs) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
+	s.lookups++
+	if s.failures > 0 {
+		s.failures--
+		return types.EmptyJID, codedError(sqliteBusy)
+	}
+	return s.mockLIDStore.GetLIDForPN(ctx, pn)
+}
+
+func TestCallTwinLookupFailureRetriesOrReportsOnce(t *testing.T) {
+	for _, offer := range []bool{false, true} {
+		for _, failures := range []int{1, 2} {
+			t.Run(fmt.Sprint(offer, failures), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				now := time.Now().Truncate(time.Second)
+				lid, pn := types.NewJID("111", types.HiddenUserServer), types.NewJID("222", types.DefaultUserServer)
+				if err := ms.StoreCallOffer("CALL", lid.String(), lid.String(), now, false, "voice", false); err != nil {
+					t.Fatal(err)
+				}
+				if err := ms.MarkCallAnswered("CALL", lid.String()); err != nil {
+					t.Fatal(err)
+				}
+				lids := &retryCallLIDs{mockLIDStore: &mockLIDStore{lidByPN: map[types.JID]types.JID{pn: lid}}}
+				log := &recordingLogger{}
+				b := testBridge(t, newTestClient(lids), ms, log)
+				b.StoreRetryDelays = []time.Duration{0}
+				b.storeRetryWait = func(time.Duration) bool { return true }
+				lids.failures, lids.lookups = failures, 0
+				meta := types.BasicCallMeta{CallID: "CALL", CallCreator: pn, From: pn, Timestamp: now.Add(90 * time.Second)}
+				if offer {
+					b.handleCallOffer(meta, "voice", false)
+				} else {
+					b.handleEvent(&events.CallTerminate{BasicCallMeta: meta, Reason: "ended"}, nil)
+				}
+				var count int
+				if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 1 {
+					t.Fatal("failed lookup duplicated call", count, err)
+				}
+				row := queryCall(t, ms, "CALL")
+				wantErrors, wantInfo := 0, 1
+				if failures == 2 {
+					wantErrors, wantInfo = 1, 0
+				}
+				if lids.lookups != 2 || strings.Count(log.String(), "[ERROR]") != wantErrors || strings.Count(log.String(), "[INFO]") != wantInfo {
+					t.Fatal("lookup failure swallowed or repeated", lids.lookups, log.String())
+				}
+				wantResult := "answered"
+				if !offer && failures == 1 {
+					wantResult = "ended"
+				}
+				if row.result != wantResult {
+					t.Fatal("wrong lifecycle after lookup", row)
+				}
+			})
+		}
+	}
+}
 
 func TestCallOfferRedeliveryAcrossLIDResolution(t *testing.T) {
 	for _, phoneCreator := range []bool{false, true} {

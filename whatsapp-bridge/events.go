@@ -566,7 +566,11 @@ func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error)
 	}
 	jid, _ := types.ParseJID(canonical)
 	if jid.Server == types.DefaultUserServer {
-		if twin, err := lookupAltJID(b.ctx, b.currentClient(), jid); err == nil && twin.Server == types.HiddenUserServer && twin.String() != raw {
+		twin, err := lookupAltJID(b.ctx, b.currentClient(), jid)
+		if err != nil && !errors.Is(err, errLIDStoreUnavailable) {
+			return err
+		}
+		if err == nil && twin.Server == types.HiddenUserServer && twin.String() != raw {
 			chats = append(chats, twin.String())
 		}
 	}
