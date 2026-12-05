@@ -12,10 +12,9 @@ import (
 
 const messageRemovalsSchema = `CREATE TABLE IF NOT EXISTS message_removals (
  id TEXT NOT NULL, chat_jid TEXT NOT NULL, removed_at TIMESTAMP NOT NULL,
- path TEXT NOT NULL CHECK(path IN ('local_delete','chat_delete','delete_for_me','orphan')),
+ path TEXT NOT NULL,
  message_timestamp TIMESTAMP, PRIMARY KEY(id, chat_jid)
-); CREATE INDEX IF NOT EXISTS message_removals_chat_time ON message_removals(chat_jid, message_timestamp);
-DROP INDEX IF EXISTS message_removals_time_chat;`
+); CREATE INDEX IF NOT EXISTS message_removals_chat_time ON message_removals(chat_jid, message_timestamp);`
 
 type removalCounters struct{ counts [4]atomic.Int64 }
 
@@ -34,23 +33,10 @@ type removalAudit struct{ chats map[string]*removalChatAudit }
 // in work-bound tests without adding a timing assumption or shared state.
 type removalStatementCounterKey struct{}
 
-type removalSQL struct {
-	tx         *sql.Tx
-	statements *atomic.Int64
-}
-
-func (q removalSQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if q.statements != nil {
-		q.statements.Add(1)
+func countRemovalStatement(statements *atomic.Int64) {
+	if statements != nil {
+		statements.Add(1)
 	}
-	return q.tx.ExecContext(ctx, query, args...)
-}
-
-func (q removalSQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if q.statements != nil {
-		q.statements.Add(1)
-	}
-	return q.tx.QueryContext(ctx, query, args...)
 }
 
 // recordMessageRemoval copies metadata and deletes exactly the same selection.
@@ -58,7 +44,6 @@ func (q removalSQL) QueryContext(ctx context.Context, query string, args ...any)
 // Predicates are internal SQL; all caller values must be bound in args.
 func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, path string, chats []string, predicate string, args ...any) (int64, error) {
 	statements, _ := ctx.Value(removalStatementCounterKey{}).(*atomic.Int64)
-	queries := removalSQL{tx: tx, statements: statements}
 	index := -1
 	for i, candidate := range removalPaths() {
 		if path == candidate {
@@ -78,7 +63,8 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 		}
 		insertArgs := append([]any{dbTime(time.Now()), path}, args...)
 		insertArgs = append(insertArgs, chat)
-		result, err := queries.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE (`+predicate+`) AND chat_jid=?`, insertArgs...)
+		countRemovalStatement(statements)
+		result, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE (`+predicate+`) AND chat_jid=?`, insertArgs...) //nolint:gosec // Only fixed bridge predicates and generated placeholders are concatenated; request values are bound.
 		if err != nil {
 			return 0, err
 		}
@@ -105,7 +91,8 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 			continue
 		}
 		sampleArgs := append(append([]any(nil), args...), chat, remaining)
-		rows, err := queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
+		countRemovalStatement(statements)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...) //nolint:gosec // Only fixed bridge predicates and generated placeholders are concatenated; request values are bound.
 		if err != nil {
 			return 0, err
 		}
@@ -124,7 +111,8 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 		}
 	}
 
-	result, err := queries.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...)
+	countRemovalStatement(statements)
+	result, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...) //nolint:gosec // Only fixed bridge predicates and generated placeholders are concatenated; request values are bound.
 	if err != nil {
 		return 0, err
 	}

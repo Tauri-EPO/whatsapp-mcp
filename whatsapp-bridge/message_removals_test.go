@@ -227,6 +227,24 @@ func TestRemovalInfoSkipsSampleAndCountReads(t *testing.T) {
 	}
 }
 
+func TestRemovalPathValidationIsOwnedByGo(t *testing.T) {
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	seedMessage(t, store, "one", chat, true)
+	tx, err := store.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := recordMessageRemoval(context.Background(), tx, &removalAudit{}, "unrecognized", []string{chat}, "id=? AND chat_jid=?", "one", chat); err == nil {
+		t.Fatal("unknown path accepted")
+	}
+	// A future release may add a path without rebuilding old archive tables.
+	if _, err := tx.Exec(`INSERT INTO message_removals VALUES ('future', ?, ?, 'future_path', ?)`, chat, dbTime(time.Now()), dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemovalDebugSamplePerChat(t *testing.T) {
 	store := newTestMessageStore(t)
 	chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}

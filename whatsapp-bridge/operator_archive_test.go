@@ -254,6 +254,13 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 			}
 		}
 		var row map[string]any
+		var removal map[string]any
+		if err := json.Unmarshal(files["message_removals.jsonl"], &removal); err != nil {
+			t.Fatal(err)
+		}
+		if removal["id"] != "removed" || removal["chat"] != "111@s.whatsapp.net" || removal["chat_jid"] != nil {
+			t.Fatalf("removal join key: %v", removal)
+		}
 		if err := json.Unmarshal(files["messages.jsonl"], &row); err != nil {
 			t.Fatal(err)
 		}
