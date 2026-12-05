@@ -549,7 +549,7 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		sender_server = 's.whatsapp.net'
 		WHERE sender IN (SELECT lid_user FROM tmp_lid_sender_map)
 		  AND (sender_server IS NULL OR sender_server = 'lid')
- AND chat_jid NOT IN (`+guardedLIDChatsSQL(alias+".whatsmeow_lid_map")+`);
+ AND chat_jid NOT IN (` + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + `);
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to rewrite legacy LID senders: %w", err)

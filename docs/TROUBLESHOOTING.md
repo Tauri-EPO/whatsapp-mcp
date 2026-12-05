@@ -85,9 +85,11 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`
 (those collisions that filled missing fields or preserved receipt progress).
-A complete phone row stays unchanged. Empty content is filled unless the phone
-row was edited; media credentials, presentation, timestamp and retry identity
-are adopted together only when the phone row has no media key. The timestamp
+A complete phone row stays unchanged. Only an unedited, untyped, empty phone
+stub without a media key adopts the LID payload. Text, edit provenance, type,
+reaction/vote pointers, location, view-once and forwarding flags travel with
+the media credentials, presentation, timestamp and retry identity. Existing
+typed or nonempty phone payloads retain their own values. The timestamp
 travels with the snapshot because it names cached media files. S3 references
 follow the matching hash; local cached files stay in their legacy directory,
 as before, so a download may need to fetch them again. Collision totals are
@@ -117,7 +119,10 @@ Deleting a message, deleting a chat or clearing a chat on the phone **retains
 archive rows**. Each observed action produces a content-free INFO log and
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
-replays appear only at DEBUG and do not increment the counter. Mirroring phone
+replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
+are ignored. Echoes of this bridge's accepted deletion patches are suppressed
+by a bounded two-minute cache of canonical chat/kind/message keys; unmatched
+actions remain observations. Mirroring phone
 deletions into the archive remains an undecided product policy.
 
 ## Rolling back the media-length migration

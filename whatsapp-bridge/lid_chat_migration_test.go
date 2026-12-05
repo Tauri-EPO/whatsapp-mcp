@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
-"fmt"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +17,7 @@ func TestLIDCollisionMerge(t *testing.T) {
 	}{
 		{"fill", "", "", false, 1},
 		{"complete", "phone text", "phone key", false, 0},
+		{"credential_stub", "", "phone key", false, 0},
 		{"edited", "", "phone key", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,85 +73,164 @@ func TestLIDCollisionMerge(t *testing.T) {
 }
 
 func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
-	ms:=newTestMessageStore(t)
-	path:=lidCollisionMapping(t)
-	now:=time.Now(); ms.pendingNow=func()time.Time{return now}
-	for _, statement:=range []string{
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	now := time.Now()
+	ms.pendingNow = func() time.Time { return now }
+	for _, statement := range []string{
 		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
 		`INSERT INTO chats(jid) VALUES ('111@lid')`,
 		`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('KEEP','111@lid','111','lid')`,
-	} {if _,err:=ms.db.Exec(statement);err!=nil {t.Fatal(err)}}
-	if _,err:=ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,arrived_ms,expires_ms) VALUES ('111@lid','LATER','111','lid',0,10,'edit',?,?)`,now.UnixMilli(),now.Add(time.Hour).UnixMilli());err!=nil {t.Fatal(err)}
-	if _,err:=ms.db.Exec(`INSERT INTO pending_receipts VALUES ('111@lid','LATER','111','lid','read',?,?,?)`,dbTime(now),now.UnixMilli(),now.Add(time.Minute).UnixMilli());err!=nil {t.Fatal(err)}
-	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
-	if err:=ms.migratePendingMetadataChats(context.Background(),path);err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateLegacyLIDSendersToPhones(path,testLogger());err!=nil {t.Fatal(err)}
-	var sender,server string
-	if err:=ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='KEEP' AND chat_jid='111@lid'`).Scan(&sender,&server);err!=nil || sender!="111" || server!="lid" {t.Fatalf("rewritten identity: %s %s %v",sender,server,err)}
-	for _,table:=range []string{"pending_edits","pending_receipts"} {
-		var total,kept int
-		if err:=ms.db.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN chat_jid='111@lid' THEN 1 END) FROM `+table).Scan(&total,&kept);err!=nil || total!=1 || kept!=1 {t.Fatalf("%s moved: %d/%d %v",table,kept,total,err)}
+	} {
+		if _, err := ms.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms) VALUES ('111@lid','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO pending_receipts VALUES ('111@lid','LATER','111','lid','read',?,?,?)`, dbTime(now), now.UnixMilli(), now.Add(time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err := ms.migratePendingMetadataChats(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDSendersToPhones(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var sender, server string
+	if err := ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='KEEP' AND chat_jid='111@lid'`).Scan(&sender, &server); err != nil || sender != "111" || server != "lid" {
+		t.Fatalf("rewritten identity: %s %s %v", sender, server, err)
+	}
+	for _, table := range []string{"pending_edits", "pending_receipts"} {
+		var total, kept int
+		if err := ms.db.QueryRow(`SELECT COUNT(*),COUNT(CASE WHEN chat_jid='111@lid' THEN 1 END) FROM `+table).Scan(&total, &kept); err != nil || total != 1 || kept != 1 {
+			t.Fatalf("%s moved: %d/%d %v", table, kept, total, err)
+		}
 	}
 }
 
-func changeLIDMap(t *testing.T,path,statement string) {
-	t.Helper();db,err:=sql.Open("sqlite",path);if err!=nil {t.Fatal(err)};boundPool(db,sessionPoolConns)
-	defer func(){_ = db.Close()}()
-	if _,err:=db.Exec(statement);err!=nil {t.Fatal(err)}
+func changeLIDMap(t *testing.T, path, statement string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundPool(db, sessionPoolConns)
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(statement); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLIDCollisionRetainsEditStateAndFTS(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-	if _,err:=ensureMessagesFTS(ms.db);err!=nil {t.Fatal(err)}
-	for _,stmt:=range []string{
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	if _, err := ensureMessagesFTS(ms.db); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
 		`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`,
 		`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,original_content,mentions) VALUES ('EDIT','111@lid','222','s.whatsapp.net','newword','2026-03-01 10:00:00+00:00',0,2000,'oldword','[]'),('EDIT','222@s.whatsapp.net','222','s.whatsapp.net','','2026-03-01 10:00:00+00:00',0,0,NULL,NULL)`,
-	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-	older:=incomingEdit("EDIT","olderword",1000).EditedMessage.Message.ProtocolMessage
-	if err:=ms.ApplyMessageEdit("222@s.whatsapp.net","222@s.whatsapp.net",false,older,time.Now());err!=nil {t.Fatal(err)}
-	var content,original string;var stamp int64
-	if err:=ms.db.QueryRow(`SELECT content,original_content,message_edit_timestamp FROM messages WHERE id='EDIT'`).Scan(&content,&original,&stamp);err!=nil || content!="newword" || original!="oldword" || stamp!=2000 {t.Fatalf("lost edit state: %q %q %d %v",content,original,stamp,err)}
+	} {
+		if _, err := ms.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	older := incomingEdit("EDIT", "olderword", 1000).EditedMessage.Message.ProtocolMessage
+	if err := ms.ApplyMessageEdit("222@s.whatsapp.net", "222@s.whatsapp.net", false, older, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var content, original string
+	var stamp int64
+	if err := ms.db.QueryRow(`SELECT content,original_content,message_edit_timestamp FROM messages WHERE id='EDIT'`).Scan(&content, &original, &stamp); err != nil || content != "newword" || original != "oldword" || stamp != 2000 {
+		t.Fatalf("lost edit state: %q %q %d %v", content, original, stamp, err)
+	}
 	var found int
-	if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'oldword'`).Scan(&found);err!=nil || found!=1 {t.Fatalf("pre-edit FTS lost: %d %v",found,err)}
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'oldword'`).Scan(&found); err != nil || found != 1 {
+		t.Fatalf("pre-edit FTS lost: %d %v", found, err)
+	}
 }
 
 func TestLIDCollisionTypedPayload(t *testing.T) {
-	for _, kind:=range []string{"reaction","location","poll_vote","poll"} {
-		for _,typed:=range []bool{false,true} {
-			t.Run(kind+fmt.Sprint(typed),func(t *testing.T){
-				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-				for _,stmt:=range []string{
+	for _, kind := range []string{"reaction", "location", "poll_vote", "poll"} {
+		for _, typed := range []bool{false, true} {
+			t.Run(kind+fmt.Sprint(typed), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				path := lidCollisionMapping(t)
+				for _, stmt := range []string{
 					`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`,
 					`INSERT INTO messages(id,chat_jid,content) VALUES ('TYPE','111@lid','payload'),('TYPE','222@s.whatsapp.net','')`,
-				} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
-				if _,err:=ms.db.Exec(`UPDATE messages SET media_type=?,target_message_id='TARGET',location='{"latitude":1}',view_once=1,forwarding_score=2 WHERE chat_jid='111@lid'`,kind);err!=nil {t.Fatal(err)}
-				if typed {if _,err:=ms.db.Exec(`UPDATE messages SET media_type='location',content='',location='{"latitude":2}',target_message_id='OWN',view_once=0,forwarding_score=3 WHERE chat_jid='222@s.whatsapp.net'`);err!=nil {t.Fatal(err)}}
-				if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-				var content,media,pointer,location string;var once,forward int
-				if err:=ms.db.QueryRow(`SELECT content,media_type,target_message_id,location,view_once,forwarding_score FROM messages WHERE id='TYPE'`).Scan(&content,&media,&pointer,&location,&once,&forward);err!=nil {t.Fatal(err)}
-				if typed {if content!="" || media!="location" || pointer!="OWN" || location!=`{"latitude":2}` || once!=0 || forward!=3 {t.Fatal("typed destination changed")}} else if content!="payload" || media!=kind || pointer!="TARGET" || location!=`{"latitude":1}` || once!=1 || forward!=2 {t.Fatal("hybrid payload",content,media,pointer,location,once,forward)}
+				} {
+					if _, err := ms.db.Exec(stmt); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := ms.db.Exec(`UPDATE messages SET media_type=?,target_message_id='TARGET',location='{"latitude":1}',view_once=1,forwarding_score=2 WHERE chat_jid='111@lid'`, kind); err != nil {
+					t.Fatal(err)
+				}
+				if typed {
+					if _, err := ms.db.Exec(`UPDATE messages SET media_type='location',content='',location='{"latitude":2}',target_message_id='OWN',view_once=0,forwarding_score=3 WHERE chat_jid='222@s.whatsapp.net'`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+					t.Fatal(err)
+				}
+				var content, media, pointer, location string
+				var once, forward int
+				if err := ms.db.QueryRow(`SELECT content,media_type,target_message_id,location,view_once,forwarding_score FROM messages WHERE id='TYPE'`).Scan(&content, &media, &pointer, &location, &once, &forward); err != nil {
+					t.Fatal(err)
+				}
+				if typed {
+					if content != "" || media != "location" || pointer != "OWN" || location != `{"latitude":2}` || once != 0 || forward != 3 {
+						t.Fatal("typed destination changed")
+					}
+				} else if content != "payload" || media != kind || pointer != "TARGET" || location != `{"latitude":1}` || once != 1 || forward != 2 {
+					t.Fatal("hybrid payload", content, media, pointer, location, once, forward)
+				}
 			})
 		}
 	}
 }
 
 func TestLIDGuardResolutionAfterConfirmedMapping(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-	for _,stmt:=range []string{
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	for _, stmt := range []string{
 		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
 		`INSERT INTO chats(jid) VALUES ('111@lid')`,
 		`INSERT INTO messages(id,chat_jid,content) VALUES ('RESOLVE','111@lid','retained')`,
-	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
-	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-	if queryMessageCount(ms,"111@lid")!=1 {t.Fatal("guard did not hold")}
+	} {
+		if _, err := ms.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if queryMessageCount(ms, "111@lid") != 1 {
+		t.Fatal("guard did not hold")
+	}
 	// Operator action with the bridge stopped, after backup and confirmation.
-	if _,err:=ms.db.Exec(`DELETE FROM lid_chat_migrations WHERE lid_jid='111@lid'`);err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	if _, err := ms.db.Exec(`DELETE FROM lid_chat_migrations WHERE lid_jid='111@lid'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
 	var phone string
-	if err:=ms.db.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&phone);err!=nil || phone!="444@s.whatsapp.net" || queryMessageCount(ms,phone)!=1 || queryMessageCount(ms,"111@lid")!=0 {t.Fatal("confirmed mapping not recorded",phone,err)}
+	if err := ms.db.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&phone); err != nil || phone != "444@s.whatsapp.net" || queryMessageCount(ms, phone) != 1 || queryMessageCount(ms, "111@lid") != 0 {
+		t.Fatal("confirmed mapping not recorded", phone, err)
+	}
 }
 
 func TestLIDMigrationRefusesChangedMapping(t *testing.T) {

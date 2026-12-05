@@ -33,12 +33,12 @@ type archiveAnchorError string
 func (e archiveAnchorError) Error() string { return string(e) }
 
 type archiveDeps struct {
-	store     *MessageStore
-	policy    chatPolicyResolver
-	connected func() bool
-	resolve   func(context.Context, string) (types.JID, error)
-	twin      func(context.Context, types.JID) (types.JID, error)
-	send      appStateSendFunc
+	store       *MessageStore
+	policy      chatPolicyResolver
+	connected   func() bool
+	resolve     func(context.Context, string) (types.JID, error)
+	twin        func(context.Context, types.JID) (types.JID, error)
+	send        appStateSendFunc
 	sendRemoval appStateSendFunc
 }
 

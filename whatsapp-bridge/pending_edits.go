@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-"strings"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -339,8 +339,12 @@ func (s *MessageStore) migratePendingMetadataChats(ctx context.Context, sessionP
 					continue
 				}
 				var guarded bool
- if err:=batch.tx.QueryRow("SELECT EXISTS("+guardedLIDChatsSQL("(SELECT ? AS lid, ? AS pn)")+")",strings.TrimSuffix(chat,"@lid"),strings.TrimSuffix(phone,"@s.whatsapp.net")).Scan(&guarded);err!=nil {return err}
- if guarded {continue}
+				if err := batch.tx.QueryRow("SELECT EXISTS("+guardedLIDChatsSQL("(SELECT ? AS lid, ? AS pn)")+")", strings.TrimSuffix(chat, "@lid"), strings.TrimSuffix(phone, "@s.whatsapp.net")).Scan(&guarded); err != nil {
+					return err
+				}
+				if guarded {
+					continue
+				}
 				if _, err := batch.tx.Exec(`INSERT INTO pending_edits
 					(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms)
 					SELECT ?,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms

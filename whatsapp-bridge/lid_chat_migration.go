@@ -81,7 +81,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	// Drain warnings before further writes on the transaction connection.
-	rows, err := tx.Query(guardedLIDChatsSQL(alias+".whatsmeow_lid_map"))
+	rows, err := tx.Query("SELECT lid_jid FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")")
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	for _, lid := range changed {
 		logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", lid)
 	}
-	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN ("+guardedLIDChatsSQL(alias+".whatsmeow_lid_map")+")"); err != nil { return err }
+	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")"); err != nil {
+		return err
+	}
 
 	var mappedChats int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_to_phone;").Scan(&mappedChats); err != nil {
@@ -406,38 +408,32 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 		}
 		collisions += n
 		result, err := tx.Exec(`UPDATE messages AS d SET
-content=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.content ELSE d.content END,
-message_edit_timestamp=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
-original_content=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.original_content ELSE d.original_content END,
-quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
-mentions=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.mentions ELSE d.mentions END,
-sender_server=CASE WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
-deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
-read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END,
-media_type=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.media_type ELSE d.media_type END,
-location=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.location ELSE d.location END,
-target_message_id=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.target_message_id ELSE d.target_message_id END,
-view_once=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.view_once ELSE d.view_once END,
-forwarding_score=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='') THEN s.forwarding_score ELSE d.forwarding_score END,
-filename=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.filename ELSE d.filename END,
-url=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.url ELSE d.url END,
-media_key=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_key ELSE d.media_key END,
-file_sha256=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_sha256 ELSE d.file_sha256 END,
-file_enc_sha256=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_enc_sha256 ELSE d.file_enc_sha256 END,
-file_length=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_length ELSE d.file_length END,
-direct_path=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.direct_path ELSE d.direct_path END,
-media_presentation=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_presentation ELSE d.media_presentation END,
-timestamp=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='')) OR ((COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0) THEN s.timestamp ELSE d.timestamp END,
-media_retry_chat=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_retry_chat ELSE d.media_retry_chat END,
-media_retry_sender=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_retry_sender ELSE d.media_retry_sender END
+			content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.content ELSE d.content END,
+			message_edit_timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
+			original_content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.original_content ELSE d.original_content END,
+			mentions=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.mentions ELSE d.mentions END,
+			media_type=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_type ELSE d.media_type END,
+			location=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.location ELSE d.location END,
+			target_message_id=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.target_message_id ELSE d.target_message_id END,
+			view_once=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.view_once ELSE d.view_once END,
+			forwarding_score=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.forwarding_score ELSE d.forwarding_score END,
+			filename=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.filename ELSE d.filename END,
+			url=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.url ELSE d.url END,
+			media_key=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_key ELSE d.media_key END,
+			file_sha256=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_sha256 ELSE d.file_sha256 END,
+			file_enc_sha256=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_enc_sha256 ELSE d.file_enc_sha256 END,
+			file_length=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_length ELSE d.file_length END,
+			direct_path=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.direct_path ELSE d.direct_path END,
+			media_presentation=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_presentation ELSE d.media_presentation END,
+			timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.timestamp ELSE d.timestamp END,
+			media_retry_chat=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_chat ELSE d.media_retry_chat END,
+			media_retry_sender=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_sender ELSE d.media_retry_sender END,
+			quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
+			sender_server=CASE WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
+			deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
+			read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END
 		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
-		AND ((COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='')) OR
-(COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR
-(COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='')) OR
-(COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR
-(COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR
-(COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1) OR
-((COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0) AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0))`, pair[1], pair[0])
+		AND ((`+adoptLIDPayloadSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
 		if err != nil {
 			return 0, 0, err
 		}
@@ -453,5 +449,8 @@ media_retry_sender=CASE WHEN (COALESCE(d.content,'')='' AND COALESCE(d.media_typ
 // mapping is a fixed internal SQL source, never a caller-provided identifier.
 // All startup identity rewrites consult this same persisted-pair guard.
 func guardedLIDChatsSQL(mapping string) string {
- return `SELECT old.lid_jid FROM lid_chat_migrations old JOIN `+mapping+` lm ON old.lid_jid=lm.lid||'@lid' WHERE old.phone_jid!=lm.pn||'@s.whatsapp.net'`
+	return `SELECT old.lid_jid FROM lid_chat_migrations old JOIN ` + mapping + ` lm ON old.lid_jid=lm.lid||'@lid' WHERE old.phone_jid!=lm.pn||'@s.whatsapp.net'`
 }
+
+// Adopt a source payload only as a whole, into a credential-free empty stub.
+const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
