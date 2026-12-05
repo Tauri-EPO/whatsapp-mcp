@@ -101,6 +101,9 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(undecryptableSchema); err != nil {
+		t.Fatal(err)
+	}
 	_, err = db.Exec(`
 		CREATE TABLE chats (
 			jid TEXT PRIMARY KEY,
@@ -688,6 +691,11 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	}
 	t.Cleanup(func() { b.Shutdown(2 * time.Second) })
 	b.ctx, b.cancel = context.WithCancel(context.Background())
+	if ms != nil {
+		ms.undecryptableTwin = b.pendingMetadataAlt
+		ms.undecryptableLog = logger
+		ms.undecryptableRetry = b.retryUndecryptableCleanup
+	}
 	b.Policy = b.runtimeChatPolicy(chatPolicy{})
 	b.DownloadMedia = b.downloadMedia
 	b.mediaRetryCooldown = newMediaRetryCooldown()

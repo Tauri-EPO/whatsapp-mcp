@@ -86,7 +86,8 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 	if downloadShares {
 		defer b.queueHistoryShares(historySync.Data)
 	}
-	writeBatch := func(write func(*messageBatch) error) error { return messageStore.BatchContext(ctx, write) }
+	entryCtx := ctx
+	writeBatch := func(write func(*messageBatch) error) error { return messageStore.BatchContext(entryCtx, write) }
 	if b.historyBatchWriter != nil {
 		writeBatch = b.historyBatchWriter
 	}
@@ -210,6 +211,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 			// unchanged and retry an entire transaction rather than individual rows.
 			chunk := messages
 			type preparedSender struct {
+				timestamp          time.Time
 				jid                types.JID
 				stored             string
 				wire               string
@@ -220,6 +222,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 				err                error
 			}
 			prepared := make(map[*waHistorySync.HistorySyncMsg]preparedSender)
+			var entries *undecryptableReader
 			storedInBatch := 0
 			var chunkPeerRows map[string]struct{}
 			storeChunk := func(batch *messageBatch) error {
@@ -242,8 +245,8 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					// Same extraction as the live path (persist.go): view-once
 					// unwrap, text, media, poll. Works on a local view; the
 					// whatsmeow payload is not mutated.
-					ex := extractMessage(msg.Message.Message, timestamp, histMsgID)
 					ready := prepared[msg]
+					ex := extractMessage(msg.Message.Message, ready.timestamp, histMsgID)
 					if ready.own && (ex.edit != nil || ex.empty() || ex.inner.GetSecretEncryptedMessage() != nil) {
 						if err := batch.excludeNonOriginalReceipts(chatJID, ready.chatAlias, histMsgID); err != nil {
 							return err
@@ -300,7 +303,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					if ts == 0 {
 						continue
 					}
-					msgTimestamp := time.Unix(int64(ts), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
+					msgTimestamp := ready.timestamp
 					if !preserveExisting && ex.location != nil && ex.location.Live {
 						if ex.location.update() {
 							key := locationSampleKey{id: msgID, sender: storedSenderJID, fromMe: isFromMe}
@@ -373,6 +376,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 								if ready.err == nil {
 									ready.alias, ready.chatAlias, ready.pendingPreparation, ready.err = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, ready.stored, ready.own)
 								}
+								ready.timestamp = entries.original(undecryptableMessageKey{id: row.Message.GetKey().GetID(), chat: chatJID, alias: ready.chatAlias, sender: ready.stored, own: ready.own}, ready.timestamp)
 								prepared[row] = ready
 							}
 						}
@@ -407,6 +411,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					return
 				}
 				chunk = messages[start:min(start+historyBatchMessages, len(messages))]
+				entryCtx, entries = messageStore.undecryptableContext(ctx)
 				prepared = make(map[*waHistorySync.HistorySyncMsg]preparedSender)
 				// Resolve session-store identities and location aliases before Begin.
 				// Writers recheck pending identity sets; retries refresh outside the writer.
@@ -440,7 +445,9 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					if preparationErr == nil {
 						alias, chatAlias, pendingPreparation, preparationErr = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, stored, own)
 					}
-					prepared[row] = preparedSender{jid: sender, stored: stored, wire: wireSender, alias: alias, chatAlias: chatAlias, pendingPreparation: pendingPreparation, own: own, err: preparationErr}
+					rowTimestamp := time.Unix(int64(row.Message.GetMessageTimestamp()), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
+					rowTimestamp = entries.original(undecryptableMessageKey{id: row.Message.GetKey().GetID(), chat: chatJID, alias: chatAlias, sender: stored, own: own}, rowTimestamp)
+					prepared[row] = preparedSender{timestamp: rowTimestamp, jid: sender, stored: stored, wire: wireSender, alias: alias, chatAlias: chatAlias, pendingPreparation: pendingPreparation, own: own, err: preparationErr}
 				}
 				if stopping() {
 					return

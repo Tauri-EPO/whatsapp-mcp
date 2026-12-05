@@ -269,7 +269,16 @@ type Bridge struct {
 	PurgeScanLimit int
 
 	// origTimes caches send-times of undecryptable first deliveries (see originalTimestamps).
-	origTimes *originalTimestamps
+	origTimes              *originalTimestamps
+	UndecryptableDelay     time.Duration
+	UnavailableRequest     func(context.Context, types.MessageInfo) error
+	undecryptableRequests  undecryptableRequests
+	undecryptableMu        sync.Mutex // serialize alias lookup/insertion with account cleanup
+	undecryptableRows      int64      // upper estimate under undecryptableMu; recalibrated after an empty trim
+	undecryptableRowsKnown bool
+	undecryptableBlocked   atomic.Bool // account cleanup must succeed before recovery resumes
+	undecryptableWarned    time.Time   // guarded by settingsWarnMu
+	undecryptableWait      func(context.Context, time.Duration, <-chan struct{}) bool
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub
 	// mediaRetryCooldown keeps a failed media retry from being sent to the
@@ -397,6 +406,11 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	deploy.warnInvalidEntries(logger)
 	b.Policy = b.runtimeChatPolicy(deploy)
 	b.ctx, b.cancel = context.WithCancel(context.Background())
+	if store != nil {
+		store.undecryptableTwin = b.pendingMetadataAlt
+		store.undecryptableLog = logger
+		store.undecryptableRetry = b.retryUndecryptableCleanup
+	}
 	if b.Webhook != nil {
 		b.Webhook.failures = &b.metrics.webhookFailures
 	}
@@ -452,6 +466,9 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	}
 	b.labelSyncOnce.Do(func() {})
 	b.cancel()
+	b.undecryptableRequests.mu.Lock()
+	b.undecryptableRequests.stopped = true
+	b.undecryptableRequests.mu.Unlock()
 	b.peerReceiptMu.Lock()
 	b.peerReceiptStopped = true
 	b.peerReceiptMu.Unlock()
@@ -481,6 +498,7 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		b.peerReceiptWait.Wait()
+		b.undecryptableRequests.wait.Wait()
 		if shares != nil {
 			shares.stop()
 		}

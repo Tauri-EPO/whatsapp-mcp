@@ -480,14 +480,30 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | `first_message_time`, `last_message_time` | The archive's real boundaries. Anything asked about before the first is unanswerable, not empty. With `after`/`before` set they are the window's boundaries instead |
 | `total_messages` | Messages stored |
 | `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), local-only message times (`first_message_time`, `last_message_time`), and `by_path`; scoped by the removed message's own time |
+| `undecryptable` | Retained unreadable deliveries: `messages`, `by_reason`, `first_time` / `last_time` (original send times), `requested`, and `by_chat`; recovered entries and any key stored under a known alias are excluded |
 | `chats_total`, `chats_with_messages`, `chats_without_messages` | Chats the bridge knows vs. chats it has any message for. A large `chats_without_messages` means metadata synced but history did not |
 | `messages_by_month` | `{"2026-06": 1234, …}` — where coverage thins out |
 | `audio` | The voice-note transcription backlog in the same scope (below) |
-| `gaps` | `[{"from", "to", "hours"}]`, biggest first: periods longer than `gap_hours` with no message in **any** chat in scope |
+| `gaps` | `[{"from", "to", "hours", "undecryptable"}]`, biggest first: periods longer than `gap_hours` with no readable message in **any** chat in scope; `undecryptable` counts unreadable deliveries inside each gap |
 | `gaps_truncated` | `true` when `max_gaps` cut the list |
 | `scope` | `{"after", "before", "chat_jid"}` — the narrowing that produced the numbers, normalised |
 | `allow_list_applied` | `true` when `WHATSAPP_ALLOWED_CHATS` restricted every number above |
 | `hint` | How to read the result and what to do next |
+
+`undecryptable` counts each message ID once within a conversation, combining
+phone/LID twins and ninth-digit spellings with the same identity rules as `removed`.
+Each `by_chat` item has an `undecryptable` count; evidence-only conversations also
+appear in that queue without creating stored chat or message rows. The full
+listing's counts sum to the scoped aggregate. Chat/time bounds and the allow-list
+apply to every count. A non-zero count means the deliveries reached the account
+but could not be decrypted here; `requested` says how many the bridge asked the
+phone about. It does not promise that `request_history` can recover them.
+Recovered entries never count, and older bridges without the table return zeros.
+Counts cover retained evidence only: 90 days / at most 10,000 entries.
+The aggregate `undecryptable.by_chat` map uses the same 50-entry cap as `removed`,
+largest counts first with JID as the tie-break; `truncated` marks overflow.
+On `by_chat=true` pages that map and its flag are omitted, as the removal chat
+breakdown is; each item still carries its full count.
 
 `removed` reports locally removed messages still absent from the archive: `messages`,
 `first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,
@@ -838,6 +854,9 @@ person, and its user part would otherwise be reported as the phone number
 
 ### `list_messages`
 
+Use `coverage` to inspect deliveries this device could not decrypt; they do not
+create message rows.
+
 Message rows (also in `get_message_context`) expose `forwarded` and
 `frequently_forwarded`. `forwarding_score` is null for no forwarding evidence,
 0 for a forwarded message without a hop count, and the received hop count
@@ -846,6 +865,11 @@ column read as not forwarded/unknown. A forward is someone else's words, so do
 not attribute its content to the sender.
 
 Get messages with filters, date ranges, and sorting.
+
+A message recovered after a decryption failure is stored at its original send
+time. If you have already paged past that time, it will not appear in a later
+time page; an enabled message webhook announces it on arrival. Revisit the
+earlier window or look up the message ID to read the recovered row.
 
 **Parameters:**
 
