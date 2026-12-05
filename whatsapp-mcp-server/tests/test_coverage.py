@@ -676,6 +676,13 @@ def test_removal_unknown_message_time(removals):
     assert whatsapp.coverage(after="2026-07-01")["removed"]["messages"] == 2
 
 
+@pytest.mark.parametrize("after", [None, "2026-07-01"])
+def test_removal_hint_names_local_cleanup(removals, after):
+    hint = whatsapp.coverage(after=after)["hint"]
+    assert "rows removed locally" in hint and "removed.by_chat" in hint
+    assert "usually means" not in hint
+
+
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
     import chat_policy
     from tests.conftest import BOB_LID

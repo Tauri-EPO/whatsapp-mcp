@@ -6851,11 +6851,11 @@ def coverage(
         "gaps_truncated": len(gaps) >= max_gaps,
         "scope": scope,
         "allow_list_applied": CHAT_POLICY.restricted,
-        "hint": _coverage_hint(scope, audio),
+        "hint": _coverage_hint(scope, audio, removed),
     }
 
 
-def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
+def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[str, Any]) -> str:
     """How to read the aggregates — different once a window narrows them.
 
     Unbounded, first_message_time is where the archive itself begins and
@@ -6881,9 +6881,14 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
             f"{audio['backlog_cached']} of them with their bytes already cached: transcribe_audio one at a "
             "time, or set TRANSCRIBE_ON_INGEST=1 to walk them in the background."
         )
+    explanation = (
+        "Gaps may contain rows removed locally; inspect removed and removed.by_chat for the audit. "
+        if removed["messages"] else
+        "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
+    )
     return (
-        "Gaps cover every chat in scope: no message at all between 'from' and 'to', which usually means the bridge "
-        f"was down or never synced that period rather than everyone going quiet. {middle} Call "
+        "Gaps cover every chat in scope: no rows currently between 'from' and 'to'. "
+        f"{explanation}{middle} Call "
         "coverage(by_chat=True) for the queue of chats to backfill with request_history(chat_jid); it cannot fill "
         f"a period the phone itself no longer has.{backlog}"
     )
