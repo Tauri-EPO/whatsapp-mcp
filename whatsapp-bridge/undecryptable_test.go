@@ -353,6 +353,32 @@ func TestUndecryptableControlAndRevokeCleanup(t *testing.T) {
 	}
 }
 
+func TestUndecryptableFailedEditRetainsEvidence(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	stamp := time.Now().Truncate(time.Second)
+	original := unreadableInfo("edit-target", chat, stamp)
+	b.handleMessage(&events.Message{Info: original, Message: &waE2E.Message{Conversation: proto.String("before")}})
+	info := unreadableInfo("edit-delivery", chat, stamp.Add(time.Minute))
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	if _, err := b.Store.db.Exec(`CREATE TRIGGER refuse_edit BEFORE UPDATE OF content ON messages WHEN OLD.id='edit-target' BEGIN SELECT RAISE(ABORT,'edit write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	edit := &events.Message{Info: info, Message: incomingEdit(original.ID, "after", info.Timestamp.UnixMilli())}
+	b.handleMessage(edit)
+	var content string
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=?`, original.ID).Scan(&content); err != nil || content != "before" || unreadableCount(t, b.Store) != 1 || b.metrics.storeFailures.Load() != 1 {
+		t.Fatal("failed edit lost recovery evidence", content, err)
+	}
+	if _, err := b.Store.db.Exec(`DROP TRIGGER refuse_edit`); err != nil {
+		t.Fatal(err)
+	}
+	b.handleMessage(edit)
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=?`, original.ID).Scan(&content); err != nil || content != "after" || unreadableCount(t, b.Store) != 0 {
+		t.Fatal("successful edit did not clear evidence", content, err)
+	}
+}
+
 func TestUndecryptableDoesNotChangeMessageConsumers(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)

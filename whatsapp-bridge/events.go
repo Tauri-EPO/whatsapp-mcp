@@ -337,7 +337,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// Receipt events lack stanza types; remember known non-original IDs briefly.
 	if ex.edit != nil || ex.empty() {
 		protocol := ex.inner.GetProtocolMessage()
-		if protocol.GetType() != waE2E.ProtocolMessage_REVOKE || protocol.GetKey().GetID() != msg.Info.ID {
+		if ex.edit == nil && (protocol.GetType() != waE2E.ProtocolMessage_REVOKE || protocol.GetKey().GetID() != msg.Info.ID) {
 			defer clearUnstoredEntry()
 		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
@@ -415,7 +415,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	}
 	// If the live-location ownership check cannot commit, withhold effects too:
 	// an unverified known key must not escape as an unstored webhook message.
-	if rowConsumed {
+	if rowConsumed && (ex.edit == nil || stored) {
 		clearUnstoredEntry()
 	}
 	if ex.edit != nil || rowConsumed || (!stored && ex.location != nil && ex.location.Live) {
