@@ -10,11 +10,12 @@ import (
 
 type phoneRemovalKey struct{ kind, chat, id string }
 type ownRemovalEntry struct {
-	expiry            time.Time
+	expiry, created    time.Time
 	sending, observed bool
 }
 
 const ownRemovalTTL = 24 * time.Hour
+const uncertainRemovalTTL = time.Hour
 const ownRemovalCap = 512
 
 func (d archiveDeps) sendDeletePatch(ctx context.Context, patch appstate.PatchInfo) error {
@@ -57,7 +58,7 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 		}
 		err := b.SendAppState(ctx, patch)
 		for _, key := range keys {
-			b.finishOwnRemoval(key, !appStateDefinitelyNotApplied(err))
+			b.finishOwnRemoval(key, err)
 		}
 		return err
 	})
@@ -82,13 +83,13 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 		var oldest phoneRemovalKey
 		var expiry time.Time
 		for k, entry := range b.ownRemovals {
-			if expiry.IsZero() || entry.expiry.Before(expiry) {
-				oldest, expiry = k, entry.expiry
+			if expiry.IsZero() || entry.created.Before(expiry) {
+				oldest, expiry = k, entry.created
 			}
 		}
 		delete(b.ownRemovals, oldest)
 	}
-	b.ownRemovals[key] = ownRemovalEntry{expiry: now.Add(ownRemovalTTL), sending: sending}
+	b.ownRemovals[key] = ownRemovalEntry{expiry: now.Add(ownRemovalTTL), created: now, sending: sending}
 }
 
 func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time) bool {
@@ -111,13 +112,15 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time) bool {
 	return true
 }
 
-func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, mayHaveApplied bool) {
+func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
+	mayHaveApplied:=!appStateDefinitelyNotApplied(sendErr)
 	b.ownRemovalMu.Lock()
 	entry, found := b.ownRemovals[key]
 	if !mayHaveApplied || entry.observed {
 		delete(b.ownRemovals, key)
 	} else if found {
 		entry.sending = false
+		if !appStateAccepted(sendErr) {entry.expiry=time.Now().Add(uncertainRemovalTTL)}
 		b.ownRemovals[key] = entry
 	}
 	b.ownRemovalMu.Unlock()

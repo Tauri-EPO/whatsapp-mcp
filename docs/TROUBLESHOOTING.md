@@ -131,7 +131,9 @@ increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
 are ignored. Echoes of this bridge's accepted or uncertain deletion patches
 are suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting the oldest
-when full. Keys remain until consumed, with a 24-hour safety expiry; a bridge
+when full. Accepted patches retain keys until consumed, with a 24-hour safety
+expiry; unknown outcomes expire after one hour. Identifiable SDK pre-send
+version/key/encoding failures release their keys immediately. A bridge
 restart loses this in-memory cache, so a later echo may then count as a phone
 removal. Unmatched actions remain observations. Only a definite rejection
 discards an unconsumed key early; a timeout can still yield a bridge echo on a later fetch. Mirroring

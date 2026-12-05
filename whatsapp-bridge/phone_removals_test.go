@@ -9,6 +9,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -177,7 +178,7 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 }
 
 func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
-	for _, sendErr := range []error{nil, context.DeadlineExceeded, fmt.Errorf("failed to fetch app state after sending update: %w", context.DeadlineExceeded)} {
+	for _, sendErr := range []error{nil, fmt.Errorf("failed to fetch app state after sending update: %w", context.DeadlineExceeded)} {
 		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 		chat := types.NewJID("222", types.DefaultUserServer)
 		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
@@ -191,6 +192,39 @@ func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
 		if b.removalEcho(key, before.Add(4*time.Hour)) {
 			t.Fatal("echo was not consumed")
 		}
+	}
+}
+
+func TestOwnRemovalPreSendFailuresReleaseKeys(t *testing.T) {
+	for _,sendErr:=range []error{
+		sqlstore.ErrInvalidLength,
+		fmt.Errorf("invalid saved app state version 0 for name fake (hash 00)"),
+		fmt.Errorf("failed to get latest app state key ID: fake"),
+		fmt.Errorf("failed to get app state key details with key ID 00: fake"),
+		fmt.Errorf("failed to marshal mutation index: fake"),
+		fmt.Errorf("failed to marshal mutation: fake"),
+		fmt.Errorf("failed to encrypt mutation: fake"),
+		fmt.Errorf("failed to update state hash: fake"),
+		fmt.Errorf("failed to marshal compiled patch: fake"),
+	} {
+		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),&recordingLogger{})
+		chat:=types.NewJID("222",types.DefaultUserServer)
+		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return sendErr}
+		patch:=appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}}
+		_ = b.sendRemovalAppState(context.Background(),patch)
+		b.recordPhoneRemoval("delete_chat",chat,"",false)
+		if b.metrics.phoneDeleteChat.Load()!=1 {t.Fatal("pre-send error swallowed a phone event",sendErr)}
+		if appStateDefinitelyNotApplied(fmt.Errorf("failed to fetch app state after sending update: %w",sendErr)) {t.Fatal("confirmation failure misclassified",sendErr)}
+	}
+}
+
+func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
+	for _,probe:=range []struct{after time.Duration;want bool}{{30*time.Minute,true},{2*time.Hour,false}} {
+		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
+		chat:=types.NewJID("222",types.DefaultUserServer);before:=time.Now()
+		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return context.DeadlineExceeded}
+		_ = b.sendRemovalAppState(context.Background(),appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}})
+		if got:=b.removalEcho(phoneRemovalKey{"delete_chat",chat.String(),""},before.Add(probe.after));got!=probe.want {t.Fatal("wrong uncertain expiry",probe.after,got)}
 	}
 }
 

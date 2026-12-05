@@ -14,6 +14,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -225,9 +226,25 @@ func appStateDefinitelyNotApplied(err error) bool {
 		return false
 	}
 	var notSent appStateNotSentError
-	return errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
+	if errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
 		errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
-		err.Error() == "no app state keys found, creating app state keys is not yet supported"
+		errors.Is(err, sqlstore.ErrInvalidLength) ||
+		err.Error() == "no app state keys found, creating app state keys is not yet supported" {return true}
+	// Pinned SendAppState returns version-read errors unwrapped; only the
+	// invalid-version sentinel/text is identifiable. Latest-key and EncodePatch
+	// failures have these unique pre-send wrappers. Confirmation-fetch failures
+	// were excluded above, even if their wrapped cause uses the same text.
+	for _,prefix:=range []string{
+		"invalid saved app state version 0 for name ",
+		"failed to get latest app state key ID: ",
+		"failed to get app state key details with key ID ",
+		"failed to marshal mutation index: ",
+		"failed to marshal mutation: ",
+		"failed to encrypt mutation: ",
+		"failed to update state hash: ",
+		"failed to marshal compiled patch: ",
+	} {if strings.HasPrefix(err.Error(),prefix) {return true}}
+	return false
 }
 
 func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]any, action string) {
