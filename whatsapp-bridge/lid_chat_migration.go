@@ -518,10 +518,15 @@ func reverseLIDMigrationGuard(ex locationWriter, lid, phone string) (bool, error
 		return false, err
 	}
 	user := strings.TrimSuffix(phone, "@s.whatsapp.net")
-	alternate := brMobileAlternate(user) + "@s.whatsapp.net"
+	match := "phone_jid=?"
+	args := []any{lid, phone}
+	if alternate := brMobileAlternate(user); alternate != "" {
+		match = "phone_jid IN (?,?)"
+		args = append(args, alternate+"@s.whatsapp.net")
+	}
 	var guarded bool
 	err = ex.QueryRow(`SELECT EXISTS(SELECT 1 FROM lid_chat_migrations
- WHERE lid_jid!=? AND phone_jid IN (?,?))`, lid, phone, alternate).Scan(&guarded)
+ WHERE lid_jid!=? AND `+match+`)`, args...).Scan(&guarded)
 	return guarded, err
 }
 
@@ -570,9 +575,16 @@ func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
 	// ledger insertion order must not freeze an already accepted identity.
 	for _, pair := range pairs {
 		user := strings.TrimSuffix(pair[1], "@s.whatsapp.net")
+		match := "lm.pn=?"
+		args := []any{user}
+		if alternate := brMobileAlternate(user); alternate != "" {
+			match = "lm.pn IN (?,?)"
+			args = append(args, alternate)
+		}
+		args = append(args, pair[0])
 		if _, err := tx.Exec(fmt.Sprintf(`INSERT OR IGNORE INTO tmp_lid_migration_guard
- SELECT lm.lid||'@lid' FROM %s.whatsmeow_lid_map lm WHERE lm.pn IN (?,?) AND lm.lid||'@lid'!=?
- AND NOT EXISTS(SELECT 1 FROM lid_chat_migrations own WHERE own.lid_jid=lm.lid||'@lid' AND own.phone_jid=lm.pn||'@s.whatsapp.net')`, alias), user, brMobileAlternate(user), pair[0]); err != nil {
+ SELECT lm.lid||'@lid' FROM %s.whatsmeow_lid_map lm WHERE %s AND lm.lid||'@lid'!=?
+ AND NOT EXISTS(SELECT 1 FROM lid_chat_migrations own WHERE own.lid_jid=lm.lid||'@lid' AND own.phone_jid=lm.pn||'@s.whatsapp.net')`, alias, match), args...); err != nil {
 			return err
 		}
 	}

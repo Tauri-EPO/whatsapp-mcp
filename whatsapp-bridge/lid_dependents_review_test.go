@@ -64,6 +64,37 @@ func TestLiveVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDEmptyAlternateNeverMatchesEmptyPhone(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES ('333','')`)
+	if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net',?)`, dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	tx, finish, err := ms.beginMessageMigration("empty_alt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if _, err := tx.Exec(`ATTACH DATABASE ? AS empty_alt`, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareLIDMigrationGuard(tx, "empty_alt"); err != nil {
+		t.Fatal(err)
+	}
+	var guards int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM tmp_lid_migration_guard`).Scan(&guards); err != nil || guards != 0 {
+		t.Fatal("empty alternate guarded unmapped row", guards, err)
+	}
+	if _, err := tx.Exec(`UPDATE lid_chat_migrations SET phone_jid='@s.whatsapp.net'`); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := reverseLIDMigrationGuard(tx, "333@lid", "444@s.whatsapp.net")
+	if err != nil || guarded {
+		t.Fatal("fabricated alternate matched malformed ledger phone", guarded, err)
+	}
+}
+
 func TestLIDBareVoterRequiresNamespaceEvidenceAndNeverRewritesKnownPhone(t *testing.T) {
 	for _, knownPhone := range []bool{false, true} {
 		for _, pointer := range []bool{false, true} {
