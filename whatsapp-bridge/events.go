@@ -171,10 +171,16 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// Recover the true send-time if this message first arrived undecryptable and is
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
-	markerAlias,markerErr := b.markerAlias(writeCtx,resolvedChat,msg.Info.Chat,msg.Info.ID)
- if markerErr!=nil {b.noteStoreFailure("marker alias",msg.Info.ID,chatJID,markerErr);return}
- msgTimestamp,markerErr := markerTimestamp(messageStore.db,chatJID,msg.Info.ID,msg.Info.Timestamp,markerAlias)
- if markerErr!=nil {b.noteStoreFailure("marker timestamp",msg.Info.ID,chatJID,markerErr);return}
+	markerAlias, markerErr := b.markerAlias(writeCtx, resolvedChat, msg.Info.Chat, msg.Info.ID)
+	if markerErr != nil {
+		b.noteStoreFailure("marker alias", msg.Info.ID, chatJID, markerErr)
+		return
+	}
+	msgTimestamp, markerErr := markerTimestamp(messageStore.db, chatJID, msg.Info.ID, msg.Info.Timestamp, markerAlias)
+	if markerErr != nil {
+		b.noteStoreFailure("marker timestamp", msg.Info.ID, chatJID, markerErr)
+		return
+	}
 	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))
@@ -237,7 +243,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if voteContent != "" {
 			storeRow("poll vote", func() error {
 				var err error
-				rowConsumed, err = messageStore.storePollVoteMessageResult(msg.Info.ID, chatJID, storedSenderJID, voteContent, msgTimestamp, msg.Info.IsFromMe, pollID, logger,markerAlias)
+				rowConsumed, err = messageStore.storePollVoteMessageResult(msg.Info.ID, chatJID, storedSenderJID, voteContent, msgTimestamp, msg.Info.IsFromMe, pollID, logger, markerAlias)
 				return err
 			})
 		}
@@ -266,7 +272,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
 				return messageStore.Batch(func(batch *messageBatch) error {
-					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true, pendingChatAlias:markerAlias}
+					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true, pendingChatAlias: markerAlias}
 					var err error
 					rowConsumed, err = persistMessageResult(batch, msg.Info.ID, chatJID, storedSenderJID, msgTimestamp, msg.Info.IsFromMe, ex, false, logger)
 					if err != nil || rowConsumed {

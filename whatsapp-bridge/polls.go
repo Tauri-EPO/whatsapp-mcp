@@ -277,7 +277,7 @@ func (b *Bridge) handlePollVote(ctx context.Context, evt *events.Message, chatJI
 // is the row's: the caller reports it (store_failures.go), with a retry on the
 // live path.
 func (store *MessageStore) storePollVoteMessage(id, chatJID, sender, content string, ts time.Time, fromMe bool, pollID string, logger waLog.Logger) error {
-	_, err := store.storePollVoteMessageResult(id, chatJID, sender, content, ts, fromMe, pollID, logger,"")
+	_, err := store.storePollVoteMessageResult(id, chatJID, sender, content, ts, fromMe, pollID, logger, "")
 	return err
 }
 
@@ -416,7 +416,7 @@ func (b *Bridge) initialHistoryVotePass(previous <-chan struct{}, done chan<- st
 
 func (store *MessageStore) storePollVoteMessageResult(id, chatJID, sender, content string, ts time.Time, fromMe bool, pollID string, logger waLog.Logger, chatAlias string, markers ...historyVoteMarkers) (consumed bool, err error) {
 	err = store.Batch(func(batch *messageBatch) error {
-		ex := extractedMessage{content: content, mediaType: "poll_vote", filename: pollID, hasLength: true,pendingChatAlias:chatAlias}
+		ex := extractedMessage{content: content, mediaType: "poll_vote", filename: pollID, hasLength: true, pendingChatAlias: chatAlias}
 		consumed, err = persistMessageResult(batch, id, chatJID, sender, ts, fromMe, ex, false, logger)
 		if err != nil || consumed {
 			return err
@@ -490,10 +490,13 @@ func (b *Bridge) storeHistoryVotePassGated(work []*historyVoteWork, retryMissing
 					})
 				}
 				b.storeLive("history poll vote", evt.Info.ID, chatJID, func() error {
-					chat,_:=types.ParseJID(chatJID)
- alias,aliasErr:=b.markerAlias(context.WithoutCancel(b.ctx),chat,evt.Info.Chat,evt.Info.ID);if aliasErr!=nil{return aliasErr}
- _, err := b.Store.storePollVoteMessageResult(evt.Info.ID, chatJID, storedSender(vote.sender),
-						pollVoteContent(names), evt.Info.Timestamp, evt.Info.IsFromMe, pollID, b.Log, alias,vote.markers)
+					chat, _ := types.ParseJID(chatJID)
+					alias, aliasErr := b.markerAlias(context.WithoutCancel(b.ctx), chat, evt.Info.Chat, evt.Info.ID)
+					if aliasErr != nil {
+						return aliasErr
+					}
+					_, err := b.Store.storePollVoteMessageResult(evt.Info.ID, chatJID, storedSender(vote.sender),
+						pollVoteContent(names), evt.Info.Timestamp, evt.Info.IsFromMe, pollID, b.Log, alias, vote.markers)
 					return err
 				})
 			} else {

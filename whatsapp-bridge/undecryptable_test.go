@@ -324,7 +324,7 @@ func TestUndecryptableDuplicateDoesNotAdvanceChat(t *testing.T) {
 	info.Timestamp = stamp.Add(time.Hour)
 	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 	var raw any
-	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, phone.String()).Scan(&raw); err != nil || raw!=nil {
+	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, phone.String()).Scan(&raw); err != nil || raw != nil {
 		t.Fatal(raw, err)
 	}
 }
@@ -387,7 +387,9 @@ func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
 				t.Fatal("worker did not settle")
 			}
 			if refusal == "expired" {
- if b.metrics.undecryptableRequests[4].Load()!=1 {t.Fatal("expiry not counted")}
+				if b.metrics.undecryptableRequests[4].Load() != 1 {
+					t.Fatal("expiry not counted")
+				}
 				select {
 				case <-sent:
 					t.Fatal("expired request sent")

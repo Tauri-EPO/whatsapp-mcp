@@ -164,8 +164,8 @@ type messageBatch struct {
 	receiptsActive   bool
 	metadataPrepared map[pendingOriginalKey]bool
 	historyReplay    bool
-	markersChecked bool
-	markersActive bool
+	markersChecked   bool
+	markersActive    bool
 }
 
 type pendingOriginalKey struct {
@@ -247,8 +247,11 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	}
 	message.HistoryReplay = b.historyReplay
 	return b.write(func() error {
-		stamp,err:=b.markerTime(message.ChatJID,message.ID,message.Timestamp,message.PendingChatAlias)
- if err!=nil{return err};message.Timestamp=stamp
+		stamp, err := b.markerTime(message.ChatJID, message.ID, message.Timestamp, message.PendingChatAlias)
+		if err != nil {
+			return err
+		}
+		message.Timestamp = stamp
 		key := pendingOriginalKey{id: message.ID, own: message.IsFromMe}
 		if prepared := message.PendingPreparation; prepared != nil && !b.metadataPrepared[key] {
 			var current string
@@ -267,13 +270,17 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if err != nil {
 			return err
 		}
-		if message.MediaType=="undecryptable" {b.markersActive=true}
+		if message.MediaType == "undecryptable" {
+			b.markersActive = true
+		}
 		if b.markersActive && message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
 			// A twin marker is diagnostic state, not a removed archive message.
 			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil {
 				return err
 			}
- if err:=clearMarkerOnlyChat(b.tx,message.PendingChatAlias);err!=nil{return err}
+			if err := clearMarkerOnlyChat(b.tx, message.PendingChatAlias); err != nil {
+				return err
+			}
 		}
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {
@@ -303,13 +310,17 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	})
 }
 
-func (b *messageBatch) markerTime(chat,id string,incoming time.Time,aliases ...string)(time.Time,error) {
+func (b *messageBatch) markerTime(chat, id string, incoming time.Time, aliases ...string) (time.Time, error) {
 	if !b.markersChecked {
-		if err:=b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE media_type='undecryptable')`).Scan(&b.markersActive);err!=nil{return incoming,err}
-		b.markersChecked=true
+		if err := b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE media_type='undecryptable')`).Scan(&b.markersActive); err != nil {
+			return incoming, err
+		}
+		b.markersChecked = true
 	}
-	if !b.markersActive{return incoming,nil}
-	return markerTimestamp(b.tx,chat,id,incoming,aliases...)
+	if !b.markersActive {
+		return incoming, nil
+	}
+	return markerTimestamp(b.tx, chat, id, incoming, aliases...)
 }
 
 // A phone replay can normalize a formerly unmapped LID to the phone chat.

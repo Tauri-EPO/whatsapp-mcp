@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
-	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"google.golang.org/protobuf/proto"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,67 +152,147 @@ func TestUndecryptableRestartRestoresRecentMarkers(t *testing.T) {
 }
 
 func TestUndecryptableRedeliveryAfterCancel(t *testing.T) {
-	phone:=types.NewJID("5511999999999",types.DefaultUserServer);lid:=types.NewJID("123456789",types.HiddenUserServer)
-	for _,control:=range []bool{false,true} {
-		mapping:=&mockLIDStore{}
-		b:=testBridge(t,newTestClient(mapping),newTestMessageStore(t),installRecordingLogger(t))
-		stamp:=time.Now().Truncate(time.Second);info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:lid,Sender:lid},ID:"shutdown",Timestamp:stamp}
-		b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-		mapping.pnByLID=map[types.JID]types.JID{lid:phone};mapping.lidByPN=map[types.JID]types.JID{phone:lid}
-		b.cancel();info.Chat=phone;info.Sender=phone;info.Timestamp=stamp.Add(time.Hour)
-		payload:=&waE2E.Message{Conversation:proto.String("recovered")};if control{payload=&waE2E.Message{}}
-		b.handleMessage(&events.Message{Info:info,Message:payload})
-		var markers int;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE media_type='undecryptable'`).Scan(&markers);err!=nil || markers!=0{t.Fatal(markers,err)}
-		if !control{var raw any;if err:=b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=?`,info.ID).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}}
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	for _, control := range []bool{false, true} {
+		mapping := &mockLIDStore{}
+		b := testBridge(t, newTestClient(mapping), newTestMessageStore(t), installRecordingLogger(t))
+		stamp := time.Now().Truncate(time.Second)
+		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: lid, Sender: lid}, ID: "shutdown", Timestamp: stamp}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+		mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+		b.cancel()
+		info.Chat = phone
+		info.Sender = phone
+		info.Timestamp = stamp.Add(time.Hour)
+		payload := &waE2E.Message{Conversation: proto.String("recovered")}
+		if control {
+			payload = &waE2E.Message{}
+		}
+		b.handleMessage(&events.Message{Info: info, Message: payload})
+		var markers int
+		if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE media_type='undecryptable'`).Scan(&markers); err != nil || markers != 0 {
+			t.Fatal(markers, err)
+		}
+		if !control {
+			var raw any
+			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=?`, info.ID).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+				t.Fatal(raw, err)
+			}
+		}
 	}
 }
 
 func TestUndecryptableMarkerOnlyChatLifecycle(t *testing.T) {
-	for _,preserve:=range []bool{false,true} {
-		b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t)); chat:=types.NewJID("5511999999999",types.DefaultUserServer)
-		info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"anonymous",Timestamp:time.Now()}
-		b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-		var raw any;if err:=b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,chat.String()).Scan(&raw);err!=nil || raw!=nil{t.Fatal(raw,err)}
-		if preserve{if err:=b.Store.EnsureChat(chat.String(),"Alice");err!=nil{t.Fatal(err)}}
-		b.handleMessage(&events.Message{Info:info,Message:&waE2E.Message{}})
-		var count int;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid=?`,chat.String()).Scan(&count);err!=nil || (count==1)!=preserve{t.Fatal(count,err)}
+	for _, preserve := range []bool{false, true} {
+		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+		chat := types.NewJID("5511999999999", types.DefaultUserServer)
+		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: "anonymous", Timestamp: time.Now()}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		var raw any
+		if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, chat.String()).Scan(&raw); err != nil || raw != nil {
+			t.Fatal(raw, err)
+		}
+		if preserve {
+			if err := b.Store.EnsureChat(chat.String(), "Alice"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{}})
+		var count int
+		if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid=?`, chat.String()).Scan(&count); err != nil || (count == 1) != preserve {
+			t.Fatal(count, err)
+		}
 	}
 }
 
 func TestUndecryptableReactionAndHistoryRetryTwins(t *testing.T) {
-	for _,history:=range []bool{false,true}{
-		phone:=types.NewJID("5511999999999",types.DefaultUserServer);lid:=types.NewJID("123456789",types.HiddenUserServer);mapping:=&mockLIDStore{}
-		b:=testBridge(t,newTestClient(mapping),newTestMessageStore(t),installRecordingLogger(t));stamp:=time.Now().Truncate(time.Second)
-		info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:lid,Sender:lid},ID:"pointer",Timestamp:stamp}
-		b.handleUndecryptable(&events.UndecryptableMessage{Info:info});mapping.pnByLID=map[types.JID]types.JID{lid:phone};mapping.lidByPN=map[types.JID]types.JID{phone:lid}
-		info.Chat=phone;info.Sender=phone;info.Timestamp=stamp.Add(time.Hour)
-		if history{
-			attempts:=0;b.StoreRetryDelays=[]time.Duration{0};b.historyBatchWriter=func(fn func(*messageBatch)error)error{attempts++;if attempts==1{return codedError(5)};return b.Store.Batch(fn)}
-			b.handleHistorySync(&events.HistorySync{Data:&waHistorySync.HistorySync{SyncType:waHistorySync.HistorySync_RECENT.Enum(),Conversations:[]*waHistorySync.Conversation{{ID:proto.String(phone.String()),Messages:[]*waHistorySync.HistorySyncMsg{{Message:&waWeb.WebMessageInfo{Key:&waCommon.MessageKey{ID:proto.String(info.ID)},MessageTimestamp:proto.Uint64(uint64(info.Timestamp.Unix())),Message:&waE2E.Message{Conversation:proto.String("replayed")}}}}}}}}) //nolint:gosec // positive fixture timestamp
-			if attempts<2{t.Fatal("history did not retry")}
-		}else{b.handleMessage(&events.Message{Info:info,Message:&waE2E.Message{ReactionMessage:&waE2E.ReactionMessage{Key:&waCommon.MessageKey{ID:proto.String("original")},Text:proto.String("👍")}}})}
-		var count int;var raw any;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`,info.ID).Scan(&count);err!=nil || count!=1{t.Fatal(count,err)}
-		if err:=b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
+	for _, history := range []bool{false, true} {
+		phone := types.NewJID("5511999999999", types.DefaultUserServer)
+		lid := types.NewJID("123456789", types.HiddenUserServer)
+		mapping := &mockLIDStore{}
+		b := testBridge(t, newTestClient(mapping), newTestMessageStore(t), installRecordingLogger(t))
+		stamp := time.Now().Truncate(time.Second)
+		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: lid, Sender: lid}, ID: "pointer", Timestamp: stamp}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+		mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+		info.Chat = phone
+		info.Sender = phone
+		info.Timestamp = stamp.Add(time.Hour)
+		if history {
+			attempts := 0
+			b.StoreRetryDelays = []time.Duration{0}
+			b.historyBatchWriter = func(fn func(*messageBatch) error) error {
+				attempts++
+				if attempts == 1 {
+					return codedError(5)
+				}
+				return b.Store.Batch(fn)
+			}
+			b.handleHistorySync(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(phone.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID)}, MessageTimestamp: proto.Uint64(uint64(info.Timestamp.Unix())), Message: &waE2E.Message{Conversation: proto.String("replayed")}}}}}}}}) //nolint:gosec // positive fixture timestamp
+			if attempts < 2 {
+				t.Fatal("history did not retry")
+			}
+		} else {
+			b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Key: &waCommon.MessageKey{ID: proto.String("original")}, Text: proto.String("👍")}}})
+		}
+		var count int
+		var raw any
+		if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`, info.ID).Scan(&count); err != nil || count != 1 {
+			t.Fatal(count, err)
+		}
+		if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`, info.ID, phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+			t.Fatal(raw, err)
+		}
 	}
 }
 
 func TestUndecryptableBatchFastPathAndNewMarker(t *testing.T) {
-	ms:=newTestMessageStore(t);chat:="5511999999999@s.whatsapp.net";seedChats(t,ms,chat);stamp:=time.Now().Truncate(time.Second)
-	if err:=ms.Batch(func(batch *messageBatch)error {
-		for _,id:=range []string{"first","second"}{if err:=batch.StoreMessage(storedMessage{ID:id,ChatJID:chat,Content:"text",Timestamp:stamp});err!=nil{return err}}
-		if !batch.markersChecked || batch.markersActive {t.Fatal("normal batch did not cache marker absence")}
-		if err:=batch.StoreMessage(storedMessage{ID:"new-marker",ChatJID:chat,MediaType:"undecryptable",Timestamp:stamp});err!=nil{return err}
-		if !batch.markersActive{t.Fatal("same-batch marker not detected")}
-		return batch.StoreMessage(storedMessage{ID:"new-marker",ChatJID:chat,Content:"real",Timestamp:stamp.Add(time.Hour)})
-	});err!=nil{t.Fatal(err)}
-	var raw any;if err:=ms.db.QueryRow(`SELECT timestamp FROM messages WHERE id='new-marker'`).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
+	ms := newTestMessageStore(t)
+	chat := "5511999999999@s.whatsapp.net"
+	seedChats(t, ms, chat)
+	stamp := time.Now().Truncate(time.Second)
+	if err := ms.Batch(func(batch *messageBatch) error {
+		for _, id := range []string{"first", "second"} {
+			if err := batch.StoreMessage(storedMessage{ID: id, ChatJID: chat, Content: "text", Timestamp: stamp}); err != nil {
+				return err
+			}
+		}
+		if !batch.markersChecked || batch.markersActive {
+			t.Fatal("normal batch did not cache marker absence")
+		}
+		if err := batch.StoreMessage(storedMessage{ID: "new-marker", ChatJID: chat, MediaType: "undecryptable", Timestamp: stamp}); err != nil {
+			return err
+		}
+		if !batch.markersActive {
+			t.Fatal("same-batch marker not detected")
+		}
+		return batch.StoreMessage(storedMessage{ID: "new-marker", ChatJID: chat, Content: "real", Timestamp: stamp.Add(time.Hour)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var raw any
+	if err := ms.db.QueryRow(`SELECT timestamp FROM messages WHERE id='new-marker'`).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+		t.Fatal(raw, err)
+	}
 }
 
 func TestUndecryptableLimitCountsJobOnce(t *testing.T) {
-	b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t));b.sessionReady=func()bool{return true};b.UndecryptableDelay=time.Hour
-	chat:=types.NewJID("5511999999999",types.DefaultUserServer);info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"limited-once",Timestamp:time.Now()}
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info});b.undecryptableRequests.refilled=time.Now()
-	b.requestUndecryptable(info,chat.String());b.requestUndecryptable(info,chat.String())
-	if b.metrics.undecryptableRequests[2].Load()!=1{t.Fatal("rate-limit counter counts polls")}
-	if !strings.Contains(b.renderMetrics(),`result="expired"} 0`){t.Fatal("missing expired zero series")}
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	b.sessionReady = func() bool { return true }
+	b.UndecryptableDelay = time.Hour
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: "limited-once", Timestamp: time.Now()}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	b.undecryptableRequests.refilled = time.Now()
+	b.requestUndecryptable(info, chat.String())
+	b.requestUndecryptable(info, chat.String())
+	if b.metrics.undecryptableRequests[2].Load() != 1 {
+		t.Fatal("rate-limit counter counts polls")
+	}
+	if !strings.Contains(b.renderMetrics(), `result="expired"} 0`) {
+		t.Fatal("missing expired zero series")
+	}
 }

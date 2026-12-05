@@ -180,7 +180,9 @@ func openWhatsmeowContactsDB(path string) (*sql.DB, error) {
 }
 
 func ensureMessageStoreSchema(db *sql.DB) error {
- if err:=ensureColumn(db,"chats","undecryptable_only","BOOLEAN NOT NULL DEFAULT 0");err!=nil{return err}
+	if err := ensureColumn(db, "chats", "undecryptable_only", "BOOLEAN NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	if err := ensureColumn(db, "messages", "undecryptable_rerequest", "BOOLEAN NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
