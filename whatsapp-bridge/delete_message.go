@@ -54,9 +54,6 @@ func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
 		if n == 0 {
 			return sql.ErrNoRows
 		}
-		if _, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "orphan", "chat_jid = ? AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) = ?", chatJID, messageID); err != nil {
-			return err
-		}
 		for _, table := range []string{"pending_receipts", "receipt_nonoriginals"} {
 			if _, err := batch.tx.Exec(`DELETE FROM `+table+` WHERE message_id=? AND chat_jid=?`, messageID, chatJID); err != nil {
 				return err

@@ -37,10 +37,12 @@ func TestMessageRemovalOperations(t *testing.T) {
 				t.Fatal(err)
 			}
 			var count int
-			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&count); err != nil || count != 2 {
+			wantRows := 2; if path == "local_delete" { wantRows = 1 }
+			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&count); err != nil || count != wantRows {
 				t.Fatalf("tombstones=%d err=%v", count, err)
 			}
 			wantPrimary, wantOrphan := int64(1), int64(1)
+			if path == "local_delete" { wantOrphan = 0 }
 			if path == "chat_delete" {
 				wantPrimary, wantOrphan = 2, 0
 			}
@@ -52,6 +54,17 @@ func TestMessageRemovalOperations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLocalDeletePreservesReactionAndVotePointers(t *testing.T) {
+ store := newTestMessageStore(t)
+ const chat = "5511999999999@s.whatsapp.net"
+ for _, id := range []string{"original", "reaction", "poll_vote"} { seedMessage(t, store, id, chat, true) }
+ if _, err := store.db.Exec(`UPDATE messages SET media_type=id, target_message_id='original' WHERE id <> 'original'`); err != nil { t.Fatal(err) }
+ if err := store.DeleteMessageRow("original", chat); err != nil { t.Fatal(err) }
+ var count int
+ if err := store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id IN ('reaction','poll_vote')`).Scan(&count); err != nil || count != 2 { t.Fatalf("pointers=%d err=%v", count, err) }
+ if store.removals.counts[0].Load() != 1 || store.removals.counts[3].Load() != 0 { t.Fatal("local deletion cascaded") }
 }
 
 func TestChatRangeRemovalKeepsPointerPath(t *testing.T) {
