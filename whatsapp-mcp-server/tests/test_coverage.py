@@ -655,6 +655,19 @@ def test_removal_restored_under_twin_without_chat_row(removals, reverse):
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
+def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
+    from tests.conftest import BOB_LID
+
+    lid = f"{BOB_LID}@lid"
+    with removals.messages() as conn:
+        conn.execute("INSERT INTO message_removals VALUES ('lid-only', ?, '2026-09-01', 'local_delete', '2026-07-25')", (lid,))
+    monkeypatch.setenv("WHATSAPP_ALLOWED_CHATS", BOB)
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
+    rows = whatsapp.coverage(by_chat=True)["items"]
+    assert len(rows) == 1
+    assert rows[0]["chat_jid"] == BOB and rows[0]["removed"] == 2
+
+
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
     import chat_policy
     from tests.conftest import BOB_LID

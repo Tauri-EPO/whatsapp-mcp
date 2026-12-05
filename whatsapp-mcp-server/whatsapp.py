@@ -6455,9 +6455,17 @@ def _coverage_by_chat(
             "stub_only": depth_of == 1,
         }
         aliases = list(twin.aliases) if twin is not None else [jid]
-        policy, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
-        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", aliases), policy])
-        item["removed"] = _coverage_removed(cur, removal_where, [*window_params, *aliases, *policy_params])["messages"]
+        counterparts = _cached_lid_counterparts([member.split("@", 1)[0] for member in aliases])
+        for member in list(aliases):
+            user, _, server = member.partition("@")
+            if user in counterparts and server in ("lid", "s.whatsapp.net"):
+                other = f"{counterparts[user]}@{'s.whatsapp.net' if server == 'lid' else 'lid'}"
+                if other not in aliases:
+                    aliases.append(other)
+        # The listing row has already passed the chat policy. Its confirmed
+        # aliases describe that same conversation, rather than separate grants.
+        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", aliases)])
+        item["removed"] = _coverage_removed(cur, removal_where, [*window_params, *aliases])["messages"]
         if twin is not None:
             item["aliases"] = list(twin.aliases)
         items.append(item)
