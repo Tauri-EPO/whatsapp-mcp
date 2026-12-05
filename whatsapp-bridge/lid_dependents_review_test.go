@@ -109,18 +109,25 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
-func TestLiveVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
+func TestLiveVoteSameSecondCanBecomeUndecodable(t *testing.T) {
 	ms := newTestMessageStore(t)
-	stamp := time.Now()
+	stamp := time.Now().Truncate(time.Second)
+	if err := ms.StorePoll("POLL", "222@s.whatsapp.net", &pollCreation{Question: "question", Options: []string{"A"}, SelectableCount: 1}, stamp); err != nil {
+		t.Fatal(err)
+	}
 	if err := ms.StorePollVote("POLL", "222@s.whatsapp.net", "222", []string{"A"}, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if err := ms.StoreUndecodablePollVote("POLL", "222@s.whatsapp.net", "222", stamp); err != nil {
+	if err := ms.StoreUndecodablePollVote("POLL", "222@s.whatsapp.net", "222", stamp.Add(500*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	var selected string
-	if err := ms.db.QueryRow(`SELECT selected_json FROM poll_votes WHERE poll_message_id='POLL'`).Scan(&selected); err != nil || selected != `["A"]` {
+	var selected sql.NullString
+	if err := ms.db.QueryRow(`SELECT selected_json FROM poll_votes WHERE poll_message_id='POLL'`).Scan(&selected); err != nil || selected.Valid {
 		t.Fatal(selected, err)
+	}
+	result, err := ms.PollResults("POLL", "222@s.whatsapp.net")
+	if err != nil || result.UndecodableVotes != 1 || result.TotalVoters != 0 {
+		t.Fatal(result, err)
 	}
 }
 

@@ -157,17 +157,11 @@ func (store *MessageStore) StoreUndecodablePollVote(pollMessageID, chatJID, vote
 	return store.upsertPollVote(pollMessageID, chatJID, voter, sql.NullString{}, votedAt)
 }
 
-// A newer vote wins, but an equal-time undecodable copy cannot erase a
-// decoded selection. Startup rekeys and live ingestion share this rule.
-const pollVoteWinsSQL = `excluded.voted_at > poll_votes.voted_at OR
- (excluded.voted_at = poll_votes.voted_at AND
- (excluded.selected_json IS NOT NULL OR poll_votes.selected_json IS NULL))`
-
 func (store *MessageStore) upsertPollVote(pollMessageID, chatJID, voter string, selected sql.NullString, votedAt time.Time) error {
 	_, err := store.db.Exec(`INSERT INTO poll_votes (poll_message_id, chat_jid, voter, selected_json, voted_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(poll_message_id, chat_jid, voter) DO UPDATE SET selected_json = excluded.selected_json, voted_at = excluded.voted_at
-		WHERE `+pollVoteWinsSQL,
+		WHERE excluded.voted_at >= poll_votes.voted_at`,
 		pollMessageID, chatJID, voter, selected, dbTime(votedAt))
 	return err
 }

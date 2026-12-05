@@ -42,6 +42,12 @@ const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
  WHERE v.chat_jid NOT IN (%s)
  AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))`
 
+// A newer vote wins, but an equal-time undecodable copy cannot erase a
+// decoded selection. This only merges archived copies, not separate live events.
+const lidPollVoteWinsSQL = `excluded.voted_at > poll_votes.voted_at OR
+ (excluded.voted_at = poll_votes.voted_at AND
+ (excluded.selected_json IS NOT NULL OR poll_votes.selected_json IS NULL))`
+
 type lidDependentCounts struct{ polls, votes, calls, receipts, contacts int64 }
 
 func (c lidDependentCounts) log(logger waLog.Logger) bool {
@@ -86,7 +92,7 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
  INSERT INTO poll_votes(poll_message_id,chat_jid,voter,selected_json,voted_at)
  SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,selected_json IS NOT NULL,source_rowid
  ON CONFLICT(poll_message_id,chat_jid,voter) DO UPDATE SET selected_json=excluded.selected_json,voted_at=excluded.voted_at
- WHERE ` + pollVoteWinsSQL + `;
+ WHERE ` + lidPollVoteWinsSQL + `;
  DROP TABLE tmp_lid_votes;`); err != nil {
 		return counts, err
 	}

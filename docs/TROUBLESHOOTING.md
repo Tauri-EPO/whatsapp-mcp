@@ -85,8 +85,10 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 Startup moves poll definitions and votes with migrated messages. It also
 recovers old LID-keyed poll rows only when the destination archive holds that
 poll's message. The phone definition wins a collision; votes use resolved bare
-voter identities and the latest vote; an equal-time undecodable copy cannot
-erase a decoded selection, in either live ingestion or migration. No auxiliary
+voter identities and the latest vote; an equal-time undecodable archived copy
+cannot erase a decoded selection during migration. Live votes retain the
+existing last-arrival rule within the same stored second, including reporting
+a newer undecodable event. No auxiliary
 row creates a conversation. Calls use the resolved
 phone chat for new offers; lifecycle updates also find an old LID-keyed offer
 after a restart. Old call rows move only when a destination chat already exists.
