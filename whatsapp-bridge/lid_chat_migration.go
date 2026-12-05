@@ -65,7 +65,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return nil
 	}
 
-	if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
+	if err := prepareLIDMigrationGuard(tx, alias); err != nil {
+		return err
+	}
 
 	if _, err := tx.Exec(fmt.Sprintf(`
 		CREATE TEMP TABLE tmp_lid_to_phone AS
@@ -483,35 +485,64 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 // rule. All startup SQL reads the same transaction-local LID set.
 const guardedLIDChatsSQL = `SELECT lid_jid FROM tmp_lid_migration_guard`
 
-func reconcileLIDMigrationPair(ex sqlExecer,lid,previous,current string) (bool,error) {
- oldPhone,oldOK:=strings.CutSuffix(previous,"@s.whatsapp.net")
- newPhone,newOK:=strings.CutSuffix(current,"@s.whatsapp.net")
- alternate:=brMobileAlternate(oldPhone)
- if previous!=current && !(oldOK && newOK && alternate!="" && alternate==newPhone) {return true,nil}
- if previous!=current {_,err:=ex.Exec("UPDATE lid_chat_migrations SET phone_jid=? WHERE lid_jid=?",current,lid);return false,err}
- return false,nil
+func reconcileLIDMigrationPair(ex sqlExecer, lid, previous, current string) (bool, error) {
+	oldPhone, oldOK := strings.CutSuffix(previous, "@s.whatsapp.net")
+	newPhone, newOK := strings.CutSuffix(current, "@s.whatsapp.net")
+	alternate := brMobileAlternate(oldPhone)
+	if previous != current && !(oldOK && newOK && alternate != "" && alternate == newPhone) {
+		return true, nil
+	}
+	if previous != current {
+		_, err := ex.Exec("UPDATE lid_chat_migrations SET phone_jid=? WHERE lid_jid=?", current, lid)
+		return false, err
+	}
+	return false, nil
 }
 
-func prepareLIDMigrationGuard(tx *sql.Tx,alias string) error {
- if _,err:=tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY)`);err!=nil {return err}
- // Only recorded pairs drive indexed current-map lookups; drain before writes.
- rows,err:=tx.Query(fmt.Sprintf(`SELECT old.lid_jid,old.phone_jid,lm.pn
+func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	// Only recorded pairs drive indexed current-map lookups; drain before writes.
+	rows, err := tx.Query(fmt.Sprintf(`SELECT old.lid_jid,old.phone_jid,lm.pn
  FROM lid_chat_migrations old CROSS JOIN %s.whatsmeow_lid_map lm
- WHERE lm.lid=substr(old.lid_jid,1,length(old.lid_jid)-4) AND lm.pn!=''`,alias))
- if err!=nil {return err}
- var pairs [][3]string
- for rows.Next() {var pair [3]string;if err:=rows.Scan(&pair[0],&pair[1],&pair[2]);err!=nil {_ = rows.Close();return err};pairs=append(pairs,pair)}
- err=rows.Err();_ = rows.Close();if err!=nil {return err}
- for _,pair:=range pairs {
-  guarded,err:=reconcileLIDMigrationPair(tx,pair[0],pair[1],pair[2]+"@s.whatsapp.net");if err!=nil {return err}
-  if guarded {if _,err:=tx.Exec(`INSERT INTO tmp_lid_migration_guard VALUES (?)`,pair[0]);err!=nil {return err}}
- }
- return nil
+ WHERE lm.lid=substr(old.lid_jid,1,length(old.lid_jid)-4) AND lm.pn!=''`, alias))
+	if err != nil {
+		return err
+	}
+	var pairs [][3]string
+	for rows.Next() {
+		var pair [3]string
+		if err := rows.Scan(&pair[0], &pair[1], &pair[2]); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pairs = append(pairs, pair)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, pair := range pairs {
+		guarded, err := reconcileLIDMigrationPair(tx, pair[0], pair[1], pair[2]+"@s.whatsapp.net")
+		if err != nil {
+			return err
+		}
+		if guarded {
+			if _, err := tx.Exec(`INSERT INTO tmp_lid_migration_guard VALUES (?)`, pair[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func commitLIDMigration(tx *sql.Tx) error {
- if _,err:=tx.Exec(`DROP TABLE IF EXISTS tmp_lid_migration_guard`);err!=nil {return err}
- return tx.Commit()
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS tmp_lid_migration_guard`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.

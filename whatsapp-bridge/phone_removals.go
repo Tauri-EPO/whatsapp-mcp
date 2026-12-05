@@ -100,7 +100,10 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 	if !found {
 		return false
 	}
-	if replay {delete(b.ownRemovals,key);return true}
+	if replay {
+		delete(b.ownRemovals, key)
+		return true
+	}
 	if entry.sending {
 		if entry.observed {
 			return false
@@ -142,8 +145,8 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 		return
 	}
 	if fullSync {
-	 canonical:=resolveUserJID(b.currentClient(),chat,types.EmptyJID)
-	 b.removalEcho(phoneRemovalKey{kind,canonical.String(),id},time.Now(),true)
+		canonical := resolveUserJID(b.currentClient(), chat, types.EmptyJID)
+		b.removalEcho(phoneRemovalKey{kind, canonical.String(), id}, time.Now(), true)
 		if kind == "delete_for_me" {
 			b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", kind, chat, id)
 		} else {
@@ -152,7 +155,7 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 		return
 	}
 	chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(),false) {
+	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
 		return
 	}
 	if kind == "delete_for_me" {

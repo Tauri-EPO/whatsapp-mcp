@@ -507,7 +507,9 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 		return nil
 	}
 
-	if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
+	if err := prepareLIDMigrationGuard(tx, alias); err != nil {
+		return err
+	}
 
 	// The sender column stores just the user-part (no @server suffix), so we
 	// match directly against whatsmeow_lid_map.lid. We pre-build a temp table

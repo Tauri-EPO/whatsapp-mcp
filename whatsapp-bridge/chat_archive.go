@@ -220,7 +220,8 @@ func appStateAccepted(err error) bool {
 }
 
 // A timeout or malformed/missing response does not prove the server refused the
-// mutation. Keep this classification shared with echo suppression.
+// mutation. ErrNotConnected can also come from retryFrame after a send.
+// Keep this classification shared with echo suppression.
 func appStateDefinitelyNotApplied(err error) bool {
 	if err == nil || appStateAccepted(err) {
 		return false

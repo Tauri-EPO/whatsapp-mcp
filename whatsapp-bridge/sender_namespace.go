@@ -141,7 +141,9 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 
 	guard := ""
 	if hasLIDMap {
-		if err:=prepareLIDMigrationGuard(tx,alias);err!=nil {return err}
+		if err := prepareLIDMigrationGuard(tx, alias); err != nil {
+			return err
+		}
 		guarded := guardedLIDChatsSQL
 		guard = " AND sender||'@lid' NOT IN (" + guarded + ")"
 	}

@@ -135,17 +135,18 @@ message ID, so a bulk deletion does not flood INFO. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
-Matching own-deletion keys are consumed by full-sync replays too, using a
-silent local identity lookup, so they cannot suppress a later phone action.
-are ignored. Echoes of this bridge's accepted or uncertain deletion patches
-are suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting the oldest
-when full. Accepted patches retain keys until consumed, with a 24-hour safety
-expiry; unknown outcomes expire after one hour. Identifiable SDK pre-send
-version/key/encoding failures release their keys immediately. A bridge
-restart loses this in-memory cache, so a later echo may then count as a phone
-removal. Unmatched actions remain observations. Only a definite rejection
-discards an unconsumed key early; a timeout can still yield a bridge echo on a later fetch. Mirroring
-phone deletions into the archive remains an undecided product policy.
+are ignored. Matching own-deletion keys are consumed by full-sync replays too,
+using a silent local identity lookup, so they cannot suppress a later phone
+action. Echoes of this bridge's accepted or uncertain deletion patches are
+suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting
+the oldest when full. Accepted patches retain keys until consumed, with a
+24-hour safety expiry; unknown outcomes expire after one hour. An SDK
+disconnection after sending is an unknown outcome, not proof of rejection.
+Identifiable SDK pre-send version/key/encoding failures release keys immediately.
+If a removal was already observed while the send was in flight and its outcome
+remains uncertain, it is counted once and the key is dropped. A bridge restart
+loses this in-memory cache, so a delayed echo may then count as a phone removal.
+Mirroring phone deletions into archive rows remains an undecided product policy.
 
 ## Rolling back the media-length migration
 
