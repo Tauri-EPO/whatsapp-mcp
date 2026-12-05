@@ -6936,11 +6936,12 @@ def _coverage_audio(
         else media_inventory.list_chat_names
     )
     cached = backlog_cached = 0
+    ownership = None if media_remote.enabled() else media_inventory._CacheOwnership(wide=True)
     for chat_jid, rows in by_chat.items():
         names = (
             media_remote.lookup_many(chat_jid, [message_id for message_id, _ in rows])
             if media_remote.enabled()
-            else list_names(chat_jid)
+            else list_names(chat_jid, ownership)
         )
         for message_id, handled in rows:
             if message_id not in names:

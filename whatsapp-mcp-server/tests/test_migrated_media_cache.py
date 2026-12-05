@@ -1,6 +1,7 @@
 """Ledger fallbacks over real cache directories, including retained LID rows."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,63 @@ def test_ownership_is_batched_once_and_unambiguous_ids_are_not_loaded(migrated_c
     assert len(items) == 50
     assert len([q for q in statements if "WITH pairs AS" in q]) == 1
     assert media_inventory._CacheOwnership(wide=True).rows == {}
+
+
+def test_optional_ownership_failure_keeps_own_cache_helpers_working(migrated_cache, monkeypatch):
+    paired, _ = migrated_cache
+    phone = paired.messages_db.parent / ALICE
+    phone.mkdir()
+    (phone / NAME).write_bytes(b"phone")
+
+    def broken():
+        raise sqlite3.OperationalError("fixture busy")
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", broken)
+    assert media_inventory.cache_directories(ALICE) == [ALICE]
+    assert media_inventory.list_chat_names(ALICE) == {"MOVED": NAME}
+    assert media_inventory.cached_names(ALICE) == {"MOVED": NAME}
+    assert media_inventory.lookup_cached_name(ALICE, "MOVED") == NAME
+    assert media_inventory.lookup_cached_location(ALICE, "MOVED") == (ALICE, NAME)
+
+    def missing():
+        raise whatsapp.MessagesDbNotFoundError("not_found", "fixture missing archive")
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", missing)
+    with pytest.raises(whatsapp.MessagesDbNotFoundError):
+        media_inventory.list_chat_names(ALICE)
+
+
+def test_transcription_round_and_copy_page_share_ownership(migrated_cache, monkeypatch):
+    paired, cached = migrated_cache
+    with paired.messages() as conn:
+        conn.execute("UPDATE messages SET media_type='audio',file_sha256=?", (bytes.fromhex("aa" * 32),))
+        for i in range(3):
+            chat = f"555000000000{i}@s.whatsapp.net"
+            conn.execute("INSERT INTO chats(jid,name) VALUES (?,'Alice')", (chat,))
+            conn.execute(
+                "INSERT INTO messages(id,chat_jid,media_type,file_sha256) VALUES ('AUDIO',?,'audio',?)",
+                (chat, bytes([i + 1]) * 32),
+            )
+            folder = paired.messages_db.parent / chat
+            folder.mkdir()
+            (folder / "audio_20260904_100000_AUDIO.ogg").write_bytes(b"audio")
+    cached.rename(cached.with_name("audio_20260904_100000_MOVED.ogg"))
+    statements = []
+    real = whatsapp._connect_messages_db
+
+    def connect():
+        conn = real()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", connect)
+    transcribe_worker.find_pending(10, fetch=False)
+    assert sum("SELECT lid_jid,phone_jid" in q for q in statements) == 1
+    with paired.messages() as conn:
+        conn.execute("UPDATE messages SET file_sha256=?", (bytes.fromhex("aa" * 32),))
+    statements.clear()
+    assert len(list(transcribe_worker._cached_copy_paths("aa" * 32, ("MOVED", ALICE)))) == 3
+    assert sum("SELECT lid_jid,phone_jid" in q for q in statements) == 1
 
 
 def test_unambiguous_ownership_work_does_not_scale_with_phone_rows(migrated_cache):

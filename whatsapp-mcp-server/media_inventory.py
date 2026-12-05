@@ -107,8 +107,9 @@ class _CacheOwnership:
         self.rows: dict[str, set[tuple[str, str]]] = {}
         if not os.path.isfile(whatsapp.MESSAGES_DB_PATH):
             return
-        conn = whatsapp._connect_messages_db()
+        conn = None
         try:
+            conn = whatsapp._connect_messages_db()
             if not conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='lid_chat_migrations' AND type='table'"
             ).fetchone():
@@ -120,8 +121,14 @@ class _CacheOwnership:
                 if _plain_component(lid) and _plain_component(phone)
             ]
             ownership = conn.execute(_CACHE_OWNERSHIP_SQL, (json.dumps(pairs),)).fetchall() if wide and pairs else []
+        except whatsapp.MessagesDbNotFoundError:
+            raise
+        except sqlite3.Error:
+            # Optional legacy metadata must not break a local cache helper.
+            return
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
         for lid, phone, alternate in pairs:
             self.phones[lid] = phone
             self.legacy.setdefault(phone, []).append(lid)
@@ -184,9 +191,9 @@ _CACHE_OWNERSHIP_SQL = """WITH pairs AS (
     OR (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) AND EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate)))"""
 
 
-def cache_directories(chat_jid: str) -> list[str]:
+def cache_directories(chat_jid: str, ownership: _CacheOwnership | None = None) -> list[str]:
     """Own directory first, then only the ledger's recorded legacy directories."""
-    return _CacheOwnership().directories(chat_jid)
+    return (ownership or _CacheOwnership()).directories(chat_jid)
 
 
 def cached_message_id(name: str) -> str | None:
@@ -251,17 +258,21 @@ def scan_chat_cache(chat_jid: str, ownership: _CacheOwnership | None = None) -> 
     return found
 
 
-def lookup_cached_location(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> tuple[str, str] | None:
+def lookup_cached_location(
+    chat_jid: str, message_id: str, *, refuse_unsafe: bool = False, ownership: _CacheOwnership | None = None
+) -> tuple[str, str] | None:
     """By-ID reads use the row's chat, including its recorded legacy fallback."""
-    for physical in cache_directories(chat_jid):
+    for physical in cache_directories(chat_jid, ownership):
         name = _lookup_cached_name(physical, message_id, refuse_unsafe=refuse_unsafe)
         if name is not None:
             return physical, name
     return None
 
 
-def lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> str | None:
-    location = lookup_cached_location(chat_jid, message_id, refuse_unsafe=refuse_unsafe)
+def lookup_cached_name(
+    chat_jid: str, message_id: str, *, refuse_unsafe: bool = False, ownership: _CacheOwnership | None = None
+) -> str | None:
+    location = lookup_cached_location(chat_jid, message_id, refuse_unsafe=refuse_unsafe, ownership=ownership)
     if location is None:
         return None
     physical, name = location
@@ -324,9 +335,9 @@ def _list_chat_names(chat_jid: str) -> dict[str, str]:
     return names
 
 
-def list_chat_names(chat_jid: str) -> dict[str, str]:
+def list_chat_names(chat_jid: str, ownership: _CacheOwnership | None = None) -> dict[str, str]:
     """Names for a logical chat, with readable legacy identities for consumers."""
-    return _CacheOwnership(wide=True).names(chat_jid, _list_chat_names)
+    return (ownership or _CacheOwnership(wide=True)).names(chat_jid, _list_chat_names)
 
 
 def _stat_cached(chat_jid: str, name: str) -> CachedFile | None:
@@ -397,9 +408,9 @@ def _cached_names(chat_jid: str) -> dict[str, str]:
     return listed
 
 
-def cached_names(chat_jid: str) -> dict[str, str]:
+def cached_names(chat_jid: str, ownership: _CacheOwnership | None = None) -> dict[str, str]:
     """Preferred readable identities, reusing the bounded physical listings."""
-    return _CacheOwnership(wide=True).names(chat_jid, _cached_names)
+    return (ownership or _CacheOwnership(wide=True)).names(chat_jid, _cached_names)
 
 
 def forget_cached_names(chat_jid: str | None = None) -> None:
