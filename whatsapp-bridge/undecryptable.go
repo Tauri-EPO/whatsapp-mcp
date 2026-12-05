@@ -332,11 +332,13 @@ func (b *Bridge) undecryptableRequestLoop() {
 		if key != "" {
 			done := b.requestUndecryptable(&job)
 			r.mu.Lock()
-			if done {
-				delete(r.jobs, key)
-			} else {
-				job.ready = time.Now().Add(30 * time.Second)
-				r.jobs[key] = job
+			if _, pending := r.jobs[key]; pending {
+				if done {
+					delete(r.jobs, key)
+				} else {
+					job.ready = time.Now().Add(30 * time.Second)
+					r.jobs[key] = job
+				}
 			}
 			r.mu.Unlock()
 			continue

@@ -504,6 +504,57 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableExpiredInflightJobStaysRemoved(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	b.UndecryptableDelay = -time.Second
+	b.sessionReady = func() bool { return true }
+	entered, release, idle := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	b.UnavailableRequest = func(ctx context.Context, _ types.MessageInfo) error {
+		close(entered)
+		select {
+		case <-release:
+			return errors.New("transient in-flight error")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	b.undecryptableWait = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) bool {
+		select {
+		case idle <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+			return true
+		}
+	}
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("inflight", chat, time.Now())})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not start")
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	b.expireUndecryptableLocked(time.Now().Add(5 * time.Hour))
+	r.mu.Unlock()
+	close(release)
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not finish attempt")
+	}
+	r.mu.Lock()
+	remaining := len(r.jobs)
+	r.mu.Unlock()
+	if remaining != 0 || b.metrics.undecryptableRequests[4].Load() != 1 {
+		t.Fatal("expired job resurrected", remaining)
+	}
+}
+
 func TestUndecryptableRecoveryPolicy(t *testing.T) {
 	for _, mode := range []string{"read-only", "deploy-deny", "deploy-allow", "runtime-deny", "runtime-allow"} {
 		for _, admission := range []bool{false, true} {
