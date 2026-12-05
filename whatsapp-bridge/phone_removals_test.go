@@ -132,7 +132,7 @@ func TestPhoneRemovalRefusedPatchDoesNotSuppress(t *testing.T) {
 	}
 }
 
-func TestPhoneRemovalUnknownOutcomeKeepsEchoKey(t *testing.T) {
+func TestPhoneRemovalUnknownOutcomeReconcilesObservation(t *testing.T) {
 	for _, early := range []bool{false, true} {
 		t.Run(fmt.Sprint(early), func(t *testing.T) {
 			log := &recordingLogger{}
@@ -151,9 +151,9 @@ func TestPhoneRemovalUnknownOutcomeKeepsEchoKey(t *testing.T) {
 			if !early {
 				b.recordPhoneRemoval("delete_chat", chat, "", false)
 			}
-			if log.String() != "" || b.metrics.phoneDeleteChat.Load() != 0 {
-				t.Fatal("uncertain own deletion counted", log.String())
-			}
+			want:=int64(0);if early {want=1}
+ if b.metrics.phoneDeleteChat.Load()!=want || int64(strings.Count(log.String(),"[INFO]"))!=want {t.Fatal("deferred observation lost or counted twice",log.String())}
+ if early && b.removalEcho(phoneRemovalKey{"delete_chat",chat.String(),""},time.Now(),false) {t.Fatal("observed uncertain key retained")}
 		})
 	}
 }

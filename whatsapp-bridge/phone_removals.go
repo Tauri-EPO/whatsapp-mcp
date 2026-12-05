@@ -128,9 +128,9 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 	}
 	b.ownRemovalMu.Unlock()
 	// A conflicting phone mutation can arrive while a refused patch is sending.
-	// Publish that deferred observation only after a definite rejection; an
-	// uncertain outcome can still yield an own echo on the next app-state fetch.
-	if !mayHaveApplied && found && entry.observed {
+	// Without confirmed acceptance, publish the deferred observation once: a
+	// removal was observed even though its origin cannot be proved.
+	if !appStateAccepted(sendErr) && found && entry.observed {
 		chat, _ := types.ParseJID(key.chat)
 		b.recordPhoneRemoval(key.kind, chat, key.id, false)
 	}
