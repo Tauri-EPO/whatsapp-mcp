@@ -22,6 +22,7 @@ func TestLIDDependentPollVotes(t *testing.T) {
 			for _, stmt := range []string{
 				`INSERT INTO chats(jid) VALUES ('111@lid')`,
 				`INSERT INTO messages(id,chat_jid,media_type) VALUES ('POLL','111@lid','poll')`,
+				`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('VOTE','111@lid','poll_vote','111','lid','POLL')`,
 				`INSERT INTO polls VALUES ('POLL','111@lid','source','["A","B"]',1,'2026-03-01 10:00:00+00:00')`,
 				`INSERT INTO polls VALUES ('POLL','222@s.whatsapp.net','phone','["A","B"]',1,'2026-03-01 10:00:00+00:00')`,
 			} {
@@ -227,7 +228,11 @@ func TestLIDDependentRecoveryQueryPlans(t *testing.T) {
 	if err := prepareLIDMigrationGuard(tx, "plan"); err != nil {
 		t.Fatal(err)
 	}
-	for _, query := range []string{fmt.Sprintf(lidPollMovesSQL, "plan"), fmt.Sprintf(lidCallMovesSQL, "plan"), fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, "plan", "plan", guardedLIDChatsSQL)} {
+	// Match the pinned whatsmeow schema: pn is UNIQUE NOT NULL there.
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX plan.idx_plan_pn ON whatsmeow_lid_map(pn)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{fmt.Sprintf(lidPollMovesSQL, "plan"), fmt.Sprintf(lidCallMovesSQL, "plan"), fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, "plan", "plan", "plan", guardedLIDChatsSQL)} {
 		rows, err := tx.Query("EXPLAIN QUERY PLAN " + query)
 		if err != nil {
 			t.Fatal(err)
@@ -248,7 +253,7 @@ func TestLIDDependentRecoveryQueryPlans(t *testing.T) {
 		}
 		plan := strings.Join(details, "\n")
 		t.Log(plan)
-		if strings.Contains(plan, "SCAN lm") || strings.Contains(plan, "SCAN cm") || strings.Contains(plan, "SCAN vm") || !strings.Contains(plan, "SEARCH") {
+		if strings.Contains(plan, "SCAN lm") || strings.Contains(plan, "SCAN cm") || strings.Contains(plan, "SCAN vm") || strings.Contains(plan, "SCAN known") || strings.Contains(plan, "SCAN author") || !strings.Contains(plan, "SEARCH") {
 			t.Fatal("map-driven recovery", plan)
 		}
 	}

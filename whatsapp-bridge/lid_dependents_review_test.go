@@ -64,6 +64,49 @@ func TestLiveVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDBareVoterRequiresNamespaceEvidenceAndNeverRewritesKnownPhone(t *testing.T) {
+	for _, knownPhone := range []bool{false, true} {
+		for _, pointer := range []bool{false, true} {
+			t.Run(fmt.Sprint(knownPhone, pointer), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				path := lidCollisionMapping(t)
+				voter := "123456789012345"
+				changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES (?,'444')`, voter)
+				if knownPhone {
+					changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES ('333',?)`, voter)
+				}
+				if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net'); INSERT INTO messages(id,chat_jid) VALUES ('POLL','222@s.whatsapp.net')`); err != nil {
+					t.Fatal(err)
+				}
+				if pointer {
+					if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('VOTE','222@s.whatsapp.net','poll_vote',?,'lid','POLL')`, voter); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ms.StorePollVote("POLL", "222@s.whatsapp.net", voter, []string{"A"}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var got string
+				if err := ms.db.QueryRow(`SELECT voter FROM poll_votes WHERE poll_message_id='POLL'`).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				want := voter
+				if pointer && !knownPhone {
+					want = "444"
+				}
+				if got != want {
+					t.Fatal("unsafe or missing voter rewrite", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestLIDOwnLedgerMatchExemptsReverseGuardInEitherOrder(t *testing.T) {
 	for _, reverseOrder := range []bool{false, true} {
 		for _, active := range []string{"111", "333"} {

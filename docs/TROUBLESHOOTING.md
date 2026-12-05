@@ -96,6 +96,10 @@ The two-minute nonoriginal-receipt cache moves with a current chat migration
 without extending its expiry, and durable send-budget contact keys move too.
 Older leftover receipt keys expire normally; leftover send-budget keys still
 participate in the existing twin lookup.
+Bare vote identities are rewritten only with a matching LID-authored poll-vote
+pointer; explicit `@lid` voters already name their namespace. Known phone users
+are never rewritten. A bare legacy voter without namespace evidence is left
+alone, because undecodable votes need not have a pointer message.
 
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`
