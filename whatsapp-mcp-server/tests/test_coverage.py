@@ -1070,3 +1070,22 @@ def test_removal_scoped_count_matches_page_with_two_lids(removals, separate_row)
     aggregate = whatsapp.coverage(chat_jid=BOB)
     assert item["messages"] == aggregate["total_messages"]
     assert item["removed"] == aggregate["removed"]["messages"] == (1 if separate_row else 2)
+
+
+def test_removal_identity_component_work_is_linear(paired_dbs, monkeypatch):
+    import builtins
+
+    size = 4000
+    chats = [f"room-{i:04d}@g.us" for i in range(size)]
+    visits = 0
+
+    def counted_min(values, **kwargs):
+        nonlocal visits
+        visits += len(values)
+        return builtins.min(values, **kwargs)
+
+    monkeypatch.setattr(whatsapp, "min", counted_min, raising=False)
+    with paired_dbs.messages() as conn:
+        identities = whatsapp._removal_identities(conn.cursor(), chats)
+    assert len(identities.canonical) == size
+    assert visits == size  # One singleton candidate, never the shrinking graph.

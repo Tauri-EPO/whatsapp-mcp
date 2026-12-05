@@ -6367,17 +6367,17 @@ def _removal_identities(
     # Each connected component builds its listing-row index once below;
     # neither page ownership nor absent aliases rescan the stored-chat set.
     owners = {jid: twins.listing_jid(jid) for jid in stored}
-    remaining = set(graph)
-    while remaining:
+    for start in sorted(graph):
+        if start in canonical:
+            continue
         members: set[str] = set()
-        pending_members = {min(remaining)}
+        pending_members = {start}
         while pending_members:
             member = pending_members.pop()
             if member in members:
                 continue
             members.add(member)
             pending_members.update(graph[member] - members)
-        remaining.difference_update(members)
         listed = {owners[jid] for jid in members if jid in stored}
         reported = {twin.jid if (twin := twins.merged_row(jid)) else jid for jid in listed}
         # With no surviving listing, keep the public key inside the policy too;
