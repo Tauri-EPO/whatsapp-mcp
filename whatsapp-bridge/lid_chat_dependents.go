@@ -50,7 +50,7 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM tmp_lid_votes WHERE EXISTS(
- SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter=tmp_lid_votes.voter);
+ SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter IS tmp_lid_votes.voter);
  DELETE FROM poll_votes WHERE rowid IN (SELECT source_rowid FROM tmp_lid_votes);
  INSERT INTO poll_votes(poll_message_id,chat_jid,voter,selected_json,voted_at)
  SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,source_rowid
