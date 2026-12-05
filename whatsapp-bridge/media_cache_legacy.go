@@ -29,6 +29,10 @@ func readMediaCacheLegacy(ctx context.Context, reader interface {
 }, wide bool) (*mediaCacheLegacy, error) {
 	rows, err := reader.QueryContext(ctx, `SELECT lid_jid,phone_jid FROM lid_chat_migrations ORDER BY lid_jid`)
 	if err != nil {
+		// Offline read-only exports/migrations may open a pre-ledger archive.
+		if strings.Contains(err.Error(), "no such table: lid_chat_migrations") {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -108,8 +112,9 @@ const mediaCacheOwnershipSQL = `WITH pairs AS (
  SELECT CAST(json_extract(value,'$[0]') AS TEXT) AS lid,CAST(json_extract(value,'$[1]') AS TEXT) AS phone,CAST(NULLIF(json_extract(value,'$[2]'),'') AS TEXT) AS alternate FROM json_each(?)
  ) SELECT p.lid,CASE WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) THEN p.phone
  WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate) THEN p.alternate ELSE p.phone END,m.id,m.chat_jid
- FROM pairs p LEFT JOIN messages m ON m.chat_jid IN (p.lid,p.phone,p.alternate)
- AND (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.lid)
+ FROM pairs p LEFT JOIN messages m ON m.chat_jid IN (
+ SELECT value FROM json_each(json_array(p.lid,p.phone,p.alternate))
+ WHERE EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.lid)
  OR (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) AND EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate)))`
 
 func cachedMediaMessageID(name string) string {

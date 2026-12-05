@@ -295,11 +295,15 @@ func TestLegacyCacheOwnershipFastPathAndPlan(t *testing.T) {
 }
 
 func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
-	for _, kind := range []string{"unrecorded", "file_link", "directory_link"} {
+	for _, kind := range []string{"unrecorded", "old_schema", "file_link", "directory_link"} {
 		t.Run(kind, func(t *testing.T) {
 			b, row, file := migratedCacheFixture(t)
-			if kind == "unrecorded" {
-				if _, err := b.Store.db.Exec(`DELETE FROM lid_chat_migrations`); err != nil {
+			if kind == "unrecorded" || kind == "old_schema" {
+				statement := `DELETE FROM lid_chat_migrations`
+				if kind == "old_schema" {
+					statement = `DROP TABLE lid_chat_migrations`
+				}
+				if _, err := b.Store.db.Exec(statement); err != nil {
 					t.Fatal(err)
 				}
 				owners := map[string]int{}
@@ -327,8 +331,8 @@ func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
 					}
 				}
 			}
-			if entry, _ := b.mediaStorage().Lookup(t.Context(), row); entry != nil {
-				t.Fatal("unowned or linked file accepted", entry)
+			if entry, err := b.mediaStorage().Lookup(t.Context(), row); entry != nil || (kind == "old_schema" && err != nil) {
+				t.Fatal("unowned or linked file accepted, or old schema rejected", entry, err)
 			}
 			_, err := b.mediaStorage().Delete(t.Context(), []mediaRow{row}, false)
 			if err != nil {

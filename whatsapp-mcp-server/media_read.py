@@ -348,8 +348,9 @@ def _in_chat_dir(chat_jid: str, path: str, directories: list[str] | None = None)
     """
     real = os.path.realpath(path)
     for physical in directories if directories is not None else media_inventory.cache_directories(chat_jid):
-        root = os.path.abspath(media_inventory.chat_media_dir(physical))
-        if os.path.dirname(os.path.abspath(path)) != root or not media_inventory._plain_component(
+        directory = os.path.abspath(media_inventory.chat_media_dir(physical))
+        root = os.path.realpath(directory)
+        if os.path.dirname(os.path.abspath(path)) not in (directory, root) or not media_inventory._plain_component(
             os.path.basename(path)
         ):
             continue

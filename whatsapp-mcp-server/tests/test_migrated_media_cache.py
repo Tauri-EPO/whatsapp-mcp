@@ -1,5 +1,6 @@
 """Ledger fallbacks over real cache directories, including retained LID rows."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,17 @@ def test_phone_copy_wins_and_is_counted_once(migrated_cache):
     assert media_read.cached_path(ALICE, "MOVED") == str(phone / NAME)
 
 
+def test_configured_store_root_alias_keeps_legacy_files_readable(migrated_cache, monkeypatch):
+    paired, cached = migrated_cache
+    alias = paired.messages_db.parent / "store-alias"
+    try:
+        alias.symlink_to(paired.messages_db.parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink fixture unsupported")
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(alias / "messages.db"))
+    assert media_read.cached_path(ALICE, "MOVED") == str(cached)
+
+
 def test_filename_consumers_open_the_actual_legacy_file(migrated_cache):
     paired, cached = migrated_cache
     cached.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(16))
@@ -78,10 +90,14 @@ def test_filename_consumers_open_the_actual_legacy_file(migrated_cache):
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-def test_recorded_phone_alternate_finds_actual_archive_spelling(migrated_cache, mixed):
+@pytest.mark.parametrize("both_phone_chats", [False, True])
+def test_recorded_phone_alternate_finds_actual_archive_spelling(migrated_cache, mixed, both_phone_chats):
     paired, cached = migrated_cache
     with paired.messages() as conn:
         conn.execute("UPDATE lid_chat_migrations SET phone_jid='551199999999@s.whatsapp.net'")
+        if both_phone_chats:
+            conn.execute("INSERT INTO chats(jid,name) VALUES ('551199999999@s.whatsapp.net','Alice')")
+            conn.execute("INSERT INTO messages(id,chat_jid) VALUES ('OTHER','551199999999@s.whatsapp.net')")
         if mixed:
             conn.execute("INSERT INTO chats(jid,name) VALUES (?,'Alice')", (LID,))
             conn.execute("INSERT INTO messages(id,chat_jid) VALUES ('RETAINED',?)", (LID,))
@@ -110,6 +126,35 @@ def test_ownership_is_batched_once_and_unambiguous_ids_are_not_loaded(migrated_c
     assert len(items) == 50
     assert len([q for q in statements if "WITH pairs AS" in q]) == 1
     assert media_inventory._CacheOwnership(wide=True).rows == {}
+
+
+def test_unambiguous_ownership_work_does_not_scale_with_phone_rows(migrated_cache):
+    paired, _ = migrated_cache
+    with paired.messages() as conn:
+        conn.execute("CREATE INDEX idx_messages_chat_timestamp ON messages(chat_jid,timestamp)")
+
+        def steps():
+            count = 0
+
+            def tick():
+                nonlocal count
+                count += 1
+                return 0
+
+            conn.set_progress_handler(tick, 1)
+            try:
+                rows = conn.execute(
+                    media_inventory._CACHE_OWNERSHIP_SQL, (json.dumps([[LID, ALICE, "551199999999@s.whatsapp.net"]]),)
+                ).fetchall()
+            finally:
+                conn.set_progress_handler(None, 0)
+            assert len(rows) == 1 and rows[0][2] is None
+            return count
+
+        small = steps()
+        conn.executemany("INSERT INTO messages(id,chat_jid) VALUES (?,?)", [(f"ROW{i}", ALICE) for i in range(10000)])
+        large = steps()
+        assert large <= small + 100, (small, large)
 
 
 def test_mixed_directory_keeps_retained_rows_with_lid(migrated_cache):

@@ -178,8 +178,9 @@ _CACHE_OWNERSHIP_SQL = """WITH pairs AS (
     FROM json_each(?)
     ) SELECT p.lid,CASE WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) THEN p.phone
     WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate) THEN p.alternate ELSE p.phone END,m.id,m.chat_jid
-    FROM pairs p LEFT JOIN messages m ON m.chat_jid IN (p.lid,p.phone,p.alternate)
-    AND (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.lid)
+    FROM pairs p LEFT JOIN messages m ON m.chat_jid IN (
+    SELECT value FROM json_each(json_array(p.lid,p.phone,p.alternate))
+    WHERE EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.lid)
     OR (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) AND EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate)))"""
 
 
