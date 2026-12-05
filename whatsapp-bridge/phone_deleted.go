@@ -352,6 +352,12 @@ func (b *Bridge) phoneRemovalLoop() {
 			if worked {
 				continue
 			}
+			b.phoneRemovalAccountMu.RLock()
+			blocked := b.phoneRemovalBlocked
+			b.phoneRemovalAccountMu.RUnlock()
+			if blocked {
+				break // Account retirement waits for installation, not retry timers.
+			}
 			var due sql.NullString
 			err = b.Store.db.QueryRowContext(b.ctx, `SELECT CAST(MIN(retry_at) AS TEXT) FROM pending_phone_removals`).Scan(&due)
 			if err != nil {

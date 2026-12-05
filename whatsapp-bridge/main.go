@@ -313,7 +313,9 @@ func runBridgeWithClientFactory(cfg bridgeConfig, factory runtimeClientFactory) 
 	bridge.relocateLIDMedia(exitCtx)
 	reconnectChan := make(chan bool, 1)
 	bridge.bindRuntimeClient()
-	bridge.installClient(client, client.Store.ID != nil, reconnectChan)
+	if !bridge.installClient(client, client.Store.ID != nil, reconnectChan) {
+		os.Exit(1)
+	}
 	bridge.startPhoneRemovalWorker()
 	defer func() { bridge.Disconnect() }()
 	bridge.connectionProblem = problem

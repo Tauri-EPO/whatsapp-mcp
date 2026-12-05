@@ -1212,6 +1212,38 @@ func TestPhoneDeletedLogoutFencesInFlightPage(t *testing.T) {
 	}
 }
 
+func TestPhoneDeletedFailedAccountClearRefusesInstallation(t *testing.T) {
+	ms := newTestMessageStore(t)
+	old := newTestClient(nil)
+	b := testBridge(t, old, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
+	chat := types.NewJID("222", types.DefaultUserServer)
+	at := time.Now()
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: at, bound: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`CREATE TRIGGER refuse_phone_clear BEFORE DELETE ON pending_phone_removals BEGIN SELECT RAISE(FAIL,'fake clear failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	next := newTestClient(nil)
+	if b.installClient(next, false, make(chan bool, 1)) || b.currentClient() != old {
+		t.Fatal("published another account with uncleared work")
+	}
+	if worked, err := b.drainPhoneRemoval(); err != nil || worked {
+		t.Fatal("retired work was attempted", worked, err)
+	}
+	if _, err := ms.db.Exec("DROP TRIGGER refuse_phone_clear"); err != nil {
+		t.Fatal(err)
+	}
+	if !b.installClient(next, false, make(chan bool, 1)) {
+		t.Fatal("clear was not retried")
+	}
+	var pending int
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
+		t.Fatal(pending, err)
+	}
+}
+
 func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
 	t.Setenv(storeDirEnv, t.TempDir())
 	ms, err := NewMessageStore()

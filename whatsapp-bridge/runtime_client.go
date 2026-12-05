@@ -62,7 +62,7 @@ func (b *Bridge) isPaired() bool {
 	return client != nil && client.Store != nil && client.Store.ID != nil
 }
 
-func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect chan bool) {
+func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect chan bool) bool {
 	b.clientGate.Lock()
 	defer b.clientGate.Unlock()
 	previous := b.currentClient()
@@ -77,7 +77,7 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 	if !paired || changed || unknownReplacement || blocked {
 		if err := b.clearPhoneRemovals(b.ctx); err != nil {
 			b.Log.Errorf("Phone removal account cleanup failed; client installation refused: %v", err)
-			return
+			return false
 		}
 	}
 	if !paired || changed || b.undecryptableBlocked.Load() {
@@ -115,6 +115,7 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 	client.AddEventHandler(func(evt interface{}) {
 		b.handleClientEvent(client, evt, reconnect)
 	})
+	return true
 }
 
 func (b *Bridge) handleClientEvent(client *whatsmeow.Client, evt interface{}, reconnect chan bool) {
