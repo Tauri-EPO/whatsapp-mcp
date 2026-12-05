@@ -833,7 +833,9 @@ sqlite3 -readonly store/messages.db "SELECT r.id, r.chat_jid, r.message_timestam
 This query checks one stored spelling only. Repeat it for the confirmed `@lid`
 and the other Brazilian ninth-digit spelling when present;
 `coverage(chat_jid=...)` resolves those spellings for you and recognizes a live
-row restored under an alias.
+row restored under an alias. For a LID recorded in `lid_chat_migrations`,
+coverage prefers its pinned phone over a later changed live mapping, including
+both Brazilian ninth-digit spellings; it keeps the reassigned phone separate.
 
 Revoke keeps the live row with `deleted_at`; disappearing-message settings do
 not run a row-deletion timer. Legacy LID migration moves rows to the phone chat

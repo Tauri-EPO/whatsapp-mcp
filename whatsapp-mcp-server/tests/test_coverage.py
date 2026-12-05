@@ -1266,3 +1266,38 @@ def test_removal_unknown_path_makes_no_recovery_claim(identity_archive, known):
     else:
         assert removed["by_chat"] == {}
         assert "1 messages were deleted on WhatsApp" in result["hint"]
+
+
+@pytest.mark.parametrize("pinned_phone", IDENTITY_SPELLINGS[:2])
+@pytest.mark.parametrize("live_phone", IDENTITY_SPELLINGS[:2])
+def test_removal_identity_prefers_pinned_ledger_after_remap(identity_archive, pinned_phone, live_phone):
+    lid = IDENTITY_SPELLINGS[2]
+    with identity_archive.whatsmeow() as conn:
+        conn.execute("UPDATE whatsmeow_lid_map SET pn=? WHERE lid=?", (BOB.split("@")[0], lid.split("@")[0]))
+    with identity_archive.messages() as conn:
+        conn.execute("CREATE TABLE lid_chat_migrations(lid_jid TEXT PRIMARY KEY, phone_jid TEXT, migrated_at TEXT)")
+        conn.execute("INSERT INTO lid_chat_migrations VALUES (?, ?, '2026-09-02')", (lid, pinned_phone))
+        conn.execute("INSERT OR IGNORE INTO chats(jid, name) VALUES (?, 'Bob')", (BOB,))
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            [("restored", lid), ("still-gone", lid)],
+        )
+        conn.executemany(
+            "INSERT INTO messages(id,chat_jid,timestamp) VALUES (?, ?, '2026-07-25')",
+            [("restored", live_phone), ("still-gone", BOB)],
+        )
+    result = whatsapp.coverage()["removed"]
+    assert result["messages"] == 1
+    assert result["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
+    assert whatsapp.coverage(chat_jid=ALICE)["removed"]["messages"] == 1
+    assert whatsapp.coverage(chat_jid=BOB)["removed"]["messages"] == 0
+    reader = whatsapp._connect_messages_db()
+    traces = []
+    reader.set_trace_callback(traces.append)
+    try:
+        identities = whatsapp._removal_identities(reader.cursor(), [lid, BOB])
+        assert identities.canonical[lid] == identities.canonical[pinned_phone]
+        assert identities.canonical[lid] != identities.canonical[BOB]
+        assert sum(sql.startswith("SELECT lid_jid, phone_jid FROM lid_chat_migrations") for sql in traces) == 1
+    finally:
+        reader.close()

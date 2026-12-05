@@ -6321,6 +6321,9 @@ def _removal_identities(
         # A page already knows its admitted chats; never scan the audit table
         # again merely to discover identities outside that page.
         seeds = set(extra)
+    pinned: dict[str, str] = {}
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lid_chat_migrations'").fetchone():
+        pinned = dict(cur.execute("SELECT lid_jid, phone_jid FROM lid_chat_migrations").fetchall())
     graph: dict[str, set[str]] = {jid: set() for jid in seeds}
     visited: set[str] = set()
     while pending := set(graph) - visited:
@@ -6345,7 +6348,14 @@ def _removal_identities(
             if alternate := other_phone_spelling(jid):
                 graph[jid].add(alternate)
                 graph.setdefault(alternate, set()).add(jid)
+        pairs.extend(
+            (lid.partition("@")[0], phone.partition("@")[0])
+            for lid, phone in pinned.items()
+            if lid in pending or phone in pending
+        )
         for lid, pn in pairs:
+            if historical := pinned.get(f"{lid}@lid"):
+                pn = historical.partition("@")[0]
             if not lid or not pn or lid == pn:
                 continue
             left, right = f"{lid}@lid", f"{pn}@s.whatsapp.net"
@@ -6378,8 +6388,11 @@ def _removal_identities(
                 continue
             members.add(member)
             pending_members.update(graph[member] - members)
+        detached = {jid for jid in members & stored if owners[jid] not in members}
+        for jid in detached:
+            owners[jid] = jid
         listed = {owners[jid] for jid in members if jid in stored}
-        reported = {twin.jid if (twin := twins.merged_row(jid)) else jid for jid in listed}
+        reported = {twin.jid if (twin := twins.merged_row(jid)) and twin.jid in members else jid for jid in listed}
         # With no surviving listing, keep the public key inside the policy too;
         # restoration may inspect blocked aliases without disclosing their JIDs.
         candidates = reported or {jid for jid in members & seeds if policy.allows(jid)} or members & seeds
@@ -6388,7 +6401,7 @@ def _removal_identities(
         default_owner = owners.get(key) or (min(listed) if listed else None)
         for member in members:
             canonical[member] = key
-            if member not in owners and default_owner is not None:
+            if (member not in owners or member in detached) and default_owner is not None:
                 owners[member] = default_owner
     return _RemovalIdentities(canonical, owners)
 
