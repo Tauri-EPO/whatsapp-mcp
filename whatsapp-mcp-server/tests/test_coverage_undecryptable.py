@@ -110,9 +110,36 @@ def test_unreadable_old_bridge_zero_shape_and_hint(archive):
     assert block["first_time"] is block["last_time"] is None
     assert set(block["by_reason"].values()) == {0}
     assert block["by_chat"] == {}
+    assert block["truncated"] is False
     assert all(gap["undecryptable"] == 0 for gap in result["gaps"])
     assert "could not be decrypted here" not in result["hint"]
     assert all(item["undecryptable"] == 0 for item in whatsapp.coverage(by_chat=True)["items"])
+
+
+def test_unreadable_chat_breakdown_is_capped_and_omitted_on_pages(archive):
+    limit = whatsapp.COVERAGE_DIAGNOSTIC_CHAT_LIMIT
+    chats = [f"{120363000000000001 + i}@g.us" for i in range(limit + 1)]
+    create_entries(
+        archive,
+        [("one", chat, "2026-07-25", "decrypt_failed", None, None) for chat in chats]
+        + [("two", chats[0], "2026-07-25", "decrypt_failed", None, None)],
+    )
+    block = whatsapp.coverage()["undecryptable"]
+    assert block["messages"] == limit + 2
+    assert list(block["by_chat"]) == chats[:limit]
+    assert block["by_chat"][chats[0]] == 2
+    assert block["truncated"] is True
+    items = []
+    cursor = None
+    while True:
+        page = whatsapp.coverage(by_chat=True, limit=10, cursor=cursor)
+        assert "by_chat" not in page["undecryptable"]
+        assert "truncated" not in page["undecryptable"]
+        items.extend(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert sum(item["undecryptable"] for item in items) == limit + 2
 
 
 def test_unreadable_twins_deduplicate_and_page_once(identity_archive):

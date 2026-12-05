@@ -484,6 +484,9 @@ def coverage(
 
     undecryptable reports retained unreadable deliveries: messages, by_reason,
     first_time / last_time (original send times), requested and by_chat.
+    The aggregate by_chat map keeps the 50 largest counts (ties by JID), with
+    truncated for overflow, like removed; paginated by_chat=True responses omit
+    that map and its truncated flag while retaining each item's count.
     Recovered entries and keys stored under any known alias are excluded;
     phone/LID and ninth-digit copies count once per conversation and message ID.
     Each gap and each by_chat item has an undecryptable count. A gap with such

@@ -500,6 +500,10 @@ but could not be decrypted here; `requested` says how many the bridge asked the
 phone about. It does not promise that `request_history` can recover them.
 Recovered entries never count, and older bridges without the table return zeros.
 Counts cover retained evidence only: 90 days / at most 10,000 entries.
+The aggregate `undecryptable.by_chat` map uses the same 50-entry cap as `removed`,
+largest counts first with JID as the tie-break; `truncated` marks overflow.
+On `by_chat=true` pages that map and its flag are omitted, as the removal chat
+breakdown is; each item still carries its full count.
 
 `removed` reports locally removed messages still absent from the archive: `messages`,
 `first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,

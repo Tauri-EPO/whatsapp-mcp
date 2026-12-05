@@ -6256,6 +6256,7 @@ COVERAGE_DEFAULT_GAP_HOURS = 24.0
 COVERAGE_DEFAULT_MAX_GAPS = 20
 COVERAGE_BY_CHAT_DEFAULT_LIMIT = 50
 COVERAGE_BY_CHAT_MAX_LIMIT = 200
+COVERAGE_DIAGNOSTIC_CHAT_LIMIT = 50
 
 # Gap detection subtracts one row's timestamp from the next, never compares
 # against a bound, so it does not need the index and can afford substr(): the
@@ -6413,7 +6414,7 @@ def _coverage_removed(
     *,
     identities: _RemovalIdentities | None = None,
     twins: ChatTwins = NO_CHAT_TWINS,
-    chat_limit: int | None = 50,
+    chat_limit: int | None = COVERAGE_DIAGNOSTIC_CHAT_LIMIT,
     raw_chat_groups: bool = False,
     chat_jids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
@@ -6531,6 +6532,7 @@ def _coverage_undecryptable(
     *,
     twins: ChatTwins,
     chat_jids: Sequence[str] | None,
+    include_chats: bool = True,
 ) -> dict[str, Any]:
     """Retained unreadable deliveries, using the removal identity graph."""
     result: dict[str, Any] = {
@@ -6541,8 +6543,9 @@ def _coverage_undecryptable(
         "first_time": None,
         "last_time": None,
         "requested": 0,
-        "by_chat": {},
     }
+    if include_chats:
+        result.update(by_chat={}, truncated=False)
     cur.execute(
         "CREATE TEMP TABLE coverage_undecryptable_entries "
         "(id TEXT, chat_jid TEXT, timestamp TEXT, reason TEXT, requested INTEGER, owner TEXT)"
@@ -6598,9 +6601,14 @@ def _coverage_undecryptable(
         result["requested"] += requested
         result["first_time"] = min(result["first_time"] or first, first)
         result["last_time"] = max(result["last_time"] or last, last)
-    result["by_chat"] = dict(
-        cur.execute("SELECT chat_jid,COUNT(*) FROM temp.coverage_undecryptable_entries GROUP BY chat_jid").fetchall()
-    )
+    if include_chats:
+        rows = cur.execute(
+            "SELECT chat_jid,COUNT(*) n FROM temp.coverage_undecryptable_entries "
+            "GROUP BY chat_jid ORDER BY n DESC,chat_jid LIMIT ?",
+            (COVERAGE_DIAGNOSTIC_CHAT_LIMIT + 1,),
+        ).fetchall()
+        result["by_chat"] = dict(rows[:COVERAGE_DIAGNOSTIC_CHAT_LIMIT])
+        result["truncated"] = len(rows) > COVERAGE_DIAGNOSTIC_CHAT_LIMIT
     return result
 
 
@@ -7035,6 +7043,7 @@ def coverage(
             [*window_params, *diagnostic_params],
             twins=twins,
             chat_jids=scope["chat_jid"],
+            include_chats=not by_chat,
         )
 
         if by_chat:
