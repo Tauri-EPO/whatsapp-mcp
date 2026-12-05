@@ -684,39 +684,62 @@ also want to delete the local message archive.
 
 ## Messages arrived but could not be read
 
-For a suspected gap, inspect `coverage` and `list_messages`: rows with
-`media_type: "undecryptable"` and empty content record an unreadable delivery.
-`coverage.undecryptable` (also per `by_chat` item) distinguishes these rows from
-readable history. Their timestamps count as activity for gap detection, but
-markers never advance `list_chats` ordering or a chat last-message time.
-Anonymous chats created only for markers are removed when the markers decode
-to control stanzas, provided no normal chat write, metadata, call or message
-has claimed the chat.
+The bridge records unreadable deliveries separately in `messages.db`, in
+`undecryptable_messages`. They contain no message content and create no chat
+or message row. They do not affect `list_chats`, unread counts, read receipts,
+forwarding, text search or media tools. Until recovered, the delivery is absent
+from `list_messages`.
 
-The content-free WARN names the canonical chat, ID, sender and failure flags.
+| Entry field | Meaning |
+| --- | --- |
+| `id`, `chat_jid` | Message identity and canonical conversation JID |
+| `sender`, `sender_server`, `is_from_me` | Sender identity and direction |
+| `timestamp` | Original send time, retained on repeated failures |
+| `reason` | The failure category used by the metric below |
+| `rerequest` | Whether phone recovery is eligible (zero for view-once) |
+| `requested_at` | NULL until the bridge successfully sends its request |
+
+Inspect a suspected gap without changing the database (example identifiers):
+
+```sh
+sqlite3 -readonly /path/to/store/messages.db "SELECT id, timestamp, reason, requested_at FROM undecryptable_messages WHERE chat_jid='5511999999999@s.whatsapp.net' ORDER BY timestamp;"
+```
+
+The content-free `Undecryptable delivery` WARN names the canonical chat, ID,
+sender, `unavailable`, `unavailable_type` and `decrypt_fail_mode`.
 `whatsapp_bridge_undecryptable_total{reason}` separates `unavailable`,
 `unavailable_view_once`, `decrypt_failed` and `decrypt_failed_hidden`.
 Status feeds, broadcast lists, newsletters, peer stanzas and hidden failures
-get diagnostics only; markers and requests cover user chats and groups.
+get diagnostics only; entries and requests cover user chats and groups.
 
-After 30 seconds for sender retries, an eligible marker enters a bounded phone
+After 30 seconds for sender retries, an eligible entry enters a bounded phone
 recovery queue, subject to the chat allow-list at admission and execution.
 Only a connected, logged-in session sends requests. A visible unavailable
 stanza may already have triggered a whatsmeow phone request; the delayed
-fallback can ask again if its marker remains. Missing group sender keys also
+fallback can ask again if its entry remains. Missing group sender keys also
 set IsUnavailable without that initial request. View-once unavailability is
-excluded, including after a restart.
+excluded. This session upkeep also runs in read-only mode.
 
 One worker retries pending jobs oldest first for up to four hours, with a
 20/hour token bucket and burst five. Authenticated startup and reconnect load
-eligible markers from the last 24 hours, newest first up to the 256 pending
-slots. Sent IDs are remembered in a separate bounded, expiring set; healed
-jobs free pending slots. This session upkeep also runs in read-only mode.
-
+eligible, unrequested entries from the last 24 hours, oldest first up to 256
+pending slots; overflow stays in the table for a later restore. A successful
+request sets `requested_at`, preventing another request after a restart.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
-`dropped` capacity refusals and `expired` pending jobs.
+`dropped` live queue capacity refusals and `expired` pending jobs.
+
+A readable redelivery removes its entry and keeps the earlier original send
+time, including after a restart and across known phone/LID chat aliases.
+Decoded control stanzas and revokes also clear their entries. Entries are not
+automatically pruned: an unrecovered one remains diagnostic evidence even
+after its recovery window closes. To trim old evidence, stop the bridge, back
+up `messages.db`, then run the following against that stopped database:
+
+```sh
+sqlite3 /path/to/store/messages.db "DELETE FROM undecryptable_messages WHERE timestamp < strftime('%Y-%m-%d %H:%M:%S+00:00', 'now', '-30 days');"
+```
 
 In chats with disappearing messages, once the phone timer deletes a message,
 neither a resend request nor `request_history` can recover it. Check the phone
-promptly when a marker appears.
+promptly when an unreadable delivery appears.
