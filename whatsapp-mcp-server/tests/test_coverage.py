@@ -707,6 +707,21 @@ def test_removal_identity_restoration_matrix(identity_archive, removed_chat, liv
     assert whatsapp.coverage()["removed"]["messages"] == 0
 
 
+def test_removal_identity_survives_evicted_name_cache(identity_archive, monkeypatch):
+    get = whatsapp._cache_get
+    def evicted(kind, key):
+        return (False, None) if kind == "pn_to_lid" else get(kind, key)
+    monkeypatch.setattr(whatsapp, "_cache_get", evicted)
+    with identity_archive.messages() as conn:
+        conn.execute("INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')", (IDENTITY_SPELLINGS[0],))
+        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (IDENTITY_SPELLINGS[2],))
+    assert whatsapp.coverage()["removed"]["messages"] == 0
+    with identity_archive.messages() as conn:
+        conn.execute("DELETE FROM messages WHERE id='restored'")
+        conn.execute("INSERT INTO message_removals VALUES ('other', ?, '2026-09-01', 'local_delete', '2026-07-25')", (IDENTITY_SPELLINGS[2],))
+    assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 2}
+
+
 @pytest.mark.parametrize("removed_chat", IDENTITY_SPELLINGS)
 def test_removal_identity_grouping_matrix(identity_archive, removed_chat):
     with identity_archive.messages() as conn:

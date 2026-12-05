@@ -6324,23 +6324,31 @@ def _removal_identities(
     graph: dict[str, set[str]] = {jid: set() for jid in seeds}
     visited: set[str] = set()
     while pending := set(graph) - visited:
-        users = sorted({jid.partition("@")[0] for jid in pending if jid.endswith(("@lid", "@s.whatsapp.net"))})
-        counterparts = lid_map_counterparts(users)
+        pairs = []
+        phones = sorted({jid.partition("@")[0] for jid in pending if jid.endswith("@s.whatsapp.net")})
+        lids = sorted({jid.partition("@")[0] for jid in pending if jid.endswith("@lid")})
+        if phones or lids:
+            try:
+                with closing(_connect_whatsmeow_db()) as mapping:
+                    for column, users in (("pn", phones), ("lid", lids)):
+                        for chunk in _in_chunks(users):
+                            pairs.extend(mapping.execute(
+                                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE {column} IN ({_placeholders(chunk)})",  # nosec B608 # column is the fixed pn/lid pair above; all namespace-specific users are bound
+                                chunk,
+                            ).fetchall())
+            except sqlite3.Error as exc:
+                logger.debug("coverage: removal LID mapping unavailable: %s", exc)
         for jid in pending:
             visited.add(jid)
-            user, _, server = jid.partition("@")
-            neighbors = []
-            if server == "s.whatsapp.net":
-                if alternate := other_phone_spelling(jid):
-                    neighbors.append(alternate)
-                hit, lids = _cache_get("pn_to_lid", user)
-                if hit and lids:
-                    neighbors.extend(f"{lid}@lid" for lid in lids)
-            elif server == "lid" and user in counterparts:
-                neighbors.append(f"{counterparts[user]}@s.whatsapp.net")
-            for other in neighbors:
-                graph[jid].add(other)
-                graph.setdefault(other, set()).add(jid)
+            if alternate := other_phone_spelling(jid):
+                graph[jid].add(alternate)
+                graph.setdefault(alternate, set()).add(jid)
+        for lid, pn in pairs:
+            if not lid or not pn or lid == pn:
+                continue
+            left, right = f"{lid}@lid", f"{pn}@s.whatsapp.net"
+            graph.setdefault(left, set()).add(right)
+            graph.setdefault(right, set()).add(left)
 
     policy = CHAT_POLICY.effective()
     stored: set[str] = set()
