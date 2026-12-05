@@ -231,6 +231,11 @@ func TestLIDChatDependentTables(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if !withMessages {
+ var chats, pairs int
+ if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats);err!=nil || chats!=0 {t.Fatal("phantom chat",chats,err)}
+ if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM lid_chat_migrations`).Scan(&pairs);err!=nil || (!guarded && pairs!=0) {t.Fatal("phantom migrated pair",pairs,err)}
+ }
 				for _, table := range []string{"polls", "poll_votes", "calls", "chat_labels", "receipt_nonoriginals", "send_contacts"} {
 					var source, dest int
 					if err := ms.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE chat_jid='111@lid'`).Scan(&source); err != nil {
@@ -243,7 +248,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 					if table == "send_contacts" {
 						wantDest = 1
 					}
-					if guarded {
+					if guarded || !withMessages {
 						wantSource, wantDest = 2, 1
 						if table == "send_contacts" {
 							wantSource = 1
@@ -257,7 +262,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 				if err != nil || dup.Question != "phone" || len(dup.Votes) != 1 || dup.Votes[0].Selected[0] != "B" {
 					t.Fatal("phone poll collision changed", dup, err)
 				}
-				if !guarded {
+				if !guarded && withMessages {
 					only, err := ms.PollResults("ONLY", "222@s.whatsapp.net")
 					if err != nil || only.Question != "source" || only.TotalVoters != 1 {
 						t.Fatal("migrated poll/votes not found", only, err)
