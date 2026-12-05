@@ -272,14 +272,6 @@ func (r *undecryptableReader) original(key undecryptableMessageKey, incoming tim
 	}
 	return incoming
 }
-func (r *undecryptableReader) wasRecovered(key undecryptableMessageKey) bool {
-	for _, entry := range r.matching(key) {
-		if entry.recovered != nil {
-			return true
-		}
-	}
-	return false
-}
 func (r *undecryptableReader) recover(key undecryptableMessageKey) {
 	cleanup := *r
 	cleanup.ctx = context.WithoutCancel(r.ctx)

@@ -854,7 +854,8 @@ deletion anchor. Startup removes evidence older than 90 days and keeps at most
 the newest 10,000 entries; inserts also trim the oldest entries at that bound.
 Recovered entries keep the original send time for later retries, but are excluded
 from unreadable counts and requests; startup deletes them after seven days.
-A later retry with a retained recovered entry does not repeat the webhook.
+A message recovered from the phone and later resent by its sender can be
+announced twice, with the same ID and the same original timestamp.
 Unrecovered entries otherwise remain diagnostic evidence after the recovery
 window closes. The table's row count covers only retained evidence; the metrics
 count observed deliveries and recovery outcomes separately.

@@ -133,67 +133,76 @@ func TestUndecryptableRecoveredRows(t *testing.T) {
 }
 
 func TestUndecryptableRecoveredRetryKeepsOriginalTime(t *testing.T) {
-	for _, media := range []bool{false, true} {
-		t.Run(fmt.Sprint(media), func(t *testing.T) {
-			b, _ := unreadableBridge(t, &mockLIDStore{})
-			b.MediaAutoDownload = false
-			var announcements atomic.Int32
-			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				announcements.Add(1)
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			defer receiver.Close()
-			b.Webhook = newWebhookSender("", true)
-			b.Webhook.url = receiver.URL
-			chat := types.NewJID("5511999999999", types.DefaultUserServer)
-			stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
-			info := unreadableInfo("two-readable-copies", chat, stamp)
-			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
-			payload := &waE2E.Message{Conversation: proto.String("readable")}
-			if media {
-				payload = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("readable")}}
-			}
-			info.Timestamp = stamp.Add(30 * time.Second)
-			b.handleMessage(&events.Message{Info: info, Message: payload, UnavailableRequestID: "phone-response"})
-			if announcements.Load() != 1 || unreadableCount(t, b.Store) != 0 {
-				t.Fatal("first recovery", announcements.Load())
-			}
-			b.origTimes = newOriginalTimestamps()
-			if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			info.Timestamp = stamp.Add(time.Minute)
-			b.handleMessage(&events.Message{Info: info, Message: payload})
-			var raw any
-			var filename string
-			if err := b.Store.db.QueryRow(`SELECT timestamp,filename FROM messages WHERE id=?`, info.ID).Scan(&raw, &filename); err != nil || !anchorTime(raw).Equal(stamp) {
-				t.Fatal("later retry moved timestamp", raw, err)
-			}
-			if media && filename != mediaFileName("image", stamp, info.ID, "") {
-				t.Fatal("later retry moved media name", filename)
-			}
-			if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, chat.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || announcements.Load() != 1 {
-				t.Fatal("later retry moved chat or repeated webhook", raw, announcements.Load(), err)
-			}
-			b.resetUndecryptableRequests()
-			b.loadUndecryptableEntries()
-			b.undecryptableRequests.mu.Lock()
-			queued := len(b.undecryptableRequests.jobs)
-			b.undecryptableRequests.mu.Unlock()
-			if queued != 0 || unreadableCount(t, b.Store) != 0 {
-				t.Fatal("recovered entry restored or counted")
-			}
-			if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET recovered_at=?`, dbTime(time.Now().Add(-undecryptableRecoveredRetention-time.Hour))); err != nil {
-				t.Fatal(err)
-			}
-			if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			var retained int
-			if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages`).Scan(&retained); err != nil || retained != 0 {
-				t.Fatal("old recovered timestamp retained", retained, err)
-			}
-		})
+	for _, history := range []bool{false, true} {
+		for _, media := range []bool{false, true} {
+			t.Run(fmt.Sprintf("history=%t/media=%t", history, media), func(t *testing.T) {
+				b, _ := unreadableBridge(t, &mockLIDStore{})
+				b.MediaAutoDownload = false
+				var announcements atomic.Int32
+				receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					announcements.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				defer receiver.Close()
+				b.Webhook = newWebhookSender("", true)
+				b.Webhook.url = receiver.URL
+				chat := types.NewJID("5511999999999", types.DefaultUserServer)
+				stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+				info := unreadableInfo("two-readable-copies", chat, stamp)
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+				payload := &waE2E.Message{Conversation: proto.String("readable")}
+				if media {
+					payload = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("readable")}}
+				}
+				info.Timestamp = stamp.Add(30 * time.Second)
+				firstAnnouncements := int32(1)
+				if history {
+					firstAnnouncements = 0
+					stampWire := uint64(info.Timestamp.Unix()) //nolint:gosec // fixture is after the Unix epoch
+					b.handleHistorySync(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(chat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID)}, MessageTimestamp: proto.Uint64(stampWire), Message: payload}}}}}}})
+				} else {
+					b.handleMessage(&events.Message{Info: info, Message: payload, UnavailableRequestID: "phone-response"})
+				}
+				if announcements.Load() != firstAnnouncements || unreadableCount(t, b.Store) != 0 {
+					t.Fatal("first recovery", announcements.Load())
+				}
+				b.origTimes = newOriginalTimestamps()
+				if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				info.Timestamp = stamp.Add(time.Minute)
+				b.handleMessage(&events.Message{Info: info, Message: payload})
+				var raw any
+				var filename string
+				if err := b.Store.db.QueryRow(`SELECT timestamp,filename FROM messages WHERE id=?`, info.ID).Scan(&raw, &filename); err != nil || !anchorTime(raw).Equal(stamp) {
+					t.Fatal("later retry moved timestamp", raw, err)
+				}
+				if media && filename != mediaFileName("image", stamp, info.ID, "") {
+					t.Fatal("later retry moved media name", filename)
+				}
+				if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, chat.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || announcements.Load() != firstAnnouncements+1 {
+					t.Fatal("later retry moved chat or missed webhook", raw, announcements.Load(), err)
+				}
+				b.resetUndecryptableRequests()
+				b.loadUndecryptableEntries()
+				b.undecryptableRequests.mu.Lock()
+				queued := len(b.undecryptableRequests.jobs)
+				b.undecryptableRequests.mu.Unlock()
+				if queued != 0 || unreadableCount(t, b.Store) != 0 {
+					t.Fatal("recovered entry restored or counted")
+				}
+				if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET recovered_at=?`, dbTime(time.Now().Add(-undecryptableRecoveredRetention-time.Hour))); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				var retained int
+				if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages`).Scan(&retained); err != nil || retained != 0 {
+					t.Fatal("old recovered timestamp retained", retained, err)
+				}
+			})
+		}
 	}
 }
 
