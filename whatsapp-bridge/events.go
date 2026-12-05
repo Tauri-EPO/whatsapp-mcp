@@ -596,6 +596,12 @@ const (
 // connection loss so reconnectLoop can dial again.
 func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 	switch v := evt.(type) {
+	case *events.DeleteForMe:
+		b.recordPhoneRemoval("delete_for_me", v.ChatJID, v.MessageID, v.FromFullSync)
+	case *events.DeleteChat:
+		b.recordPhoneRemoval("delete_chat", v.JID, "", v.FromFullSync)
+	case *events.ClearChat:
+		b.recordPhoneRemoval("clear_chat", v.JID, "", v.FromFullSync)
 	case *events.LabelEdit:
 		b.recordLabel(v)
 	case *events.LabelAssociationChat:
