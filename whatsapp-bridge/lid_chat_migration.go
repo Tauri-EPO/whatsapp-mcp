@@ -131,6 +131,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	if mappedChats == 0 {
+		if err := migrateLIDChatDependents(tx, alias); err != nil {
+			return fmt.Errorf("recover LID dependent rows: %w", err)
+		}
 		if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 			return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
 		}
@@ -354,6 +357,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`); err != nil {
 		return fmt.Errorf("failed to migrate message receipts: %w", err)
 	}
+	if err := migrateLIDChatDependents(tx, alias); err != nil {
+		return fmt.Errorf("migrate LID dependent rows: %w", err)
+	}
 	deleteMessagesResult, err := tx.Exec(`
 		DELETE FROM messages
 		WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone);
@@ -500,21 +506,28 @@ func reconcileLIDMigrationPair(ex sqlExecer, lid, previous, current string) (boo
 	return false, err
 }
 
+func reverseLIDMigrationGuard(ex locationWriter, lid, phone string) (bool, error) {
+	user := strings.TrimSuffix(phone, "@s.whatsapp.net")
+	alternate := brMobileAlternate(user) + "@s.whatsapp.net"
+	var guarded bool
+	err := ex.QueryRow(`SELECT EXISTS(SELECT 1 FROM lid_chat_migrations
+ WHERE lid_jid!=? AND phone_jid IN (?,?))`, lid, phone, alternate).Scan(&guarded)
+	return guarded, err
+}
+
 func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY)`); err != nil {
 		return err
 	}
-	// Only recorded pairs drive indexed current-map lookups; drain before writes.
-	rows, err := tx.Query(fmt.Sprintf(`SELECT old.lid_jid,old.phone_jid,lm.pn
- FROM lid_chat_migrations old CROSS JOIN %s.whatsmeow_lid_map lm
- WHERE lm.lid=substr(old.lid_jid,1,length(old.lid_jid)-4) AND lm.pn!=''`, alias))
+	// Only recorded pairs drive current-map lookups; drain before writes.
+	rows, err := tx.Query(`SELECT lid_jid,phone_jid FROM lid_chat_migrations`)
 	if err != nil {
 		return err
 	}
-	var pairs [][3]string
+	var pairs [][2]string
 	for rows.Next() {
-		var pair [3]string
-		if err := rows.Scan(&pair[0], &pair[1], &pair[2]); err != nil {
+		var pair [2]string
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -526,14 +539,26 @@ func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
 		return err
 	}
 	for _, pair := range pairs {
-		guarded, err := reconcileLIDMigrationPair(tx, pair[0], pair[1], pair[2]+"@s.whatsapp.net")
-		if err != nil {
+		var current string
+		err := tx.QueryRow(fmt.Sprintf(`SELECT pn FROM %s.whatsmeow_lid_map WHERE lid=? AND pn!=''`, alias), strings.TrimSuffix(pair[0], "@lid")).Scan(&current)
+		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		if guarded {
-			if _, err := tx.Exec(`INSERT INTO tmp_lid_migration_guard VALUES (?)`, pair[0]); err != nil {
+		if err == nil {
+			guarded, err := reconcileLIDMigrationPair(tx, pair[0], pair[1], current+"@s.whatsapp.net")
+			if err != nil {
 				return err
 			}
+			if guarded {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO tmp_lid_migration_guard VALUES (?)`, pair[0]); err != nil {
+					return err
+				}
+			}
+		}
+		user := strings.TrimSuffix(pair[1], "@s.whatsapp.net")
+		if _, err := tx.Exec(fmt.Sprintf(`INSERT OR IGNORE INTO tmp_lid_migration_guard
+ SELECT lid||'@lid' FROM %s.whatsmeow_lid_map WHERE pn IN (?,?) AND lid||'@lid'!=?`, alias), user, brMobileAlternate(user), pair[0]); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -82,6 +82,20 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
 ## LID migration collisions and phone removals
 
+Startup moves poll definitions and votes with migrated messages. It also
+recovers old LID-keyed poll rows only when the destination archive holds that
+poll's message. The phone definition wins a collision; votes use resolved bare
+voter identities and the latest vote, including an equal-time replacement as
+for live votes. No auxiliary row creates a conversation. Calls use the resolved
+phone chat for new offers; lifecycle updates also find an old LID-keyed offer
+after a restart. Old call rows move only when a destination chat already exists.
+Label associations retain their source namespace and removal tombstones;
+readers take the latest action across permitted twins.
+The two-minute nonoriginal-receipt cache moves with a current chat migration
+without extending its expiry, and durable send-budget contact keys move too.
+Older leftover receipt keys expire normally; leftover send-budget keys still
+participate in the existing twin lookup.
+
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`
 (those collisions that filled missing fields, kept a newer edit or preserved
@@ -109,6 +123,13 @@ others. Its rows remain readable using the LID chat JID.
 Brazilian mobile spellings with or without the ninth digit denote the same
 number: they do not trigger this guard, and the recorded pair adopts the
 current spelling without changing its original migration timestamp.
+The guard also refuses a new LID whose phone number is recorded for a different
+LID, including the equivalent Brazilian ninth-digit spelling. This can mean the
+number was reassigned to a different account. The warning names only the LID;
+its chat and sender rows stay in their original namespace for operator review.
+For that reverse conflict, review the older LID's binding and the destination
+archive before changing any ledger record: a reused number alone is not proof
+that the two accounts belong in one archived conversation.
 The guard cannot verify migrations performed by older releases: records are
 created only when this code migrates a LID chat. Earlier migrated pairs have
 no record and are not protected; the first migration after upgrade records

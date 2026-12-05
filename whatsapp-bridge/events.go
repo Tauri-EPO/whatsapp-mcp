@@ -550,13 +550,41 @@ func callChatJID(meta types.BasicCallMeta) string {
 	return meta.From.ToNonAD().String()
 }
 
+// Calls use the same local LID resolution as messages. Updates also visit a
+// verified alias: a pre-upgrade offer may still be stored under that spelling.
+func (b *Bridge) callChatJID(meta types.BasicCallMeta) string {
+	raw, _ := types.ParseJID(callChatJID(meta))
+	return resolveUserJID(b.currentClient(), raw, types.EmptyJID).String()
+}
+
+func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error) error {
+	raw := callChatJID(meta)
+	canonical := b.callChatJID(meta)
+	chats := []string{canonical}
+	if raw != canonical {
+		chats = append(chats, raw)
+	}
+	jid, _ := types.ParseJID(canonical)
+	if jid.Server == types.DefaultUserServer {
+		if twin, err := lookupAltJID(b.ctx, b.currentClient(), jid); err == nil && twin.Server == types.HiddenUserServer && twin.String() != raw {
+			chats = append(chats, twin.String())
+		}
+	}
+	for _, chat := range chats {
+		if err := update(chat); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // handleCallOffer stores a new call row. The isFromMe path is defensive —
 // in practice WhatsApp's primary device handles outbound calls without
 // notifying linked devices, so events observed here are always inbound and
 // isFromMe stays false. We keep the branch anyway in case behavior changes.
 func (b *Bridge) handleCallOffer(meta types.BasicCallMeta, callType string, isGroup bool) {
 	client, logger := b.currentClient(), b.Log
-	chatJID := callChatJID(meta)
+	chatJID := b.callChatJID(meta)
 
 	fromJID := ""
 	switch {
@@ -708,18 +736,22 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.handleCallOffer(v.BasicCallMeta, callType, isGroup)
 
 	case *events.CallAccept:
-		if b.storeLive("answered call", v.CallID, callChatJID(v.BasicCallMeta), func() error { return b.Store.MarkCallAnswered(v.CallID, callChatJID(v.BasicCallMeta)) }) {
+		if b.storeLive("answered call", v.CallID, b.callChatJID(v.BasicCallMeta), func() error {
+			return b.updateCall(v.BasicCallMeta, func(chat string) error { return b.Store.MarkCallAnswered(v.CallID, chat) })
+		}) {
 			b.Log.Infof("Call answered: id=%s", v.CallID)
 		}
 
 	case *events.CallReject:
-		if b.storeLive("rejected call", v.CallID, callChatJID(v.BasicCallMeta), func() error { return b.Store.MarkCallRejected(v.CallID, callChatJID(v.BasicCallMeta)) }) {
+		if b.storeLive("rejected call", v.CallID, b.callChatJID(v.BasicCallMeta), func() error {
+			return b.updateCall(v.BasicCallMeta, func(chat string) error { return b.Store.MarkCallRejected(v.CallID, chat) })
+		}) {
 			b.Log.Infof("Call rejected: id=%s", v.CallID)
 		}
 
 	case *events.CallTerminate:
-		if b.storeLive("terminated call", v.CallID, callChatJID(v.BasicCallMeta), func() error {
-			return b.Store.MarkCallTerminated(v.CallID, callChatJID(v.BasicCallMeta), v.Reason, v.Timestamp)
+		if b.storeLive("terminated call", v.CallID, b.callChatJID(v.BasicCallMeta), func() error {
+			return b.updateCall(v.BasicCallMeta, func(chat string) error { return b.Store.MarkCallTerminated(v.CallID, chat, v.Reason, v.Timestamp) })
 		}) {
 			b.Log.Infof("Call terminated: id=%s reason=%q", v.CallID, v.Reason)
 		}

@@ -348,6 +348,12 @@ func (s *MessageStore) migratePendingMetadataChats(ctx context.Context, sessionP
 				if err != nil {
 					return err
 				}
+				if !guarded {
+					guarded, err = reverseLIDMigrationGuard(batch.tx, chat, phone)
+					if err != nil {
+						return err
+					}
+				}
 				if guarded {
 					continue
 				}

@@ -1,0 +1,84 @@
+package main
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+// Recover polls only with evidence in the destination archive, including rows
+// stranded by older migrations. CROSS JOIN keeps the small dependent table on
+// the outside: never probe the poll tables for every roster LID.
+const lidPollMovesSQL = `SELECT p.rowid AS source_rowid,lm.pn||'@s.whatsapp.net' AS phone_jid
+ FROM polls p CROSS JOIN %s.whatsmeow_lid_map lm
+ WHERE p.chat_jid LIKE '%%@lid' AND lm.lid=substr(p.chat_jid,1,length(p.chat_jid)-4)
+ AND lm.pn!='' AND p.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
+ AND EXISTS(SELECT 1 FROM messages m WHERE m.chat_jid=lm.pn||'@s.whatsapp.net' AND m.id=p.message_id)`
+
+const lidCallMovesSQL = `SELECT c.rowid AS source_rowid,lm.pn||'@s.whatsapp.net' AS phone_jid
+ FROM calls c CROSS JOIN %s.whatsmeow_lid_map lm
+ WHERE c.chat_jid LIKE '%%@lid' AND lm.lid=substr(c.chat_jid,1,length(c.chat_jid)-4)
+ AND lm.pn!='' AND c.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
+ AND EXISTS(SELECT 1 FROM chats dest WHERE dest.jid=lm.pn||'@s.whatsapp.net')`
+
+const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
+ CASE WHEN cm.pn IS NOT NULL AND cm.pn!=''
+ AND EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net')
+ THEN cm.pn||'@s.whatsapp.net' ELSE v.chat_jid END AS chat_jid,
+ CASE WHEN vm.pn IS NOT NULL AND vm.pn!='' AND vm.lid||'@lid' NOT IN (%s)
+ THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at
+ FROM poll_votes v
+ LEFT JOIN %s.whatsmeow_lid_map cm ON cm.lid=CASE WHEN v.chat_jid LIKE '%%@lid' THEN substr(v.chat_jid,1,length(v.chat_jid)-4) END
+ LEFT JOIN %s.whatsmeow_lid_map vm ON vm.lid=CASE WHEN v.voter LIKE '%%@lid' THEN substr(v.voter,1,length(v.voter)-4) ELSE v.voter END
+ WHERE v.chat_jid NOT IN (%s)
+ AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))`
+
+func migrateLIDChatDependents(tx *sql.Tx, alias string) error {
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_poll_moves AS ` + fmt.Sprintf(lidPollMovesSQL, alias)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO polls
+ SELECT p.message_id,m.phone_jid,p.question,p.options_json,p.selectable_count,p.created_at
+ FROM tmp_lid_poll_moves m JOIN polls p ON p.rowid=m.source_rowid;
+ DELETE FROM polls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_poll_moves);
+ DROP TABLE tmp_lid_poll_moves;`); err != nil {
+		return err
+	}
+	// Live/history votes store the resolved bare User, not a full JID. Resolve
+	// both legacy bare LIDs and explicit @lid voters, including phone-chat rows,
+	// before upserting so aliases of one voter collide on one key.
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_votes AS ` + fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, alias, alias, guardedLIDChatsSQL)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM tmp_lid_votes WHERE EXISTS(
+ SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter=tmp_lid_votes.voter);
+ DELETE FROM poll_votes WHERE rowid IN (SELECT source_rowid FROM tmp_lid_votes);
+ INSERT INTO poll_votes(poll_message_id,chat_jid,voter,selected_json,voted_at)
+ SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,source_rowid
+ ON CONFLICT(poll_message_id,chat_jid,voter) DO UPDATE SET selected_json=excluded.selected_json,voted_at=excluded.voted_at
+ WHERE excluded.voted_at>=poll_votes.voted_at;
+ DROP TABLE tmp_lid_votes;`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_call_moves AS ` + fmt.Sprintf(lidCallMovesSQL, alias)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO calls
+ SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
+ FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid;
+ DELETE FROM calls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_call_moves);
+ DROP TABLE tmp_lid_call_moves;
+ INSERT INTO receipt_nonoriginals(chat_jid,message_id,expires_ms)
+ SELECT m.phone_jid,n.message_id,n.expires_ms FROM receipt_nonoriginals n JOIN tmp_lid_to_phone m ON m.lid_jid=n.chat_jid WHERE true
+ ON CONFLICT(chat_jid,message_id) DO UPDATE SET expires_ms=MIN(receipt_nonoriginals.expires_ms,excluded.expires_ms);
+ DELETE FROM receipt_nonoriginals WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone);
+ INSERT OR IGNORE INTO send_contacts(chat_jid)
+ SELECT m.phone_jid FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid;
+ DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone);`); err != nil {
+		return err
+	}
+	// chat_labels deliberately retains its source namespace: readers choose
+	// the highest action_ms across permitted twins, including removal tombstones.
+	// Old nonoriginal receipt keys expire normally after two minutes; old send
+	// contact keys remain readable through the send-budget path's twin lookup.
+	return nil
+}
