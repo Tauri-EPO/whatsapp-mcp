@@ -26,6 +26,10 @@ from tests.bash_helpers import BASH_SKIP_REASON, bash_command, resolve_bash
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "merge-when-green.sh"
 
+# What the "protect main" ruleset requires, and so what the script waits for.
+REQUIRED = ("Python Lint", "Go Build", "Docker Build", "Bandit Security Scan")
+GREEN = ",".join(f"pass:{name}" for name in REQUIRED)
+
 BASH = resolve_bash()
 pytestmark = pytest.mark.skipif(BASH is None, reason=BASH_SKIP_REASON)
 
@@ -34,6 +38,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason=BASH_SKIP_REASON)
 #   FAKE_STATUSES  mergeStateStatus per successive read, comma-separated, the last repeats
 #   FAKE_CHECKS    check snapshots per successive read, ";"-separated, the last repeats;
 #                  a snapshot is "none" or "bucket:name,bucket:name"
+#   FAKE_HEADS     headRefOid per successive read, comma-separated, the last repeats
 #   FAKE_MERGE     ok | refuse-once | refuse-always
 #   FAKE_GH_MODE   down = every call fails
 #   FAKE_GH_NOTICE text every call writes to stderr before it answers
@@ -58,11 +63,12 @@ case "$*" in
   "pr view "*"--json state "*)
     if [ -f "$FAKE_GH_LOG.merged" ]; then echo MERGED; else echo "${FAKE_STATE:-OPEN}"; fi ;;
   "pr view "*"--json mergeStateStatus "*) nth statuses , "${FAKE_STATUSES:-CLEAN}"; echo ;;
+  "pr view "*"--json headRefOid "*) nth heads , "${FAKE_HEADS:-aaaaaaa}"; echo ;;
   "pr view "*"--json title "*) echo "fix(bridge): a thing is fixed" ;;
   "pr view "*"--json body "*) echo "What changed. Closes #1" ;;  # one line: the log holds one call per line
   "pr update-branch "*) echo "branch updated" ;;
   "pr checks "*)
-    snapshot=$(nth checks ';' "${FAKE_CHECKS:-pass:Python Lint,pass:Go Build,pass:Docker Build}")
+    snapshot=$(nth checks ';' "${FAKE_CHECKS:-pass:Python Lint,pass:Go Build,pass:Docker Build,pass:Bandit Security Scan}")
     [ "$snapshot" = "none" ] && exit 1
     IFS=',' read -r -a entries <<<"$snapshot"
     for entry in "${entries[@]}"; do printf '%s\t%s\n' "${entry%%:*}" "${entry#*:}"; done
@@ -135,7 +141,7 @@ def test_a_branch_behind_main_is_updated_and_its_checks_awaited_before_the_merge
         tmp_path,
         "12",
         FAKE_STATUSES="BEHIND,BLOCKED,BLOCKED,CLEAN",
-        FAKE_CHECKS="none;pending:Go Build,pass:Python Lint;pass:Go Build,pass:Python Lint",
+        FAKE_CHECKS=f"none;pending:Go Build,pass:Python Lint;{GREEN}",
     )
     assert done.returncode == 0, done.stderr
     order = [
@@ -144,6 +150,88 @@ def test_a_branch_behind_main_is_updated_and_its_checks_awaited_before_the_merge
     assert order[0] == "update-branch"
     assert order.count("checks") == 3 and order.count("merge") == 1
     assert order[-1] == "merge"
+
+
+def test_an_updated_branch_still_showing_its_old_green_head_is_not_merged(tmp_path):
+    """GitHub answered with the head from before the update for two polls: its
+    checks are green, and they are not the checks of what would be merged."""
+    done, calls = _run(
+        tmp_path,
+        "12",
+        FAKE_STATUSES="BEHIND,CLEAN",
+        FAKE_HEADS="aaaaaaa,aaaaaaa,aaaaaaa,bbbbbbb",  # before the update, two stale polls, the new head
+        FAKE_CHECKS=f"pending:Go Build;{GREEN}",
+    )
+    assert done.returncode == 0, done.stderr
+    order = [c.split()[1] for c in calls if c.startswith("pr ")]
+    heads = [i for i, c in enumerate(calls) if "--json headRefOid " in c]
+    first_checks = next(i for i, c in enumerate(calls) if c.startswith("pr checks "))
+    assert len(heads) == 4 and heads[-1] < first_checks  # no check was read while the old head showed
+    assert order.count("merge") == 1 and order[-1] == "merge"
+
+
+def test_an_update_that_moves_no_head_does_not_wait_for_ever(tmp_path):
+    done, calls = _run(tmp_path, "12", FAKE_STATUSES="BEHIND,CLEAN", MERGE_HEAD_POLLS="3")
+    assert done.returncode == 0, done.stderr
+    assert len([c for c in calls if "--json headRefOid " in c]) == 4  # before the update, then three polls
+    assert len(_calls(calls, "merge")) == 1
+
+
+@pytest.mark.parametrize(
+    "early",
+    [
+        "skipping:CodeQL",  # the first entry a new head lists, seconds after the push
+        "pass:Bandit Security Scan,pass:CodeQL Analysis (Go)",  # security.yml done, ci.yml not registered yet
+        "pass:Python Lint,pass:Go Build,pass:Docker Build",  # one required check short
+    ],
+)
+def test_a_head_whose_required_checks_have_not_all_reported_is_not_green_yet(tmp_path, early):
+    """Issue #901: nothing pending and nothing red in the list is not "passed"
+    while a check the ruleset requires is absent from it."""
+    done, calls = _run(tmp_path, "12", FAKE_CHECKS=f"{early};{early};{GREEN}")
+    assert done.returncode == 0, done.stderr
+    assert len(_calls(calls, "checks")) == 3
+    assert len(_calls(calls, "merge")) == 1
+
+
+def test_a_required_check_that_never_reports_gives_up_and_names_it(tmp_path):
+    done, calls = _run(tmp_path, "12", FAKE_CHECKS="pass:Python Lint,pass:Go Build,pass:CodeQL")
+    assert done.returncode == 3
+    assert "a required check never reported" in done.stderr
+    assert "Docker Build, Bandit Security Scan" in done.stderr
+    assert not _calls(calls, "merge")
+
+
+def test_a_running_check_is_waited_for_before_a_missing_one_counts(tmp_path):
+    """While anything runs the head is simply not finished: the give-up counter
+    is for a list that has stopped changing."""
+    running = "pending:Image Vulnerability Scan (bridge),pass:Python Lint"
+    done, calls = _run(tmp_path, "12", FAKE_CHECKS=";".join([running] * 6 + [GREEN]))  # twice MERGE_MAX_WAITS
+    assert done.returncode == 0, done.stderr
+    assert len(_calls(calls, "merge")) == 1
+
+
+def test_the_required_list_can_be_replaced_or_emptied(tmp_path):
+    only = "pass:Some Other Job"
+    done, calls = _run(tmp_path, "12", FAKE_CHECKS=only, MERGE_REQUIRED_CHECKS="Some Other Job")
+    assert done.returncode == 0, done.stderr
+    unrestricted = tmp_path / "unrestricted"
+    unrestricted.mkdir()
+    done, calls = _run(unrestricted, "12", FAKE_CHECKS=only, MERGE_REQUIRED_CHECKS="")
+    assert done.returncode == 0, done.stderr
+    assert len(_calls(calls, "merge")) == 1
+
+
+def test_the_checks_the_script_waits_for_are_jobs_the_workflows_run():
+    """A renamed job would otherwise be waited for until the script gives up.
+    The list itself mirrors the "protect main" ruleset, which lives in the
+    repository settings and cannot be read here."""
+    script = SCRIPT.read_text(encoding="utf-8")
+    assert 'REQUIRED="${MERGE_REQUIRED_CHECKS-' + ",".join(REQUIRED) + '}"' in script
+    workflows = ROOT / ".github" / "workflows"
+    jobs = (workflows / "ci.yml").read_text(encoding="utf-8") + (workflows / "security.yml").read_text(encoding="utf-8")
+    for name in REQUIRED:
+        assert f"    name: {name}\n" in jobs, name
 
 
 def test_a_merge_refused_because_main_moved_goes_round_again(tmp_path):

@@ -10,6 +10,11 @@
 # passed. When several pull requests are ready at once, every merge to main
 # sends the others round again and one of them wins each round.
 #
+# "Every check has passed" includes the checks the ruleset requires having
+# reported at all (MERGE_REQUIRED_CHECKS below): right after a branch update
+# the new head lists only the checks that registered first, and a list with
+# nothing pending in it is not yet a green head (issue #901).
+#
 # The squash commit is "<PR title> (#N)" with the PR description as its body
 # (AGENTS.md section 4 step 7), unless --subject / --body are passed: after an
 # update the branch holds a merge commit, and GitHub's default would then build
@@ -20,8 +25,8 @@
 #   1  a check failed or was cancelled, the PR is closed or a draft, or the
 #      merge was refused for a reason that waiting cannot fix
 #   2  the branch conflicts with main (rebase it by hand)
-#   3  gave up: main kept moving for MERGE_MAX_ROUNDS rounds, GitHub never
-#      settled, or MERGE_TIMEOUT_SECONDS passed
+#   3  gave up: main kept moving for MERGE_MAX_ROUNDS rounds, a required check
+#      never reported, GitHub never settled, or MERGE_TIMEOUT_SECONDS passed
 #   4  GitHub could not be reached (after retries)
 #   64 usage
 #
@@ -34,6 +39,10 @@ POLL="${MERGE_POLL_SECONDS:-20}"
 MAX_WAITS="${MERGE_MAX_WAITS:-45}"          # consecutive polls with nothing to look at
 TIMEOUT="${MERGE_TIMEOUT_SECONDS:-5400}"    # the whole run
 API_RETRIES="${MERGE_API_RETRIES:-3}"
+HEAD_POLLS="${MERGE_HEAD_POLLS:-6}"         # polls for an updated branch to show its new head
+# The checks the "protect main" ruleset requires, comma-separated (AGENTS.md
+# section 6). Keep it equal to the ruleset; set it empty to require none.
+REQUIRED="${MERGE_REQUIRED_CHECKS-Python Lint,Go Build,Docker Build,Bandit Security Scan}"
 
 if [[ $# -lt 1 || ! "$1" =~ ^[0-9]+$ ]]; then
   echo "usage: scripts/merge-when-green.sh <PR number> [flags for gh pr merge]" >&2
@@ -72,12 +81,14 @@ ask() {
 }
 field() { ask gh pr view "$pr" --repo "$REPO" --json "$1" --jq ".$1"; }
 
-# "pass", "pending", "none" (nothing reported for this head yet) or
-# "fail:<names>". A cancelled check counts as failed: `gh pr checks --watch`
-# would report success over it. gh exits non-zero while checks are pending or
-# failed and still prints them, so its status is not what is read here.
+# "pass", "pending", "none" (nothing reported for this head yet),
+# "missing:<names>" (nothing is running, and a required check has not reported
+# for this head) or "fail:<names>". A cancelled check counts as failed:
+# `gh pr checks --watch` would report success over it. gh exits non-zero while
+# checks are pending or failed and still prints them, so its status is not
+# what is read here.
 verdict() {
-  local lines failed
+  local lines failed missing name names
   lines="$(gh pr checks "$pr" --repo "$REPO" --json name,bucket --jq '.[] | "\(.bucket)\t\(.name)"' 2>/dev/null || true)"
   if [[ -z "$lines" ]]; then
     echo none
@@ -86,8 +97,22 @@ verdict() {
   failed="$(printf '%s\n' "$lines" | awk -F'\t' '$1 == "fail" || $1 == "cancel" { printf "%s%s", sep, $2; sep = ", " }')"
   if [[ -n "$failed" ]]; then
     echo "fail:$failed"
-  elif printf '%s\n' "$lines" | grep -q '^pending'; then
+    return
+  fi
+  if printf '%s\n' "$lines" | grep -q '^pending'; then
     echo pending
+    return
+  fi
+  missing=""
+  IFS=',' read -r -a names <<<"$REQUIRED"
+  for name in "${names[@]+"${names[@]}"}"; do
+    [[ -n "$name" ]] || continue
+    if ! printf '%s\n' "$lines" | awk -F'\t' -v want="$name" '$2 == want { found = 1 } END { exit !found }'; then
+      missing="${missing:+$missing, }$name"
+    fi
+  done
+  if [[ -n "$missing" ]]; then
+    echo "missing:$missing"
   else
     echo pass
   fi
@@ -162,9 +187,17 @@ while :; do
     BEHIND)
       spend_round
       echo "round $round: main moved, updating the branch of PR #$pr"
+      stale="$(field headRefOid)" || exit 4
       ask gh pr update-branch "$pr" --repo "$REPO" >/dev/null || exit 4
       waits=0
-      sleep "$POLL"
+      # GitHub can go on answering with the head from before the update, and
+      # that head's checks are all green: look at checks once the new head
+      # shows. Bounded, because an update that had nothing to do moves no head.
+      for ((polls = 0; polls < HEAD_POLLS; polls++)); do
+        sleep "$POLL"
+        head="$(field headRefOid)" || exit 4
+        [[ "$head" == "$stale" ]] || break
+      done
       continue
       ;;
     UNKNOWN)
@@ -182,6 +215,10 @@ while :; do
       ;;
     none)
       idle "no check ever reported for its head"
+      continue
+      ;;
+    missing:*)
+      idle "a required check never reported for its head (${checks#missing:})"
       continue
       ;;
     pending)
