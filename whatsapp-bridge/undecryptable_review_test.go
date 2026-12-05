@@ -163,3 +163,15 @@ func TestUndecryptableRedeliveryAfterCancel(t *testing.T) {
 		if !control{var raw any;if err:=b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=?`,info.ID).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}}
 	}
 }
+
+func TestUndecryptableMarkerOnlyChatLifecycle(t *testing.T) {
+	for _,preserve:=range []bool{false,true} {
+		b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t)); chat:=types.NewJID("5511999999999",types.DefaultUserServer)
+		info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"anonymous",Timestamp:time.Now()}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+		var raw any;if err:=b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,chat.String()).Scan(&raw);err!=nil || raw!=nil{t.Fatal(raw,err)}
+		if preserve{if err:=b.Store.EnsureChat(chat.String(),"Alice");err!=nil{t.Fatal(err)}}
+		b.handleMessage(&events.Message{Info:info,Message:&waE2E.Message{}})
+		var count int;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid=?`,chat.String()).Scan(&count);err!=nil || (count==1)!=preserve{t.Fatal(count,err)}
+	}
+}

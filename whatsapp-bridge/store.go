@@ -180,6 +180,7 @@ func openWhatsmeowContactsDB(path string) (*sql.DB, error) {
 }
 
 func ensureMessageStoreSchema(db *sql.DB) error {
+ if err:=ensureColumn(db,"chats","undecryptable_only","BOOLEAN NOT NULL DEFAULT 0");err!=nil{return err}
 	if err := ensureColumn(db, "messages", "undecryptable_rerequest", "BOOLEAN NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
@@ -927,6 +928,7 @@ func storeChatWith(ex sqlExecer, jid, name string, lastMessageTime time.Time) er
 		`INSERT INTO chats (jid, name, last_message_time)
 		VALUES (?, ?, ?)
 		ON CONFLICT(jid) DO UPDATE SET
+			undecryptable_only=0,
 			name = CASE WHEN excluded.name = '' THEN chats.name ELSE excluded.name END,
 			last_message_time = CASE
 				WHEN chats.last_message_time IS NULL THEN excluded.last_message_time

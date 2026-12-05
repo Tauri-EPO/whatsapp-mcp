@@ -104,6 +104,7 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 	_, err = db.Exec(`
 		CREATE TABLE chats (
 			jid TEXT PRIMARY KEY,
+ undecryptable_only BOOLEAN NOT NULL DEFAULT 0,
 			name TEXT,
 			last_message_time TIMESTAMP,
 			last_read_time TIMESTAMP,

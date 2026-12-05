@@ -74,25 +74,11 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || !undecryptableConversation(chat) || v.Info.ID == "" || b.Store == nil {
 		return
 	}
-	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
-	var inserted int64
-	if !b.storeLive("undecryptable marker", v.Info.ID, chat.String(), func() error {
-		if err := b.Store.EnsureChat(chat.String(), name); err != nil {
-			return err
-		}
-		result, err := b.Store.db.Exec(`INSERT INTO messages (id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type, undecryptable_rerequest)
-			VALUES (?, ?, ?, ?, '', ?, ?, 'undecryptable', ?) ON CONFLICT(id, chat_jid) DO NOTHING`, v.Info.ID, chat.String(), senderUser, senderServer, dbTime(v.Info.Timestamp), v.Info.IsFromMe, v.UnavailableType != "view_once")
-		if err != nil {
-			return err
-		}
-		inserted, err = result.RowsAffected()
-		return err
-	}) {
-		return
-	}
-	if inserted == 1 {
-		b.storeMarkerChatTime(chat.String(), v.Info.Timestamp)
-	}
+	if !b.storeLive("undecryptable marker",v.Info.ID,chat.String(),func()error {
+ tx,err:=b.Store.db.BeginTx(context.WithoutCancel(b.ctx),nil);if err!=nil{return err};defer func(){_ = tx.Rollback()}()
+ if _,err=tx.Exec(`INSERT INTO chats(jid,name,undecryptable_only) VALUES (? ,'',1) ON CONFLICT(jid) DO NOTHING`,chat.String());err!=nil{return err}
+ if _,err=tx.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,media_type,undecryptable_rerequest) VALUES (?,?,?,?,'',?,?,'undecryptable',?) ON CONFLICT(id,chat_jid) DO NOTHING`,v.Info.ID,chat.String(),senderUser,senderServer,dbTime(v.Info.Timestamp),v.Info.IsFromMe,v.UnavailableType!="view_once");err!=nil{return err};return tx.Commit()
+ }) {return}
 	if v.UnavailableType != "view_once" {
 		b.queueUndecryptableRequest(v.Info, chat.String())
 	}
@@ -317,8 +303,9 @@ func (b *Bridge) clearUndecryptableMarker(chat, id string, aliases ...string) {
  marker,err:=b.readUndecryptableContext(writeCtx,chat,id)
  if err!=nil {b.Log.Warnf("Failed to read undecryptable cleanup marker %s in %s: %v",id,chat,err);return}; if !marker{return}
 	if err := b.retryBusy(func() error {
-		_, err := b.Store.db.ExecContext(writeCtx,`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id)
-		return err
+		return b.Store.BatchContext(writeCtx,func(batch *messageBatch)error {
+ if _,err:=batch.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`,chat,id);err!=nil{return err};return clearMarkerOnlyChat(batch.tx,chat)
+ })
 	}); err != nil {
 		b.Log.Warnf("Failed to clear undecryptable marker %s in %s: %v", id, chat, err)
 	}
@@ -339,12 +326,6 @@ func (b *Bridge) markerAlias(ctx context.Context, chat types.JID, wire types.JID
 		return "",err
 	}
 	return alias,nil
-}
-
-func (b *Bridge) storeMarkerChatTime(chat string, stamp time.Time) {
-	if err := b.retryBusy(func() error { return b.Store.StoreChat(chat, "", stamp) }); err != nil {
-		b.Log.Warnf("Failed marker chat time update for %s: %v", chat, err)
-	}
 }
 
 func (b *Bridge) undecryptableReady() bool {
@@ -431,4 +412,10 @@ func (b *Bridge) loadUndecryptableMarkers() {
 			return
 		}
 	}
+}
+
+// Only rows created anonymously for a marker are disposable; normal chat
+// writes clear the ownership bit, and metadata/time or other rows preserve it.
+func clearMarkerOnlyChat(ex sqlExecer,chat string) error {
+ _,err:=ex.Exec(`DELETE FROM chats WHERE jid=? AND undecryptable_only=1 AND COALESCE(name,'')='' AND last_message_time IS NULL AND last_read_time IS NULL AND ephemeral_setting_timestamp=0 AND group_announce_updated_at IS NULL AND group_locked_updated_at IS NULL AND group_join_approval_required_updated_at IS NULL AND group_topic_updated_at IS NULL AND NOT EXISTS(SELECT 1 FROM messages WHERE chat_jid=chats.jid) AND NOT EXISTS(SELECT 1 FROM calls WHERE chat_jid=chats.jid)`,chat);return err
 }

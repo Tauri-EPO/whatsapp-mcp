@@ -3302,3 +3302,8 @@ could not read it; the phone may still have it. These rows are not media or text
 search matches. An inbound marker counts as unanswered so the owner can check
 the phone. `coverage` includes an `undecryptable` count in aggregate and each
 `by_chat` item. Marker activity interrupts empty gaps but is not readable history.
+
+Unreadable markers never advance chat activity: `list_chats` ordering ignores
+unreplaced markers. Anonymous chat rows created only for markers are removed
+when those markers decode to control stanzas; normal metadata or messages keep
+the chat.

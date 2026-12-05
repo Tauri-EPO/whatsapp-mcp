@@ -270,6 +270,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil {
 				return err
 			}
+ if err:=clearMarkerOnlyChat(b.tx,message.PendingChatAlias);err!=nil{return err}
 		}
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {
