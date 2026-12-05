@@ -209,3 +209,18 @@ func TestUndecryptableControlStanzaCleanup(t *testing.T) {
 	var content string
 	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&content); err != nil || content != "hello" { t.Fatal(content,err) }
 }
+
+func TestUndecryptableOriginalDefersEdit(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	stamp := time.Now()
+	info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone, Sender:phone}, ID:"original", Timestamp:stamp}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	editInfo := info; editInfo.ID = "edit"
+	b.handleMessage(&events.Message{Info:editInfo, Message:pendingEditMessage(info.ID,"edited",stamp.Add(time.Minute),true)})
+	var content string
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=?`, info.ID).Scan(&content); err != nil || content != "" { t.Fatal(content,err) }
+	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{Conversation:proto.String("original")}})
+	var original string
+	if err := b.Store.db.QueryRow(`SELECT content,original_content FROM messages WHERE id=?`,info.ID).Scan(&content,&original); err != nil || content != "edited" || original != "original" { t.Fatal(content,original,err) }
+}

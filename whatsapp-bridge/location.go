@@ -83,7 +83,7 @@ type locationAuthorReader interface {
 func (b *Bridge) liveLocationSender(ctx context.Context, reader locationAuthorReader, id, chat, sender string, fromMe bool) (string, error) {
 	var user, server string
 	var own bool
-	err := reader.QueryRowContext(ctx, "SELECT sender,COALESCE(sender_server,''),is_from_me FROM messages WHERE id=? AND chat_jid=?", id, chat).Scan(&user, &server, &own)
+	err := reader.QueryRowContext(ctx, "SELECT sender,COALESCE(sender_server,''),is_from_me FROM messages WHERE id=? AND chat_jid=? AND COALESCE(media_type,'') <> 'undecryptable'", id, chat).Scan(&user, &server, &own)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sender, nil
 	}
@@ -117,7 +117,7 @@ func updateLiveLocationWith(ex locationWriter, id, chat, sender string, fromMe b
 	user, server := splitSenderJID(sender)
 	var sameAuthor, locationRow bool
 	err := ex.QueryRow(`SELECT COALESCE(sender = ? AND sender_server IS ? AND is_from_me = ?, 0),
-		COALESCE(media_type, '') = 'location' FROM messages WHERE id = ? AND chat_jid = ?`, user, server, fromMe, id, chat).Scan(&sameAuthor, &locationRow)
+		COALESCE(media_type, '') = 'location' FROM messages WHERE id = ? AND chat_jid = ? AND COALESCE(media_type, '') <> 'undecryptable'`, user, server, fromMe, id, chat).Scan(&sameAuthor, &locationRow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
