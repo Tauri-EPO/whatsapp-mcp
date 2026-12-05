@@ -92,6 +92,9 @@ a newer undecodable event. No auxiliary
 row creates a conversation. Calls use the resolved
 phone chat for new offers; lifecycle updates also find an old LID-keyed offer
 after a restart. Old call rows move only when a destination chat already exists.
+Dependent recovery probes both Brazilian mobile spellings, reusing the existing
+destination chat or poll-message spelling; an exact match wins if both exist.
+The Go ninth-digit helper prepares alternates only for dependent-row candidates.
 On a collision, call outcomes rank `in_progress` below inferred `missed`, then
 observed `rejected` / `answered` / `ended`. The better-known outcome carries its
 end time, duration and reason; equal-rank destinations keep their state.

@@ -13,28 +13,33 @@ const lidPollVoterIndex = `CREATE INDEX IF NOT EXISTS idx_messages_poll_voter
 // Recover polls only with evidence in the destination archive, including rows
 // stranded by older migrations. CROSS JOIN keeps the small dependent table on
 // the outside: never probe the poll tables for every roster LID.
-const lidPollMovesSQL = `SELECT p.rowid AS source_rowid,lm.pn||'@s.whatsapp.net' AS phone_jid
+const lidPollMovesSQL = `SELECT * FROM (SELECT p.rowid AS source_rowid,
+ COALESCE((SELECT m.chat_jid FROM messages m WHERE m.id=p.message_id AND m.chat_jid=lm.pn||'@s.whatsapp.net'),
+ (SELECT m.chat_jid FROM messages m WHERE m.id=p.message_id AND m.chat_jid=a.alternate||'@s.whatsapp.net')) AS phone_jid
  FROM polls p CROSS JOIN %s.whatsmeow_lid_map lm
+ LEFT JOIN tmp_lid_phone_alternates a ON a.pn=lm.pn
  WHERE p.chat_jid LIKE '%%@lid' AND lm.lid=substr(p.chat_jid,1,length(p.chat_jid)-4)
  AND lm.pn!='' AND p.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
- AND EXISTS(SELECT 1 FROM messages m WHERE m.chat_jid=lm.pn||'@s.whatsapp.net' AND m.id=p.message_id)`
+ ) WHERE phone_jid IS NOT NULL`
 
-const lidCallMovesSQL = `SELECT c.rowid AS source_rowid,lm.pn||'@s.whatsapp.net' AS phone_jid
+const lidCallMovesSQL = `SELECT * FROM (SELECT c.rowid AS source_rowid,
+ COALESCE((SELECT dest.jid FROM chats dest WHERE dest.jid=lm.pn||'@s.whatsapp.net'),
+ (SELECT dest.jid FROM chats dest WHERE dest.jid=a.alternate||'@s.whatsapp.net')) AS phone_jid
  FROM calls c CROSS JOIN %s.whatsmeow_lid_map lm
+ LEFT JOIN tmp_lid_phone_alternates a ON a.pn=lm.pn
  WHERE c.chat_jid LIKE '%%@lid' AND lm.lid=substr(c.chat_jid,1,length(c.chat_jid)-4)
  AND lm.pn!='' AND c.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
- AND EXISTS(SELECT 1 FROM chats dest WHERE dest.jid=lm.pn||'@s.whatsapp.net')`
+ ) WHERE phone_jid IS NOT NULL`
 
 // Filter computed identities before materializing: a migrated archive creates
 // no temporary vote rows, while bare voters with namespace proof still work.
 const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,selected_json,voted_at FROM (
  SELECT v.rowid AS source_rowid,v.poll_message_id,
- CASE WHEN cm.pn IS NOT NULL AND cm.pn!=''
- AND EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net')
- THEN cm.pn||'@s.whatsapp.net' ELSE v.chat_jid END AS chat_jid,
+ COALESCE((SELECT m.chat_jid FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'),
+ (SELECT m.chat_jid FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=ca.alternate||'@s.whatsapp.net'),v.chat_jid) AS chat_jid,
  CASE WHEN vm.pn IS NOT NULL AND vm.pn!='' AND vm.lid||'@lid' NOT IN (%s)
  AND NOT EXISTS(SELECT 1 FROM %s.whatsmeow_lid_map known WHERE known.pn=vm.lid)
- AND (v.voter LIKE '%%@lid' OR (v.voter=vm.lid AND v.chat_jid IN (vm.lid||'@lid',vm.pn||'@s.whatsapp.net'))
+ AND (v.voter LIKE '%%@lid' OR (v.voter=vm.lid AND v.chat_jid IN (vm.lid||'@lid',vm.pn||'@s.whatsapp.net',va.alternate||'@s.whatsapp.net'))
  OR EXISTS(SELECT 1 FROM messages author
  WHERE author.chat_jid=v.chat_jid AND author.media_type='poll_vote'
  AND author.sender=v.voter AND author.target_message_id=v.poll_message_id
@@ -48,13 +53,22 @@ const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,sel
  AND NOT EXISTS(SELECT 1 FROM messages number
  WHERE number.chat_jid=v.chat_jid AND number.media_type='poll_vote' AND number.target_message_id=v.poll_message_id
  AND number.sender=v.voter AND number.sender_server='s.whatsapp.net')))
- THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at,
+ THEN CASE WHEN v.chat_jid IN (vm.lid||'@lid',vm.pn||'@s.whatsapp.net',va.alternate||'@s.whatsapp.net')
+ THEN replace(COALESCE(
+ CASE WHEN v.chat_jid IN (vm.pn||'@s.whatsapp.net',va.alternate||'@s.whatsapp.net') THEN v.chat_jid END,
+ (SELECT m.chat_jid FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=vm.pn||'@s.whatsapp.net'),
+ (SELECT m.chat_jid FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=va.alternate||'@s.whatsapp.net'),
+ vm.pn||'@s.whatsapp.net'),'@s.whatsapp.net','')
+ ELSE vm.pn END ELSE v.voter END AS voter,v.selected_json,v.voted_at,
  v.chat_jid AS original_chat,v.voter AS original_voter
  FROM poll_votes v
  LEFT JOIN %s.whatsmeow_lid_map cm ON cm.lid=CASE WHEN v.chat_jid LIKE '%%@lid' THEN substr(v.chat_jid,1,length(v.chat_jid)-4) END
  LEFT JOIN %s.whatsmeow_lid_map vm ON vm.lid=CASE WHEN v.voter LIKE '%%@lid' THEN substr(v.voter,1,length(v.voter)-4) ELSE v.voter END
+ LEFT JOIN tmp_lid_phone_alternates ca ON ca.pn=cm.pn
+ LEFT JOIN tmp_lid_phone_alternates va ON va.pn=vm.pn
  WHERE v.chat_jid NOT IN (%s)
- AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))
+ AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id
+ AND m.chat_jid IN (cm.pn||'@s.whatsapp.net',ca.alternate||'@s.whatsapp.net')))
  ) WHERE chat_jid IS NOT original_chat OR voter IS NOT original_voter`
 
 // A newer vote wins, but an equal-time undecodable copy cannot erase a
@@ -75,6 +89,9 @@ func (c lidDependentCounts) log(logger waLog.Logger) bool {
 
 func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, error) {
 	var counts lidDependentCounts
+	if err := prepareLIDDependentAlternates(tx, alias); err != nil {
+		return counts, err
+	}
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_poll_moves AS ` + fmt.Sprintf(lidPollMovesSQL, alias)); err != nil {
 		return counts, err
 	}
@@ -140,5 +157,45 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	// the highest action_ms across permitted twins, including removal tombstones.
 	// Old nonoriginal receipt keys expire normally after two minutes; old send
 	// contact keys remain readable through the send-budget path's twin lookup.
-	return counts, nil
+	_, err := tx.Exec(`DROP TABLE tmp_lid_phone_alternates`)
+	return counts, err
+}
+
+// Apply the existing Go ninth-digit rule only to mapped dependent candidates.
+// Drain the cursor before creating/writing the temp table in this transaction.
+func prepareLIDDependentAlternates(tx *sql.Tx, alias string) error {
+	rows, err := tx.Query(fmt.Sprintf(`SELECT DISTINCT lm.pn FROM (
+ SELECT substr(chat_jid,1,length(chat_jid)-4) AS lid FROM polls WHERE chat_jid LIKE '%%@lid'
+ UNION SELECT substr(chat_jid,1,length(chat_jid)-4) FROM calls WHERE chat_jid LIKE '%%@lid'
+ UNION SELECT substr(chat_jid,1,length(chat_jid)-4) FROM poll_votes WHERE chat_jid LIKE '%%@lid'
+ UNION SELECT CASE WHEN voter LIKE '%%@lid' THEN substr(voter,1,length(voter)-4) ELSE voter END FROM poll_votes
+ ) candidate CROSS JOIN %s.whatsmeow_lid_map lm WHERE lm.lid=candidate.lid AND lm.pn!=''`, alias))
+	if err != nil {
+		return err
+	}
+	var phones []string
+	for rows.Next() {
+		var phone string
+		if err := rows.Scan(&phone); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		phones = append(phones, phone)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_phone_alternates(pn TEXT PRIMARY KEY,alternate TEXT NOT NULL)`); err != nil {
+		return err
+	}
+	for _, phone := range phones {
+		if alternate := brMobileAlternate(phone); alternate != "" {
+			if _, err := tx.Exec(`INSERT INTO tmp_lid_phone_alternates VALUES (?,?)`, phone, alternate); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

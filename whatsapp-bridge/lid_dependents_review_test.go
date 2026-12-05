@@ -483,6 +483,9 @@ func TestLIDMigratedArchiveMaterializesNoVoteRows(t *testing.T) {
 	if err := prepareLIDMigrationGuard(tx, "materialized"); err != nil {
 		t.Fatal(err)
 	}
+	if err := prepareLIDDependentAlternates(tx, "materialized"); err != nil {
+		t.Fatal(err)
+	}
 	query := fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, "materialized", "materialized", "materialized", guardedLIDChatsSQL)
 	if _, err := tx.Exec(`CREATE TEMP TABLE materialized_votes AS ` + query); err != nil {
 		t.Fatal(err)

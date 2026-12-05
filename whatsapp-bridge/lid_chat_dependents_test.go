@@ -111,6 +111,63 @@ func TestLIDPhonePeerUndecodableVoteMerges(t *testing.T) {
 	}
 }
 
+func TestLIDDependentDestinationNinthDigit(t *testing.T) {
+	for _, mapped := range []string{"551199999999", "5511999999999"} {
+		for _, sourcePhoneChat := range []bool{false, true} {
+			for _, emptyExactChat := range []bool{false, true} {
+				t.Run(fmt.Sprint(mapped, sourcePhoneChat, emptyExactChat), func(t *testing.T) {
+					ms := newTestMessageStore(t)
+					path := lidCollisionMapping(t)
+					changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn=? WHERE lid='111'`, mapped)
+					phone := brMobileAlternate(mapped)
+					chat := phone + "@s.whatsapp.net"
+					if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?); INSERT INTO messages(id,chat_jid,media_type) VALUES ('POLL',?,'poll')`, chat, chat); err != nil {
+						t.Fatal(err)
+					}
+					if emptyExactChat {
+						if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, mapped+"@s.whatsapp.net"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, err := ms.db.Exec(`INSERT INTO polls(message_id,chat_jid,question,options_json,selectable_count) VALUES ('POLL','111@lid','question','["A","B"]',1)`); err != nil {
+						t.Fatal(err)
+					}
+					now := time.Now().Truncate(time.Second)
+					sourceChat := "111@lid"
+					if sourcePhoneChat {
+						sourceChat = chat
+					}
+					if err := ms.StoreUndecodablePollVote("POLL", sourceChat, "111", now); err != nil {
+						t.Fatal(err)
+					}
+					if err := ms.StorePollVote("POLL", chat, phone, []string{"B"}, now.Add(time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+					if err := ms.StoreCallOffer("CALL", "111@lid", "111@lid", now, false, "voice", false); err != nil {
+						t.Fatal(err)
+					}
+					for range 2 {
+						if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					result, err := ms.PollResults("POLL", chat)
+					if err != nil || result.Question != "question" || result.TotalVoters != 1 || len(result.Votes) != 1 || result.Votes[0].Voter != phone || result.Votes[0].Selected[0] != "B" {
+						t.Fatal("poll or vote missed the existing spelling", result, err)
+					}
+					wantCall := chat
+					if emptyExactChat {
+						wantCall = mapped + "@s.whatsapp.net"
+					}
+					if row := queryCall(t, ms, "CALL"); row.chatJID != wantCall {
+						t.Fatal("call missed the existing spelling", row)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestLIDDependentAuxiliaryRowsNeverCreateChat(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
@@ -254,6 +311,9 @@ func TestLIDDependentRecoveryQueryPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := prepareLIDMigrationGuard(tx, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareLIDDependentAlternates(tx, "plan"); err != nil {
 		t.Fatal(err)
 	}
 	// Match the pinned whatsmeow schema: pn is UNIQUE NOT NULL there.
