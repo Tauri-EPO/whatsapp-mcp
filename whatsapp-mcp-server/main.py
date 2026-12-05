@@ -482,13 +482,30 @@ def coverage(
     and hold chats with metadata but no messages at all. Those holes are
     invisible in list_messages, which simply returns nothing.
 
+    removed reports messages, first_removed_at, last_removed_at and by_path for
+    local removals with no live row; each by_chat item has a removed count.
+    Counts deduplicate message IDs within a canonical conversation across aliases;
+    erasure paths win over local_delete. Unknown future paths remain counts in
+    by_path only, without a recovery claim or a chat breakdown. Accepted chat deletion supersedes older
+    local-only removals through the anchor, and delete-for-me supersedes its IDs.
+    removed.first_message_time / last_message_time give only local_delete messages'
+    own time range (unknown times ignored), separate from when deletion ran.
+    removed.by_chat identifies only local_delete chats, including emptied ones (largest first,
+    at most 50 chat JID/count entries; removed.truncated marks more chats).
+    A gap may have been emptied locally: compare it with
+    removed.first_message_time..last_message_time, or re-run coverage scoped
+    to the gap. Only local_delete removals may return through request_history;
+    chat_delete and delete_for_me mirror deletion already accepted by WhatsApp,
+    so the phone no longer has those messages. Erasure paths are reported as
+    counts only; their chat identities and message times remain operator-level audit.
+
     Returns first_message_time and last_message_time (the archive's real
     boundaries), total_messages, chats_total / chats_with_messages /
     chats_without_messages, messages_by_month ({"2026-06": 1234}) to see where
     coverage thins out, gaps (periods longer than gap_hours with no message in
     *any* chat in scope, biggest first, as {"from", "to", "hours"}) and scope,
-    the window and chat filter that produced them. A gap means the bridge stored
-    nothing at all then, not that your contacts were silent.
+    the window and chat filter that produced them. A gap means the archive
+    currently holds no rows then; it does not prove your contacts were silent.
 
     audio is the voice-note side of the same scope: {messages, cached,
     transcribed, errors, unavailable, refused, backlog, backlog_cached, cached_examined} —
@@ -928,6 +945,8 @@ def list_messages(
     mentions_me: bool = False,
 ) -> dict[str, Any]:
     """Get WhatsApp messages matching specified criteria with optional context.
+
+    Use coverage to diagnose rows removed from the local archive.
 
     Returns {"items": [...], "next_cursor": str|null, "has_more": bool}. To page,
     pass next_cursor back as `cursor` (same filters and sort_by); stop when
@@ -2324,6 +2343,11 @@ def delete_chat(chat_jid: str, delete_media: bool = False, confirm: bool = False
     local_cleanup_error means WhatsApp deleted the chat but the
     archive was not fully cleaned: do not resend.
 
+    A content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
+
     Args:
         chat_jid: Full direct-chat or group JID from list_chats
         delete_media: Also delete the chat's media from the phone's gallery (default False)
@@ -2446,7 +2470,12 @@ def delete_message(chat_jid: str, message_id: str, for_everyone: bool = False) -
     for_everyone=True performs WhatsApp's "Delete for everyone" and only works for
     messages sent by this account (recipients see "This message was deleted"). This
     is an irreversible external side effect. for_everyone=False removes the message
-    from the local archive only; it stays on every phone.
+    from the local archive only; it stays on every phone. Cached media stays.
+
+    For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
 
     Args:
         chat_jid: JID of the chat containing the message
@@ -2483,6 +2512,11 @@ def delete_messages_for_me(chat_jid: str, message_ids: list[str], confirm: bool 
     nothing was sent; an unknown outcome means inspect the phone, never retry
     automatically. A disconnect detected before sending returns 503, safe to retry;
     one returned by the send itself returns 502, outcome unknown: check the phone.
+
+    A content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
 
     Args:
         chat_jid: Direct-chat JID (@s.whatsapp.net or @lid) from list_chats

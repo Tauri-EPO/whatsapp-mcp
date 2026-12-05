@@ -36,8 +36,9 @@ import (
 const deleteForMeMaxIDs = 200
 
 type deleteForMeRef struct {
-	row    mediaRow // ID, ChatJID (the stored alias), MediaType, Timestamp, Filename
-	fromMe bool
+	row     mediaRow // ID, ChatJID (the stored alias), MediaType, Timestamp, Filename
+	fromMe  bool
+	aliases []string // all spellings in the accepted operation, including absent rows
 }
 
 type deleteForMeDeps struct {
@@ -86,6 +87,7 @@ func (store *MessageStore) deleteForMeRefs(ctx context.Context, chats []string, 
 			_ = rows.Close()
 			return nil, nil, nil, err
 		}
+		ref.aliases = chats
 		ref.row.Timestamp = anchorTime(rawTime)
 		byID[ref.row.ID] = append(byID[ref.row.ID], ref)
 	}
@@ -203,8 +205,15 @@ func handleDeleteForMe(deps deleteForMeDeps) http.HandlerFunc {
 // rows exist), then the rows whose files are gone and every non-media row.
 func (b *Bridge) deleteForMeLocal(ctx context.Context, refs []deleteForMeRef) (chatDeleteCleanup, error) {
 	var result chatDeleteCleanup
-	var media, plain []mediaRow
+	var media, plain, erased []mediaRow
 	for _, ref := range refs {
+		aliases := ref.aliases
+		if len(aliases) == 0 {
+			aliases = []string{ref.row.ChatJID}
+		}
+		for _, alias := range aliases {
+			erased = append(erased, mediaRow{ID: ref.row.ID, ChatJID: alias})
+		}
 		if cacheableMediaType[ref.row.MediaType] {
 			media = append(media, ref.row)
 		} else {
@@ -213,7 +222,7 @@ func (b *Bridge) deleteForMeLocal(ctx context.Context, refs []deleteForMeRef) (c
 	}
 	gone, removedMedia, failed, mediaErr := b.removeCachedMedia(ctx, media)
 	result.MediaRemoved, result.MediaFailed = removedMedia, failed
-	removed, err := b.Store.deleteMessageRows(ctx, append(plain, gone...))
+	removed, err := b.Store.deleteMessageRows(ctx, append(plain, gone...), erased...)
 	result.Messages = removed
 	if err != nil {
 		return result, err
@@ -223,13 +232,22 @@ func (b *Bridge) deleteForMeLocal(ctx context.Context, refs []deleteForMeRef) (c
 
 // deleteMessageRows removes the listed rows in one transaction, then the
 // reactions and votes aimed at them, orphaned polls and an emptied chat row.
-func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRow) (int64, error) {
+// erased includes accepted keys under absent aliases and rows kept after a
+// media cleanup failure; omitted, it defaults to the rows being removed.
+func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRow, erased ...mediaRow) (int64, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	removed, err := deleteMessageKeys(ctx, tx, rows)
+	audit := &removalAudit{}
+	if len(erased) == 0 {
+		erased = rows
+	}
+	if err := relabelKeyRemovals(ctx, tx, erased); err != nil {
+		return 0, err
+	}
+	removed, err := deleteMessageKeys(ctx, tx, rows, audit, "delete_for_me")
 	if err != nil {
 		return 0, err
 	}
@@ -238,9 +256,15 @@ func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRo
 		byChat[row.ChatJID] = append(byChat[row.ChatJID], row.ID)
 	}
 	for chat, ids := range byChat {
-		if err := deleteChatOrphans(ctx, tx, []string{chat}, ids); err != nil {
+		if err := deleteChatOrphans(ctx, tx, []string{chat}, ids, audit); err != nil {
 			return 0, err
 		}
 	}
-	return removed, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if len(rows) > 0 {
+		store.publishRemovals(audit, "delete_for_me")
+	}
+	return removed, nil
 }

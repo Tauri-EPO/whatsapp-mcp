@@ -6289,6 +6289,241 @@ def _coverage_scope(
     return scope, window, params
 
 
+@dataclass(frozen=True)
+class _RemovalIdentities:
+    canonical: dict[str, str]
+    owners: dict[str, str]
+
+
+def _removal_identities(
+    cur: sqlite3.Cursor,
+    extra: Sequence[str] | None = None,
+    *,
+    clause: str = "1=1",
+    params: Sequence[Any] = (),
+    twins: ChatTwins = NO_CHAT_TWINS,
+) -> _RemovalIdentities:
+    """One identity graph for restoration, aggregate grouping and page ownership.
+
+    Close confirmed LID edges and both Brazilian phone spellings in either
+    direction, independent of which spellings currently have rows. Stored
+    listing members retain ownership; absent spellings get one listing owner.
+    """
+    if extra is None:
+        seeds = {
+            row[0]
+            for row in cur.execute(
+                f"SELECT DISTINCT chat_jid FROM (SELECT chat_jid, message_timestamp AS timestamp FROM message_removals) messages WHERE {clause}",  # nosec B608 # coverage supplies fixed scope predicates; all scope values are bound
+                tuple(params),
+            )
+        }
+    else:
+        # A page already knows its admitted chats; never scan the audit table
+        # again merely to discover identities outside that page.
+        seeds = set(extra)
+    pinned: dict[str, str] = {}
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lid_chat_migrations'").fetchone():
+        pinned = dict(cur.execute("SELECT lid_jid, phone_jid FROM lid_chat_migrations").fetchall())
+    graph: dict[str, set[str]] = {jid: set() for jid in seeds}
+    visited: set[str] = set()
+    while pending := set(graph) - visited:
+        pairs = []
+        phones = sorted({jid.partition("@")[0] for jid in pending if jid.endswith("@s.whatsapp.net")})
+        lids = sorted({jid.partition("@")[0] for jid in pending if jid.endswith("@lid")})
+        if phones or lids:
+            try:
+                with closing(_connect_whatsmeow_db()) as mapping:
+                    for column, users in (("pn", phones), ("lid", lids)):
+                        for chunk in _in_chunks(users):
+                            pairs.extend(
+                                mapping.execute(
+                                    f"SELECT lid, pn FROM whatsmeow_lid_map WHERE {column} IN ({_placeholders(chunk)})",  # nosec B608 # column is the fixed pn/lid pair above; all namespace-specific users are bound
+                                    chunk,
+                                ).fetchall()
+                            )
+            except sqlite3.Error as exc:
+                logger.debug("coverage: removal LID mapping unavailable: %s", exc)
+        for jid in pending:
+            visited.add(jid)
+            if alternate := other_phone_spelling(jid):
+                graph[jid].add(alternate)
+                graph.setdefault(alternate, set()).add(jid)
+        pairs.extend(
+            (lid.partition("@")[0], phone.partition("@")[0])
+            for lid, phone in pinned.items()
+            if lid in pending or phone in pending
+        )
+        for lid, pn in pairs:
+            if historical := pinned.get(f"{lid}@lid"):
+                pn = historical.partition("@")[0]
+            if not lid or not pn or lid == pn:
+                continue
+            left, right = f"{lid}@lid", f"{pn}@s.whatsapp.net"
+            graph.setdefault(left, set()).add(right)
+            graph.setdefault(right, set()).add(left)
+
+    policy = CHAT_POLICY.effective()
+    stored: set[str] = set()
+    for chunk in _in_chunks(sorted(graph)):
+        stored.update(
+            jid
+            for (jid,) in cur.execute(
+                f"SELECT jid FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # only fixed placeholders; graph members are bound
+                chunk,
+            )
+            if policy.allows(jid)
+        )
+    canonical: dict[str, str] = {}
+    # Each connected component builds its listing-row index once below;
+    # neither page ownership nor absent aliases rescan the stored-chat set.
+    owners = {jid: twins.listing_jid(jid) for jid in stored}
+    for start in sorted(graph):
+        if start in canonical:
+            continue
+        members: set[str] = set()
+        pending_members = {start}
+        while pending_members:
+            member = pending_members.pop()
+            if member in members:
+                continue
+            members.add(member)
+            pending_members.update(graph[member] - members)
+        detached = {jid for jid in members & stored if owners[jid] not in members}
+        for jid in detached:
+            owners[jid] = jid
+        listed = {owners[jid] for jid in members if jid in stored}
+        reported = {twin.jid if (twin := twins.merged_row(jid)) and twin.jid in members else jid for jid in listed}
+        # With no surviving listing, keep the public key inside the policy too;
+        # restoration may inspect blocked aliases without disclosing their JIDs.
+        candidates = reported or {jid for jid in members & seeds if policy.allows(jid)} or members & seeds
+        phones = [jid for jid in candidates if jid.endswith("@s.whatsapp.net")]
+        key = min(phones or candidates, key=lambda jid: (len(jid), jid))
+        default_owner = owners.get(key) or (min(listed) if listed else None)
+        for member in members:
+            canonical[member] = key
+            if (member not in owners or member in detached) and default_owner is not None:
+                owners[member] = default_owner
+    return _RemovalIdentities(canonical, owners)
+
+
+def _coverage_removed(
+    cur: sqlite3.Cursor,
+    clause: str,
+    params: Sequence[Any],
+    *,
+    identities: _RemovalIdentities | None = None,
+    twins: ChatTwins = NO_CHAT_TWINS,
+    chat_limit: int | None = 50,
+    raw_chat_groups: bool = False,
+    chat_jids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Metadata only, excluding any key history has stored again."""
+    result: dict[str, Any] = {
+        "messages": 0,
+        "first_removed_at": None,
+        "last_removed_at": None,
+        "first_message_time": None,
+        "last_message_time": None,
+        "by_path": dict.fromkeys(("local_delete", "chat_delete", "delete_for_me", "orphan"), 0),
+        "by_chat": {},
+        "truncated": False,
+    }
+    if identities is None:
+        if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
+            return result
+        identities = _removal_identities(cur, chat_jids, clause=clause, params=params, twins=twins)
+    winner_filter = "1=1"
+    winner_params: Sequence[str] = ()
+    if chat_jids:
+        owners = {identities.owners[jid] for jid in chat_jids if jid in identities.owners}
+        aliases = sorted(
+            jid
+            for jid in identities.canonical
+            if identities.owners.get(jid) is None or identities.owners[jid] in owners
+        )
+        # Rank all copies in these identities before assigning the winning
+        # copy to its listing row, including when twins span separate pages.
+        winner_filter = _chat_jid_clause("chat_jid", aliases)
+        winner_params = aliases
+        all_aliases = sorted(identities.canonical)
+        clause += " AND " + _chat_jid_clause("messages.chat_jid", all_aliases)
+        params = (*params, *all_aliases)
+    group_key = "chat_jid" if raw_chat_groups else "canonical"
+    chat_filter = "" if raw_chat_groups else "WHERE path = 'local_delete'"
+    # mode=ro protects main; SQLite's connection-local temp database remains
+    # writable and avoids both JSON1 and the variable limit of a large VALUES.
+    cur.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS coverage_removal_aliases(jid TEXT PRIMARY KEY, canonical TEXT NOT NULL)"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS temp.coverage_removal_aliases_canonical ON coverage_removal_aliases(canonical)"
+    )
+    cur.execute("DELETE FROM temp.coverage_removal_aliases")
+    cur.executemany("INSERT INTO temp.coverage_removal_aliases VALUES (?, ?)", identities.canonical.items())
+    # TEMP rows survive commit; release the implicit write transaction before
+    # archive reads and potentially slow audio lookups can pin a WAL snapshot.
+    cur.connection.commit()
+    cur.execute(
+        f"""WITH aliases AS (SELECT jid, canonical FROM temp.coverage_removal_aliases),
+        twin_chats AS (
+          SELECT canonical FROM aliases a
+          WHERE EXISTS (SELECT 1 FROM message_removals r WHERE r.chat_jid=a.jid)
+          GROUP BY canonical HAVING COUNT(*)>1),
+        scoped_rows AS (SELECT * FROM
+        (SELECT r.*, r.message_timestamp AS timestamp, COALESCE(identity.canonical, r.chat_jid) AS canonical
+              FROM message_removals r LEFT JOIN aliases identity ON identity.jid=r.chat_jid
+              WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND
+                (live.chat_jid=r.chat_jid OR live.chat_jid IN
+                  (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
+                   WHERE own.jid=r.chat_jid)))) messages
+        WHERE {clause}),
+        duplicates AS (SELECT id, canonical FROM scoped_rows
+          WHERE canonical IN (SELECT canonical FROM twin_chats)
+          GROUP BY id, canonical HAVING COUNT(*)>1),
+        ranked AS (SELECT *,
+            MIN(message_timestamp) OVER (PARTITION BY id, canonical) AS first_copy_message_time,
+            MAX(message_timestamp) OVER (PARTITION BY id, canonical) AS last_copy_message_time,
+            MIN(removed_at) OVER (PARTITION BY id, canonical) AS first_copy_removed_at,
+            MAX(removed_at) OVER (PARTITION BY id, canonical) AS last_copy_removed_at,
+            ROW_NUMBER() OVER (
+            PARTITION BY id, canonical ORDER BY
+              CASE path WHEN 'chat_delete' THEN 0 WHEN 'delete_for_me' THEN 1
+                        WHEN 'orphan' THEN 2 WHEN 'local_delete' THEN 3 ELSE 4 END,
+              removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows
+            WHERE (id, canonical) IN (SELECT id, canonical FROM duplicates)),
+        combined AS (
+          SELECT path, chat_jid, canonical,
+                 removed_at AS first_copy_removed_at, removed_at AS last_copy_removed_at,
+                 message_timestamp AS first_copy_message_time, message_timestamp AS last_copy_message_time
+          FROM scoped_rows r WHERE NOT EXISTS
+            (SELECT 1 FROM duplicates d WHERE d.id=r.id AND d.canonical=r.canonical)
+          UNION ALL
+          SELECT path, chat_jid, canonical, first_copy_removed_at, last_copy_removed_at,
+                 first_copy_message_time, last_copy_message_time FROM ranked WHERE copy_rank=1),
+        scoped AS (SELECT * FROM combined WHERE {winner_filter})
+        SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(first_copy_message_time), MAX(last_copy_message_time) FROM scoped GROUP BY path
+        UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
+        (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
+        (*params, *winner_params, chat_limit + 1 if chat_limit is not None else -1),
+    )
+    for kind, path, count, first, last, first_message, last_message in cur.fetchall():
+        if kind == "chat":
+            if chat_limit is None or len(result["by_chat"]) < chat_limit:
+                result["by_chat"][path] = count
+            else:
+                result["truncated"] = True
+            continue
+        result["messages"] += count
+        result["by_path"][path] = count
+        result["first_removed_at"] = min(result["first_removed_at"] or first, first)
+        result["last_removed_at"] = max(result["last_removed_at"] or last, last)
+        if path == "local_delete" and first_message is not None:
+            result["first_message_time"] = min(result["first_message_time"] or first_message, first_message)
+        if path == "local_delete" and last_message is not None:
+            result["last_message_time"] = max(result["last_message_time"] or last_message, last_message)
+    return result
+
+
 def _coverage_fingerprint(scope: dict[str, Any]) -> str:
     """Digest of the scope, carried in the by_chat cursor.
 
@@ -6377,6 +6612,28 @@ def _coverage_by_chat(
         (twin.jid if (twin := merged[jid]) else jid) for jid, name, *_ in rows if _is_placeholder_name(name)
     ]
     names = _contact_names(placeholders) if placeholders else {}
+    removal_counts: dict[str, int] = {}
+    aliases_by_jid: dict[str, list[str]] = {}
+    if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
+        page_members = []
+        for jid, *_ in rows:
+            twin = merged[jid]
+            page_members.extend(twin.aliases if twin else [jid])
+        identities = _removal_identities(cur, page_members, twins=twins)
+        for alias, owner in identities.owners.items():
+            if owner in merged:
+                aliases_by_jid.setdefault(owner, []).append(alias)
+        policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        removal_where = " AND ".join([*window, policy_clause])
+        removal_counts = _coverage_removed(
+            cur,
+            removal_where,
+            [*window_params, *policy_params],
+            identities=identities,
+            chat_limit=None,
+            raw_chat_groups=True,
+            chat_jids=page_members,
+        )["by_chat"]
     items = []
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
         twin = merged[jid]
@@ -6394,6 +6651,8 @@ def _coverage_by_chat(
             "messages": int(stored or 0),
             "stub_only": depth_of == 1,
         }
+        # The page's listing rows passed policy before their aliases expanded.
+        item["removed"] = sum(removal_counts.get(alias, 0) for alias in aliases_by_jid.get(jid, []))
         if twin is not None:
             item["aliases"] = list(twin.aliases)
         items.append(item)
@@ -6689,6 +6948,14 @@ def coverage(
             tuple(msg_params),
         )
         total_messages, first_time, last_time = cur.fetchone()
+        removal_policy, removal_policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        removed = _coverage_removed(
+            cur,
+            " AND ".join([*window, removal_policy]),
+            [*window_params, *removal_policy_params],
+            twins=twins,
+            chat_jids=scope["chat_jid"],
+        )
 
         cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_clause}", tuple(chat_params))  # nosec B608 # fixed chat/policy/hidden-twin clauses; chat_params binds their values
         chats_total = int(cur.fetchone()[0] or 0)
@@ -6767,6 +7034,7 @@ def coverage(
         "first_message_time": first_time,
         "last_message_time": last_time,
         "total_messages": int(total_messages or 0),
+        "removed": removed,
         "chats_total": chats_total,
         "chats_with_messages": chats_total - chats_without_messages,
         "chats_without_messages": chats_without_messages,
@@ -6777,11 +7045,11 @@ def coverage(
         "gaps_truncated": len(gaps) >= max_gaps,
         "scope": scope,
         "allow_list_applied": CHAT_POLICY.restricted,
-        "hint": _coverage_hint(scope, audio),
+        "hint": _coverage_hint(scope, audio, removed),
     }
 
 
-def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
+def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[str, Any]) -> str:
     """How to read the aggregates — different once a window narrows them.
 
     Unbounded, first_message_time is where the archive itself begins and
@@ -6797,7 +7065,7 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
         "after/before are set, so first_message_time, chats_without_messages and the gaps describe that window "
         "alone — they say nothing about what the archive holds outside it. Drop the bounds to ask that."
         if windowed
-        else "Chats in chats_without_messages, and anything before first_message_time, were never synced either. "
+        else "Chats in chats_without_messages, and anything before first_message_time, may never have synced. Check removed for locally emptied history. "
         "Narrow with after/before/chat_jid to keep old sync artefacts out of the list."
     )
     backlog = ""
@@ -6807,9 +7075,24 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
             f"{audio['backlog_cached']} of them with their bytes already cached: transcribe_audio one at a "
             "time, or set TRANSCRIBE_ON_INGEST=1 to walk them in the background."
         )
+    explanation = ""
+    if removed["by_path"]["local_delete"]:
+        explanation += (
+            "A gap may have been emptied locally: compare it with "
+            "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
+            "Inspect removed.by_chat for local_delete removals. "
+            "Only local_delete removals may return through request_history. "
+        )
+    erased = sum(removed["by_path"][path] for path in ("chat_delete", "delete_for_me", "orphan"))
+    if erased:
+        explanation += (
+            f"{erased} messages were deleted on WhatsApp through delete_chat / delete_messages_for_me "
+            "and cannot be refilled. "
+        )
     return (
-        "Gaps cover every chat in scope: no message at all between 'from' and 'to', which usually means the bridge "
-        f"was down or never synced that period rather than everyone going quiet. {middle} Call "
+        "Gaps cover every chat in scope: no rows currently between 'from' and 'to'. "
+        "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
+        f"{explanation}{middle} Call "
         "coverage(by_chat=True) for the queue of chats to backfill with request_history(chat_jid); it cannot fill "
         f"a period the phone itself no longer has.{backlog}"
     )
