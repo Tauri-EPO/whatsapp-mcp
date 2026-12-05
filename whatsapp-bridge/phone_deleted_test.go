@@ -447,3 +447,58 @@ func TestPhoneDeletedBatchRetriesBusy(t *testing.T) {
 		t.Fatal(marked, retries, err)
 	}
 }
+
+func TestPhoneDeletedChatAliases(t *testing.T) {
+	ms := newTestMessageStore(t)
+	lid := types.NewJID("111", types.HiddenUserServer)
+	pn := types.NewJID("5511999999999", types.DefaultUserServer)
+	alt := types.NewJID("551199999999", types.DefaultUserServer)
+	b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: pn}, lidByPN: map[types.JID]types.JID{pn: lid}}), ms, testLogger())
+	at := time.Now()
+	for _, chat := range []types.JID{pn, alt} {
+		if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first alias (the wire LID) has no rows: draining an empty alias must
+	// still continue to both phone spellings.
+	marked, err := b.markPhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: lid, chat: pn, at: at, bound: at}, b.currentClient())
+	if err != nil || marked != 2 {
+		t.Fatal(marked, err)
+	}
+}
+
+func TestPhoneDeletedOwnGroupSender(t *testing.T) {
+	for _, sender := range []string{"5511999999999@s.whatsapp.net", "111@lid", "333@s.whatsapp.net"} {
+		t.Run(sender, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			self := types.NewJID("5511999999999", types.DefaultUserServer)
+			lid := types.NewJID("111", types.HiddenUserServer)
+			client := newTestClientWithSelf(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: self}, lidByPN: map[types.JID]types.JID{self: lid}}, self)
+			b := testBridge(t, client, ms, testLogger())
+			at := time.Now()
+			group := types.NewJID("120363000000000001", types.GroupServer)
+			if err := ms.StoreChat(group.String(), "Group", at); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: group.String(), Sender: sender, IsFromMe: true, Timestamp: at, Content: "keep"}); err != nil {
+				t.Fatal(err)
+			}
+			b.handleEvent(&events.DeleteForMe{ChatJID: group, MessageID: "MARK", IsFromMe: true, Timestamp: at}, nil)
+			var count int
+			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if strings.HasPrefix(sender, "333@") {
+				want = 0
+			}
+			if count != want {
+				t.Fatal(count, want)
+			}
+		})
+	}
+}
