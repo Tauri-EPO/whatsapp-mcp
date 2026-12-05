@@ -233,7 +233,7 @@ func (b *Bridge) enqueuePhoneRemoval(observations ...phoneRemovalObservation) er
 	defer func() {
 		// Restore before this connection returns to the writer pool, including when
 		// the short admission context has expired. A failed reset discards it.
-		if _, resetErr := conn.ExecContext(context.Background(), "PRAGMA busy_timeout=5000"); resetErr != nil {
+		if _, resetErr := conn.ExecContext(context.Background(), "PRAGMA busy_timeout="+sqliteBusyTimeoutMillis); resetErr != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()

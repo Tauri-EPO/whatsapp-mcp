@@ -1336,6 +1336,32 @@ func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
 	}
 }
 
+func TestPhoneDeletedAdmissionRestoresWriterBusyTimeout(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprint(refused), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			ms.db.SetMaxOpenConns(1)
+			b := testBridge(t, nil, ms, testLogger())
+			b.phoneRemovalAdmissionTimeout = time.Minute
+			if refused {
+				if _, err := ms.db.Exec(`CREATE TRIGGER refuse_phone_admission BEFORE INSERT ON pending_phone_removals BEGIN SELECT RAISE(FAIL,'fake admission failure'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chat := types.NewJID("222", types.DefaultUserServer)
+			at := time.Now()
+			err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: at, bound: at})
+			if (err != nil) != refused {
+				t.Fatal(refused, err)
+			}
+			var timeout string
+			if err := ms.db.QueryRow("PRAGMA busy_timeout").Scan(&timeout); err != nil || timeout != sqliteBusyTimeoutMillis {
+				t.Fatal("pooled writer timeout was not restored", timeout, err)
+			}
+		})
+	}
+}
+
 func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
 	for _, kind := range []string{"delete_for_me", "delete_chat"} {
 		t.Run(kind, func(t *testing.T) {
