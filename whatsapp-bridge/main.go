@@ -310,6 +310,7 @@ func runBridgeWithClientFactory(cfg bridgeConfig, factory runtimeClientFactory) 
 	bridge.Archive = cfg.Archive
 	exitCtx, stopSignals := signal.NotifyContext(bridge.ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
+	bridge.relocateLIDMedia(exitCtx)
 	reconnectChan := make(chan bool, 1)
 	bridge.bindRuntimeClient()
 	bridge.installClient(client, client.Store.ID != nil, reconnectChan)

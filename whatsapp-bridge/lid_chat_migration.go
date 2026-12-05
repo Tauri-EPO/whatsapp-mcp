@@ -429,7 +429,7 @@ const lidChatMigrationsSchema = `CREATE TABLE IF NOT EXISTS lid_chat_migrations 
 // key may separately recover the credential group, timestamp and retry identity.
 // Process source chats in stable order, draining the small mapping cursor first.
 // Every adopted snapshot includes its timestamp (the local cache filename) and
-// retry identity. Local cache files stay in the legacy directory, as before;
+// retry identity. relocateLIDMedia moves proven local cache files at startup;
 // S3 references are copied below only when the adopted hash matches.
 func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 	rows, err := tx.Query("SELECT lid_jid,phone_jid FROM tmp_lid_to_phone ORDER BY lid_jid")
