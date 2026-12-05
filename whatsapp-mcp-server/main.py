@@ -502,16 +502,18 @@ def coverage(
     erasure paths win over local_delete. Unknown future paths remain counts in
     by_path only, without a recovery claim or a chat breakdown. Accepted chat deletion supersedes older
     local-only removals through the anchor, and delete-for-me supersedes its IDs.
-    removed.first_message_time / last_message_time give only local_delete messages'
-    own time range (unknown times ignored), separate from when deletion ran.
-    removed.by_chat identifies only local_delete chats, including emptied ones (largest first,
-    at most 50 chat JID/count entries; removed.truncated marks more chats).
+    removed.first_message_time / last_message_time give the original message-time
+    range across all known removal paths (unknown times ignored), separate from when deletion ran.
+    removed.by_chat maps conversation JIDs to {"messages": n, "by_path": {path: count}},
+    covering all known paths with zero paths omitted, including emptied chats.
+    It combines phone/LID/ninth-digit aliases, largest first, capped at 50
+    conversations; removed.truncated marks more chats. The chat allow-list applies.
     A gap may have been emptied locally: compare it with
     removed.first_message_time..last_message_time, or re-run coverage scoped
     to the gap. Only local_delete removals may return through request_history;
     chat_delete and delete_for_me mirror deletion already accepted by WhatsApp,
-    so the phone no longer has those messages. Erasure paths are reported as
-    counts only; their chat identities and message times remain operator-level audit.
+    so the phone no longer has those messages. Erasure paths and their orphan
+    rows expose conversation identities and message times, never content, sender or media.
 
     Returns first_message_time and last_message_time (the archive's real
     boundaries), total_messages, chats_total / chats_with_messages /

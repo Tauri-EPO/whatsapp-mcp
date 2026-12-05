@@ -515,22 +515,23 @@ remain counts under their own `by_path` name, without a recovery claim or
 chat identities. An accepted `delete_chat` relabels earlier local-only tombstones
 through its anchor (unknown message times included); `delete_messages_for_me`
 relabels earlier copies of its listed IDs across the operation's aliases.
-`removed.by_chat` maps only `local_delete` conversation JIDs to local-only counts, combining phone,
+`removed.by_chat` maps conversation JIDs to `{"messages": n, "by_path": {path: count}}`
+for every known removal path (zero paths omitted), combining phone,
 LID and ninth-digit spellings before ranking people, largest first, capped at 50 with
 `removed.truncated` for overflow. This includes chats completely emptied by
-local-only deletion, even when their chat row no longer exists in the per-chat queue.
+deletion, even when their chat row no longer exists in the per-chat queue.
 The same chat policy and message-time bounds apply; a row stored again is excluded.
 Restoration under a confirmed phone/LID alias also excludes the tombstone.
 An unknown message time counts without bounds and is excluded by `after`/`before`.
 A gap may have been emptied locally: compare it with
 `removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
-the gap. These are only `local_delete` messages' own times (NULLs ignored), distinct
+the gap. These are original message times across all known paths (NULLs ignored), distinct
 from `first_removed_at` / `last_removed_at`, which describe when deletion ran.
 Only `local_delete` removals may return through `request_history` from the phone.
 `chat_delete` and `delete_for_me` mirror deletion already accepted by WhatsApp,
 so the phone no longer has those messages. Erasure paths (including their orphan
-rows) contribute counts, deletion times and `by_path`, but do not expose chat
-identities or message times in this aggregate. An existing per-chat queue item
+rows) expose conversation identities and message times as well as counts, deletion
+times and `by_path`, never content, sender or media. An existing per-chat queue item
 still counts all its removals. Older bridge databases
 without this audit table report zero removals.
 
