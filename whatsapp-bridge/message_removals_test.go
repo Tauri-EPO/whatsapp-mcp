@@ -40,7 +40,9 @@ func TestMessageRemovalOperations(t *testing.T) {
 			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&count); err != nil || count != 2 {
 				t.Fatalf("tombstones=%d err=%v", count, err)
 			}
-			if store.removals.counts[index].Load() != 1 || store.removals.counts[3].Load() != 1 {
+			wantPrimary, wantOrphan := int64(1), int64(1)
+			if path == "chat_delete" { wantPrimary, wantOrphan = 2, 0 }
+			if store.removals.counts[index].Load() != wantPrimary || store.removals.counts[3].Load() != wantOrphan {
 				t.Fatal("wrong counters")
 			}
 			if strings.Count(rec.String(), "[INFO]") != 1 || strings.Contains(rec.String(), "hello") {
@@ -48,6 +50,17 @@ func TestMessageRemovalOperations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatRangeRemovalKeepsPointerPath(t *testing.T) {
+ store := newTestMessageStore(t)
+ const chat = "5511999999999@s.whatsapp.net"
+ seedMessage(t, store, "kept-target", chat, true)
+ seedMessage(t, store, "pointer", chat, false)
+ if _, err := store.db.Exec(`UPDATE messages SET media_type=CASE id WHEN 'kept-target' THEN 'image' ELSE 'reaction' END, target_message_id='kept-target'`); err != nil { t.Fatal(err) }
+ if _, err := store.deleteChatRows(context.Background(), []string{chat}, time.Now().Add(time.Hour), nil); err != nil { t.Fatal(err) }
+ var path string
+ if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='pointer'`).Scan(&path); err != nil || path != "chat_delete" { t.Fatalf("path=%s err=%v", path, err) }
 }
 
 func TestMessageRemovalUnknownTimestamp(t *testing.T) {

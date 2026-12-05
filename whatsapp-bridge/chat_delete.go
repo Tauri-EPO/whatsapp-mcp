@@ -190,15 +190,10 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 	bound := dbTime(upTo)
 	in := placeholders(len(chats))
 	predicate := `chat_jid IN ` + in + ` AND timestamp <= ? AND COALESCE(media_type, '') NOT IN ` + cacheableMediaTypes
-	removed, err := recordMessageRemoval(ctx, tx, audit, "chat_delete", predicate+` AND COALESCE(media_type, '') NOT IN ('reaction','poll_vote')`, stringArgs(chats, bound)...)
+	removed, err := recordMessageRemoval(ctx, tx, audit, "chat_delete", predicate, stringArgs(chats, bound)...)
 	if err != nil {
 		return 0, err
 	}
-	orphans, err := recordMessageRemoval(ctx, tx, audit, "orphan", predicate+` AND media_type IN ('reaction','poll_vote')`, stringArgs(chats, bound)...)
-	if err != nil {
-		return 0, err
-	}
-	removed += orphans
 	n, err := deleteMessageKeys(ctx, tx, media, audit, "chat_delete")
 	if err != nil {
 		return 0, err
