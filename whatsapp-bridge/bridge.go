@@ -399,6 +399,10 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	deploy.warnInvalidEntries(logger)
 	b.Policy = b.runtimeChatPolicy(deploy)
 	b.ctx, b.cancel = context.WithCancel(context.Background())
+	if store != nil {
+		store.undecryptableTwin = b.pendingMetadataAlt
+		store.undecryptableLog = logger
+	}
 	if b.Webhook != nil {
 		b.Webhook.failures = &b.metrics.webhookFailures
 	}

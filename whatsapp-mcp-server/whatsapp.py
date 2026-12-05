@@ -6354,19 +6354,11 @@ def _coverage_by_chat(
                     SELECT 1 FROM messages AS probe WHERE probe.chat_jid {of_this_chat} LIMIT 2))"""  # nosec B608 # ChatTwins emits only internal column references; twin values are bound in outer query
     overall_first = f"(SELECT MIN(timestamp) FROM messages AS whole WHERE whole.chat_jid {of_this_chat})"  # nosec B608 # ChatTwins emits only internal column references; twin values are bound in outer query
     join_on = " AND ".join([f"messages.chat_jid {of_this_chat}", *window])
-    marker_scope = " AND ".join(
-        [
-            "unreadable.media_type = 'undecryptable'",
-            f"unreadable.chat_jid {of_this_chat}",
-            *(clause.replace("messages.", "unreadable.") for clause in window),
-        ]
-    )
     cur.execute(
         f"""{prefix}SELECT chats.jid, chats.name,
                    MIN(messages.timestamp) AS first_time,
                    MAX(messages.timestamp) AS last_time,
                    COUNT(messages.id) AS stored,
-                   (SELECT COUNT(*) FROM messages AS unreadable WHERE {marker_scope}) AS undecryptable,
                    {depth} AS depth,
                    {overall_first} AS overall_first
               FROM chats {twin_join} LEFT JOIN messages ON {join_on}
@@ -6374,7 +6366,7 @@ def _coverage_by_chat(
              GROUP BY chats.jid, chats.name
              ORDER BY depth, overall_first DESC, chats.jid
              LIMIT ? OFFSET ?""",  # nosec B608 # internal twin/scope SQL and fixed aggregates; twin, time, chat and limit values are bound
-        (*twin_params, *window_params, *window_params, *chat_params, limit + 1, offset),
+        (*twin_params, *window_params, *chat_params, limit + 1, offset),
     )
     rows = cur.fetchall()
     has_more = len(rows) > limit
@@ -6386,7 +6378,7 @@ def _coverage_by_chat(
     ]
     names = _contact_names(placeholders) if placeholders else {}
     items = []
-    for jid, name, first_time, last_time, stored, undecryptable, depth_of, _overall_first in rows:
+    for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
         twin = merged[jid]
         listed_jid = twin.jid if twin else jid
         if twin is not None and _is_placeholder_name(name) and not _is_placeholder_name(twin.name):
@@ -6400,7 +6392,6 @@ def _coverage_by_chat(
             "first_message_time": first_time,
             "last_message_time": last_time,
             "messages": int(stored or 0),
-            "undecryptable": int(undecryptable or 0),
             "stub_only": depth_of == 1,
         }
         if twin is not None:
@@ -6698,11 +6689,6 @@ def coverage(
             tuple(msg_params),
         )
         total_messages, first_time, last_time = cur.fetchone()
-        cur.execute(
-            f"SELECT COUNT(*) FROM messages WHERE media_type = 'undecryptable' AND {msg_clause}",  # nosec B608 # fixed marker predicate and scope SQL; msg_params binds all values
-            tuple(msg_params),
-        )
-        undecryptable = int(cur.fetchone()[0] or 0)
 
         cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_clause}", tuple(chat_params))  # nosec B608 # fixed chat/policy/hidden-twin clauses; chat_params binds their values
         chats_total = int(cur.fetchone()[0] or 0)
@@ -6781,7 +6767,6 @@ def coverage(
         "first_message_time": first_time,
         "last_message_time": last_time,
         "total_messages": int(total_messages or 0),
-        "undecryptable": int(undecryptable or 0),
         "chats_total": chats_total,
         "chats_with_messages": chats_total - chats_without_messages,
         "chats_without_messages": chats_without_messages,

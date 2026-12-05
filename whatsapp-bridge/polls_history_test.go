@@ -241,7 +241,7 @@ func TestHistoryPollVoteMarkerFailureRollsBackMessage(t *testing.T) {
 	if _, err := ms.db.Exec("CREATE TRIGGER reject_vote_marker BEFORE UPDATE OF last_read_time ON chats BEGIN SELECT RAISE(ABORT, 'marker refused'); END"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ms.storePollVoteMessageResult("HVOTE1", chat, phonePN.String(), "vote", stamp, false, "HPOLL1", testLogger(), "", historyVoteMarkers{name: "Contact", read: true})
+	_, err := ms.storePollVoteMessageResult("HVOTE1", chat, phonePN.String(), "vote", stamp, false, "HPOLL1", testLogger(), historyVoteMarkers{name: "Contact", read: true})
 	if err == nil {
 		t.Fatal("marker failure was ignored")
 	}
@@ -259,7 +259,7 @@ func TestHistoryPollVoteMarkerFailureRollsBackMessage(t *testing.T) {
 	if _, err := ms.db.Exec("DROP TRIGGER reject_vote_marker"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ms.storePollVoteMessageResult("HVOTE1", chat, phonePN.String(), "vote", stamp, false, "HPOLL1", testLogger(), "", historyVoteMarkers{name: "Contact", read: true}); err != nil {
+	if _, err := ms.storePollVoteMessageResult("HVOTE1", chat, phonePN.String(), "vote", stamp, false, "HPOLL1", testLogger(), historyVoteMarkers{name: "Contact", read: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ms.db.QueryRow("SELECT CAST(last_message_time AS TEXT), CAST(last_read_time AS TEXT) FROM chats WHERE jid=?", chat).Scan(&activity, &read); err != nil || activity != dbTime(stamp) || read != activity {

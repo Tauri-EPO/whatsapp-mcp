@@ -103,13 +103,11 @@ const insertMessageSQL = `INSERT INTO messages
 				THEN messages.content ELSE excluded.content END,
 			-- The timestamp also names the cached file. Move it with the
 			-- snapshot when a row can accept its first partial credentials.
-			timestamp = CASE WHEN messages.media_type = 'undecryptable' AND messages.timestamp < excluded.timestamp THEN messages.timestamp
-				WHEN NOT ` + replaceMediaSQL + ` AND messages.media_type IN
+			timestamp = CASE WHEN NOT ` + replaceMediaSQL + ` AND messages.media_type IN
 				('image', 'video', 'audio', 'document', 'sticker')
 				THEN messages.timestamp ELSE excluded.timestamp END,
 			is_from_me = excluded.is_from_me,
-			media_type = CASE WHEN messages.media_type = 'undecryptable' THEN excluded.media_type
-				WHEN ` + replaceMediaSQL + ` THEN COALESCE(NULLIF(excluded.media_type, ''), messages.media_type) ELSE messages.media_type END,
+			media_type = CASE WHEN ` + replaceMediaSQL + ` THEN COALESCE(NULLIF(excluded.media_type, ''), messages.media_type) ELSE messages.media_type END,
 			filename = CASE WHEN ` + replaceMediaSQL + ` THEN CASE
 				WHEN excluded.media_type = 'document' AND :complete_media AND excluded.file_sha256 IS NOT messages.file_sha256
 				THEN excluded.filename ELSE COALESCE(NULLIF(excluded.filename, ''), messages.filename) END ELSE messages.filename END,
@@ -164,8 +162,9 @@ type messageBatch struct {
 	receiptsActive   bool
 	metadataPrepared map[pendingOriginalKey]bool
 	historyReplay    bool
-	markersChecked   bool
-	markersActive    bool
+
+	undecryptableChecked bool
+	undecryptableActive  bool
 }
 
 type pendingOriginalKey struct {
@@ -247,11 +246,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	}
 	message.HistoryReplay = b.historyReplay
 	return b.write(func() error {
-		stamp, err := b.markerTime(message.ChatJID, message.ID, message.Timestamp, message.PendingChatAlias)
-		if err != nil {
-			return err
-		}
-		message.Timestamp = stamp
+		alias, unresolved := b.undecryptableBeforeStore(&message)
 		key := pendingOriginalKey{id: message.ID, own: message.IsFromMe}
 		if prepared := message.PendingPreparation; prepared != nil && !b.metadataPrepared[key] {
 			var current string
@@ -266,21 +261,12 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 			}
 			b.metadataPrepared[key] = true // later same-key rows see only this batch's effects
 		}
-		_, err = b.stmt.ExecContext(b.ctx, messageArgs(message)...)
+		_, err := b.stmt.ExecContext(b.ctx, messageArgs(message)...)
 		if err != nil {
 			return err
 		}
-		if message.MediaType == "undecryptable" {
-			b.markersActive = true
-		}
-		if b.markersActive && message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
-			// A twin marker is diagnostic state, not a removed archive message.
-			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil {
-				return err
-			}
-			if err := clearMarkerOnlyChat(b.tx, message.PendingChatAlias); err != nil {
-				return err
-			}
+		if unresolved {
+			b.undecryptableAfterStore(message.ID, message.ChatJID, alias)
 		}
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {
@@ -306,21 +292,8 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if b.receiptsActive {
 			return consumePendingReceipts(b.tx, message, now)
 		}
-		return nil // Without pending metadata or markers, only the row upsert runs per message.
+		return nil // a bulk import without pending metadata does no per-row side-table SQL
 	})
-}
-
-func (b *messageBatch) markerTime(chat, id string, incoming time.Time, aliases ...string) (time.Time, error) {
-	if !b.markersChecked {
-		if err := b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE media_type='undecryptable')`).Scan(&b.markersActive); err != nil {
-			return incoming, err
-		}
-		b.markersChecked = true
-	}
-	if !b.markersActive {
-		return incoming, nil
-	}
-	return markerTimestamp(b.tx, chat, id, incoming, aliases...)
 }
 
 // A phone replay can normalize a formerly unmapped LID to the phone chat.

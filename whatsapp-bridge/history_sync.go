@@ -8,6 +8,7 @@ import (
 	"context"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/types"
@@ -244,6 +245,12 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					// whatsmeow payload is not mutated.
 					ex := extractMessage(msg.Message.Message, timestamp, histMsgID)
 					ready := prepared[msg]
+					if ex.empty() || ex.edit != nil {
+						batch.discardUndecryptable(histMsgID, chatJID, ready.chatAlias)
+					}
+					if protocol := ex.inner.GetProtocolMessage(); protocol != nil && protocol.GetType() == waE2E.ProtocolMessage_REVOKE {
+						batch.discardUndecryptable(protocol.GetKey().GetID(), chatJID, ready.chatAlias)
+					}
 					if ready.own && (ex.edit != nil || ex.empty() || ex.inner.GetSecretEncryptedMessage() != nil) {
 						if err := batch.excludeNonOriginalReceipts(chatJID, ready.chatAlias, histMsgID); err != nil {
 							return err
@@ -301,14 +308,6 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 						continue
 					}
 					msgTimestamp := time.Unix(int64(ts), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
-					var markerErr error
-					msgTimestamp, markerErr = batch.markerTime(chatJID, msgID, msgTimestamp, ready.chatAlias)
-					if markerErr != nil {
-						return markerErr
-					}
-					if msgTimestamp.Unix() != int64(ts) && ex.mediaType != "document" && ex.mediaType != "" { //nolint:gosec // WhatsApp seconds-since-epoch fit int64
-						_, ex.filename, _, _, _, _, _ = extractMediaInfo(ex.inner, msgTimestamp, msgID)
-					}
 					if !preserveExisting && ex.location != nil && ex.location.Live {
 						if ex.location.update() {
 							key := locationSampleKey{id: msgID, sender: storedSenderJID, fromMe: isFromMe}
@@ -380,9 +379,6 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 								}
 								if ready.err == nil {
 									ready.alias, ready.chatAlias, ready.pendingPreparation, ready.err = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, ready.stored, ready.own)
-									if ready.err == nil && ready.chatAlias == "" {
-										ready.chatAlias, ready.err = b.markerAlias(context.WithoutCancel(ctx), resolved, jid, row.Message.GetKey().GetID())
-									}
 								}
 								prepared[row] = ready
 							}
@@ -450,9 +446,6 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					var pendingPreparation *pendingMetadataPreparation
 					if preparationErr == nil {
 						alias, chatAlias, pendingPreparation, preparationErr = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, stored, own)
-					}
-					if chatAlias == "" && preparationErr == nil {
-						chatAlias, preparationErr = b.markerAlias(context.WithoutCancel(ctx), resolved, jid, row.Message.GetKey().GetID())
 					}
 					prepared[row] = preparedSender{jid: sender, stored: stored, wire: wireSender, alias: alias, chatAlias: chatAlias, pendingPreparation: pendingPreparation, own: own, err: preparationErr}
 				}

@@ -308,10 +308,17 @@ func persistMessageResult(w messageWriter, id, chatJID, sender string, ts time.T
 		return consumed, err
 	}
 	if e.edit != nil {
-		return true, w.ApplyMessageEdit(chatJID, sender, fromMe, e.edit, ts)
+		err := w.ApplyMessageEdit(chatJID, sender, fromMe, e.edit, ts)
+		if batch, ok := w.(*messageBatch); ok && err == nil {
+			batch.discardUndecryptable(id, chatJID, e.pendingChatAlias)
+		}
+		return true, err
 	}
 	if matched, err := w.UpdateLiveLocation(id, chatJID, sender, fromMe, e.location); err != nil || matched {
 		if matched && err == nil {
+			if batch, ok := w.(*messageBatch); ok {
+				batch.discardUndecryptable(id, chatJID, e.pendingChatAlias)
+			}
 			logger.Debugf("Consumed location update or author collision for %s in %s", id, chatJID)
 		}
 		return matched, err

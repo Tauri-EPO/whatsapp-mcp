@@ -1,12 +1,10 @@
 """coverage(): archive boundaries, per-month counts and sync gaps from messages.db."""
 
-import json
 import os
 from pathlib import Path
 
 import pytest
 
-import export
 import media_inventory
 import media_notes
 import transcribe_worker
@@ -98,31 +96,6 @@ def test_coverage_empty_archive(paired_dbs):
     assert result["total_messages"] == 0
     assert result["chats_with_messages"] == 0 and result["chats_without_messages"] == 4
     assert result["messages_by_month"] == {} and result["gaps"] == []
-
-
-def test_coverage_unreadable_delivery_is_activity_not_media(paired_dbs, tmp_path, monkeypatch):
-    with paired_dbs.messages() as conn:
-        conn.execute(
-            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
-            "VALUES ('unreadable', ?, '5511999999999', '', '2026-08-05 12:00:00', 0, 'undecryptable')",
-            (ALICE,),
-        )
-    result = whatsapp.coverage(chat_jid=ALICE, after="2026-08-05T00:00:00", before="2026-08-06T00:00:00")
-    assert result["undecryptable"] == 1
-    assert result["gaps"] == []
-    page = whatsapp.coverage(chat_jid=ALICE, by_chat=True)
-    assert page["items"][0]["undecryptable"] == 1
-    rows = whatsapp.list_messages(chat_jid=ALICE, include_context=False)
-    assert len(rows) == 1 and rows[0]["media_type"] == "undecryptable" and rows[0]["content"] == ""
-    assert whatsapp.list_messages(chat_jid=ALICE, query="unreadable", include_context=False) == []
-    assert media_inventory.list_media_page(chat_jid=ALICE).items == []
-    context = whatsapp.get_message_context("unreadable", chat_jid=ALICE)
-    assert context.message.media_type == "undecryptable"
-    assert whatsapp.list_unanswered(chat_jid=ALICE, hide_handled=False, exclude_muted=False)
-    monkeypatch.setenv("WHATSAPP_EXPORT_DIR", str(tmp_path))
-    result = export.export_messages(chat_jid=ALICE)
-    exported = json.loads(Path(result["path"]).read_text())
-    assert exported["media_type"] == "undecryptable" and exported["content"] == ""
 
 
 def test_coverage_rejects_bad_arguments(paired_dbs):

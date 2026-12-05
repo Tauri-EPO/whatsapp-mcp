@@ -31,6 +31,9 @@ type Message struct {
 
 // Database handler for storing message history
 type MessageStore struct {
+	undecryptableTwin func(context.Context, string) (string, error)
+	undecryptableLog  waLog.Logger
+
 	db   *sql.DB
 	waDB *sql.DB // whatsmeow's DB for contact name resolution fallback
 
@@ -114,7 +117,6 @@ func NewMessageStore() (*MessageStore, error) {
 		-- idx_messages_chat_jid was a redundant prefix of the composite index.
 		CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender, timestamp);
 		CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
- CREATE INDEX IF NOT EXISTS idx_messages_undecryptable ON messages(timestamp DESC, chat_jid, id) WHERE media_type = 'undecryptable';
 		CREATE INDEX IF NOT EXISTS idx_messages_media_cursor ON messages(timestamp, id, chat_jid) WHERE media_type IN ('image','video','audio','document','sticker');
 		CREATE INDEX IF NOT EXISTS idx_chats_last_message ON chats(last_message_time);
 		-- Media inventory and notes (MCP server) group and look up rows by content
@@ -180,10 +182,7 @@ func openWhatsmeowContactsDB(path string) (*sql.DB, error) {
 }
 
 func ensureMessageStoreSchema(db *sql.DB) error {
-	if err := ensureColumn(db, "chats", "undecryptable_only", "BOOLEAN NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	if err := ensureColumn(db, "messages", "undecryptable_rerequest", "BOOLEAN NOT NULL DEFAULT 1"); err != nil {
+	if _, err := db.Exec(undecryptableSchema); err != nil {
 		return err
 	}
 	for _, setting := range []string{"announce", "locked", "join_approval_required", "topic"} {
@@ -930,7 +929,6 @@ func storeChatWith(ex sqlExecer, jid, name string, lastMessageTime time.Time) er
 		`INSERT INTO chats (jid, name, last_message_time)
 		VALUES (?, ?, ?)
 		ON CONFLICT(jid) DO UPDATE SET
-			undecryptable_only=0,
 			name = CASE WHEN excluded.name = '' THEN chats.name ELSE excluded.name END,
 			last_message_time = CASE
 				WHEN chats.last_message_time IS NULL THEN excluded.last_message_time

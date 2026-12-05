@@ -143,7 +143,7 @@ func applyOrDeferMessageEdit(ex locationWriter, chat, sender string, own bool, e
 		return err
 	}
 	var exists bool
-	if err := ex.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND chat_jid=? AND COALESCE(media_type,'') <> 'undecryptable')", edit.GetKey().GetID(), chat).Scan(&exists); err != nil {
+	if err := ex.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND chat_jid=?)", edit.GetKey().GetID(), chat).Scan(&exists); err != nil {
 		return err
 	}
 	if exists {

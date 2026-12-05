@@ -500,7 +500,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_by_chat",
-    "fingerprint": "cf1095d93252b8cff13ea1880785ada6c0f30ca376f3f9fa5f1ed3d03679c110",
+    "fingerprint": "40341e2013440058ea34a0ceb37063a2b20b7372a422431f9627321872d9b073",
     "reason": "internal twin/scope SQL and fixed aggregates; twin, time, chat and limit values are bound"
   },
   {
@@ -520,12 +520,6 @@
     "function": "coverage",
     "fingerprint": "15f0a7a73fecbbbfa1e6a035105228610a5a84febf7152b9a6695691e5f33434",
     "reason": "fixed time/chat/policy clauses; msg_params binds all scope values"
-  },
-  {
-    "path": "whatsapp-mcp-server/whatsapp.py",
-    "function": "coverage",
-    "fingerprint": "d5df0e3ba4d1eab2b54f49bd0c5e5b2d7c7c3c9e83eec9d0f4637866fc8dd313",
-    "reason": "fixed marker predicate and scope SQL; msg_params binds all values"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",

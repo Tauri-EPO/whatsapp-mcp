@@ -101,10 +101,12 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(undecryptableSchema); err != nil {
+		t.Fatal(err)
+	}
 	_, err = db.Exec(`
 		CREATE TABLE chats (
 			jid TEXT PRIMARY KEY,
- undecryptable_only BOOLEAN NOT NULL DEFAULT 0,
 			name TEXT,
 			last_message_time TIMESTAMP,
 			last_read_time TIMESTAMP,
@@ -128,7 +130,6 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			is_from_me BOOLEAN,
             read_receipt_sent INTEGER NOT NULL DEFAULT 0,
 			media_type TEXT,
- undecryptable_rerequest BOOLEAN NOT NULL DEFAULT 1,
 			filename TEXT,
 			url TEXT,
 			media_key BLOB,
@@ -681,6 +682,10 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	}
 	t.Cleanup(func() { b.Shutdown(2 * time.Second) })
 	b.ctx, b.cancel = context.WithCancel(context.Background())
+	if ms != nil {
+		ms.undecryptableTwin = b.pendingMetadataAlt
+		ms.undecryptableLog = logger
+	}
 	b.Policy = b.runtimeChatPolicy(chatPolicy{})
 	b.DownloadMedia = b.downloadMedia
 	b.mediaRetryCooldown = newMediaRetryCooldown()

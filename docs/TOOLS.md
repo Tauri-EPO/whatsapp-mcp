@@ -3293,17 +3293,3 @@ effective limits. Oversized batches return `limit_exceeds_batch` with no retry
 delay; split the batch. See [send budgets](CONFIGURATION.md#outbound-send-budgets-and-mcp-token-rotation).
 
 Transcription results include `duration_s`, `provider` and `model`; successful uncached runs are metered in notes.db. Cache hits return stored metadata; legacy transcripts have null duration_s when no duration was recorded. A monthly cap with scope `all` returns `transcription_quota_exceeded` before provider upload when the file does not fit. `bridge_status(detail=true).transcription_usage` reports UTC monthly usage and remaining quota.
-
-### Unreadable deliveries
-
-`list_messages`, `get_message_context` and `export_messages` retain rows with
-`media_type: "undecryptable"` and empty content: a message arrived, this device
-could not read it; the phone may still have it. These rows are not media or text
-search matches. An inbound marker counts as unanswered so the owner can check
-the phone. `coverage` includes an `undecryptable` count in aggregate and each
-`by_chat` item. Marker activity interrupts empty gaps but is not readable history.
-
-Unreadable markers never advance chat activity: `list_chats` ordering ignores
-unreplaced markers. Anonymous chat rows created only for markers are removed
-when those markers decode to control stanzas; normal metadata or messages keep
-the chat.
