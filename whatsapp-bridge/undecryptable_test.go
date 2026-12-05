@@ -688,7 +688,7 @@ func TestUndecryptableWireIdentityAcrossRestart(t *testing.T) {
 }
 
 func TestUndecryptableRevokeAuthor(t *testing.T) {
-	for _, mode := range []string{"other-user", "wrong-namespace", "wrong-direction", "matching", "twin-author"} {
+	for _, mode := range []string{"other-user", "self-id-other-user", "wrong-namespace", "wrong-direction", "matching", "twin-author"} {
 		t.Run(mode, func(t *testing.T) {
 			mapping := &mockLIDStore{}
 			b, _ := unreadableBridge(t, mapping)
@@ -704,6 +704,9 @@ func TestUndecryptableRevokeAuthor(t *testing.T) {
 			revoke := unreadableInfo("revoke", chat, time.Now())
 			revoke.Sender = phone
 			switch mode {
+			case "self-id-other-user":
+				revoke.ID = original.ID
+				revoke.Sender = types.NewJID("123456789", types.DefaultUserServer)
 			case "other-user":
 				revoke.Sender = types.NewJID("123456789", types.DefaultUserServer)
 			case "wrong-namespace":

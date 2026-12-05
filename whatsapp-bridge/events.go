@@ -319,7 +319,10 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	// Receipt events lack stanza types; remember known non-original IDs briefly.
 	if ex.edit != nil || ex.empty() {
-		defer b.clearUndecryptableEntry(chatJID, msg.Info.ID)
+		protocol := ex.inner.GetProtocolMessage()
+		if protocol.GetType() != waE2E.ProtocolMessage_REVOKE || protocol.GetKey().GetID() != msg.Info.ID {
+			defer b.clearUndecryptableEntry(chatJID, msg.Info.ID)
+		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 	}
 	// Skip if there's no content and no media
