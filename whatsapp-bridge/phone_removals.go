@@ -56,7 +56,7 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 			b.rememberOwnRemoval(key, time.Now(), true)
 			keys = append(keys, key)
 		}
-		err := b.SendAppState(ctx, patch)
+		err := b.sendAppStateConnected(ctx, patch)
 		for _, key := range keys {
 			b.finishOwnRemoval(key, err)
 		}

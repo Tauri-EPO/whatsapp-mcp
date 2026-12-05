@@ -258,6 +258,10 @@ func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]an
 	if err != nil {
 		var notSent appStateNotSentError
 		if errors.As(err, &notSent) {
+			if errors.Is(notSent, whatsmeow.ErrNotConnected) {
+				writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; safe to retry after reconnection")
+				return
+			}
 			writeErrorCode(w, 408, "bridge_unavailable", action+" request expired waiting for writer; nothing sent; safe to retry")
 			return
 		}
@@ -291,5 +295,11 @@ func (b *Bridge) withAppStateWriter(ctx context.Context, operation func(context.
 }
 
 func (b *Bridge) sendAppState(ctx context.Context, patch appstate.PatchInfo) error {
-	return b.withAppStateWriter(ctx, func(ctx context.Context) error { return b.SendAppState(ctx, patch) })
+	return b.withAppStateWriter(ctx, func(ctx context.Context) error { return b.sendAppStateConnected(ctx, patch) })
+}
+
+// Called with the app-state writer held, immediately before the SDK send.
+func (b *Bridge) sendAppStateConnected(ctx context.Context, patch appstate.PatchInfo) error {
+	if !b.Connected() { return appStateNotSentError{whatsmeow.ErrNotConnected} }
+	return b.SendAppState(ctx, patch)
 }

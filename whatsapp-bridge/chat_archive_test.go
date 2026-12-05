@@ -418,6 +418,7 @@ func TestAppStateWriterSerializesAndCancelsWait(t *testing.T) {
 	var calls atomic.Int32
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	b := testBridge(t, nil, newTestMessageStore(t), testLogger())
+	b.Connected = func() bool {return true}
 	b.SendAppState = func(ctx context.Context, _ appstate.PatchInfo) error {
 		if calls.Add(1) == 1 {
 			close(entered)
