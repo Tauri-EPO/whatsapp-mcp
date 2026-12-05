@@ -909,7 +909,7 @@ func TestPhoneDeletedCompletedJobIsNotReplayed(t *testing.T) {
 	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
 		t.Fatal(pending, err)
 	}
-	if err := ms.StoreMessage(storedMessage{ID: "LATE", ChatJID: chat.String(), Timestamp: at}); err != nil {
+	if err := ms.StoreMessage(storedMessage{ID: "LATE", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
 		t.Fatal(err)
 	}
 	b.handleEvent(&events.OfflineSyncCompleted{}, nil)
@@ -981,6 +981,90 @@ func TestPhoneDeletedFailedJobDoesNotBlockFollowing(t *testing.T) {
 	}
 	if phoneRemovalBackoff(100) != time.Minute {
 		t.Fatal("retry cap not held")
+	}
+}
+
+func TestPhoneDeletedOldPendingJobAttemptedAfterRestart(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	chat := types.NewJID("222", types.DefaultUserServer)
+	at := time.Now().Add(-72 * time.Hour)
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "OLD", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "delete_for_me", wireChat: chat, id: "OLD", at: at}); err != nil {
+		t.Fatal(err)
+	}
+	// Even a job that failed in an earlier process gets a fresh attempt here.
+	if _, err := ms.db.Exec("UPDATE pending_phone_removals SET failures=?,retry_at=?", phoneRemovalMaxFailures-1, dbTime(at)); err != nil {
+		t.Fatal(err)
+	}
+	b.cancel()
+	next := testBridge(t, nil, ms, testLogger())
+	done := phoneDeletionCompletion(next)
+	next.startPhoneRemovalWorker()
+	<-done
+	var marked, pending int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
+		t.Fatal(marked, err)
+	}
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 || next.metrics.storeFailures.Load() != 0 {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestPhoneDeletedUnfinishableJobAbandonedAfterAttempts(t *testing.T) {
+	for _, broken := range []string{"observed_at", "bound", "lookup"} {
+		t.Run(broken, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			log := &recordingLogger{}
+			client := newTestClient(nil)
+			if broken == "lookup" {
+				client = newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")})
+			}
+			b := testBridge(t, client, ms, log)
+			now := time.Now().Truncate(time.Second)
+			b.phoneRemovalNow = func() time.Time { return now }
+			chat := types.NewJID("111", types.HiddenUserServer)
+			if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: now, bound: now}); err != nil {
+				t.Fatal(err)
+			}
+			if broken != "lookup" {
+				query := "UPDATE pending_phone_removals SET observed_at='invalid'"
+				if broken == "bound" {
+					query = "UPDATE pending_phone_removals SET bound='invalid'"
+				}
+				if _, err := ms.db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for attempt := range phoneRemovalMaxFailures {
+				if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
+					t.Fatal(attempt, worked, err)
+				}
+				var pending int
+				if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil {
+					t.Fatal(err)
+				}
+				if want := 1; attempt == phoneRemovalMaxFailures-1 {
+					if pending != 0 {
+						t.Fatal("failed job not abandoned", pending)
+					}
+				} else if pending != want {
+					t.Fatal("job abandoned early", attempt, pending)
+				}
+				now = now.Add(time.Minute)
+			}
+			if worked, err := b.drainPhoneRemoval(); err != nil || worked {
+				t.Fatal(worked, err)
+			}
+			if strings.Count(log.String(), "[ERROR] Phone removal mark abandoned after 16 failed attempts: kind=clear_chat chat=111@lid") != 1 || b.metrics.storeFailures.Load() != 1 {
+				t.Fatal(log.String())
+			}
+		})
 	}
 }
 

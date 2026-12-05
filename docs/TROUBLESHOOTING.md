@@ -257,7 +257,10 @@ report `marked=<n>` at INFO for a chat-level event. The completion carries both
 `chat=<resolved JID>` and `wire_chat=<observed JID>`; the observation uses the
 wire identity, so either spelling can be used to correlate the pair.
 A failed job yields to other ready work and retries with exponentially growing
-delays from one second to a one-minute cap, logging at those attempts.
+delays from one second to a one-minute cap, logging at those attempts. After
+16 failed attempts it is abandoned with one ERROR naming kind and chat, then
+removed from the queue. Time spent stopped does not count: every admitted job
+is attempted in the current process before it can be abandoned.
 
 A completed job is deleted immediately; there is no retained-evidence replay at
 startup or offline-sync completion. A message stored after its phone deletion

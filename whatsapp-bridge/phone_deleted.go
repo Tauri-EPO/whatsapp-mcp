@@ -16,6 +16,7 @@ import (
 
 const phoneDeletionBatch = 256
 const phoneRemovalAdmission = time.Second
+const phoneRemovalMaxFailures = 16
 
 type phoneRemovalObservation struct {
 	kind, id, origin       string
@@ -342,9 +343,27 @@ func phoneRemovalBackoff(failures int) time.Duration {
 	return min(time.Second<<min(failures, 6), time.Minute)
 }
 
-func (b *Bridge) deferPhoneRemoval(row, version int64, failures int, cause error) error {
+func (b *Bridge) deferPhoneRemoval(v phoneRemovalObservation, version int64, failures int, chat string, cause error) error {
+	if failures+1 >= phoneRemovalMaxFailures {
+		result, err := b.Store.db.ExecContext(b.ctx, `DELETE FROM pending_phone_removals WHERE rowid=? AND version=?`, v.pendingRow, version)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n > 0 {
+			if b.metrics != nil {
+				b.metrics.storeFailures.Add(1)
+			}
+			b.Log.Errorf("Phone removal mark abandoned after %d failed attempts: kind=%s chat=%s", failures+1, v.kind, chat)
+			if v.kind == "delete_for_me" {
+				b.Log.Debugf("Abandoned phone removal: kind=%s chat=%s message_id=%s", v.kind, chat, v.id)
+			}
+		}
+		return nil
+	}
 	due := b.phoneRemovalTime().Add(phoneRemovalBackoff(failures))
-	_, err := b.Store.db.ExecContext(b.ctx, `UPDATE pending_phone_removals SET failures=failures+1,retry_at=? WHERE rowid=? AND version=?`, dbTime(due), row, version)
+	_, err := b.Store.db.ExecContext(b.ctx, `UPDATE pending_phone_removals SET failures=failures+1,retry_at=? WHERE rowid=? AND version=?`, dbTime(due), v.pendingRow, version)
 	if err == nil {
 		b.Log.Warnf("Phone removal job deferred; retry in %s: %v", phoneRemovalBackoff(failures), cause)
 	}
@@ -367,7 +386,7 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 	}
 	defer func() {
 		if resultErr != nil && b.ctx.Err() == nil {
-			if err := b.deferPhoneRemoval(v.pendingRow, version, failures, resultErr); err == nil {
+			if err := b.deferPhoneRemoval(v, version, failures, chat, resultErr); err == nil {
 				worked, resultErr = true, nil // Other ready jobs can proceed immediately.
 			}
 		}
