@@ -328,6 +328,32 @@ func TestLIDCallCollisionRetainsProgressedOutcome(t *testing.T) {
 	}
 }
 
+func TestLIDDependentInsertsTolerateAddedColumns(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	for _, stmt := range []string{
+		`INSERT INTO chats(jid) VALUES ('111@lid')`,
+		`INSERT INTO messages(id,chat_jid,media_type) VALUES ('POLL','111@lid','poll')`,
+		`INSERT INTO polls(message_id,chat_jid,question,options_json,selectable_count) VALUES ('POLL','111@lid','question','[]',1)`,
+		`INSERT INTO calls(call_id,chat_jid,result) VALUES ('CALL','111@lid','in_progress')`,
+		`ALTER TABLE polls ADD COLUMN future_column TEXT DEFAULT 'default'`,
+		`ALTER TABLE calls ADD COLUMN future_column TEXT DEFAULT 'default'`,
+	} {
+		if _, err := ms.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"polls", "calls"} {
+		var chat, extra string
+		if err := ms.db.QueryRow(`SELECT chat_jid,future_column FROM `+table).Scan(&chat, &extra); err != nil || chat != "222@s.whatsapp.net" || extra != "default" {
+			t.Fatal(table, chat, extra, err)
+		}
+	}
+}
+
 func TestLIDGroupVoteUsesMigratedPointerWithoutPhoneCollision(t *testing.T) {
 	for _, ownPhonePointer := range []bool{false, true} {
 		for _, knownPhone := range []bool{false, true} {

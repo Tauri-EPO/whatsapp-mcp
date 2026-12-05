@@ -77,7 +77,7 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM tmp_lid_poll_moves`).Scan(&counts.polls); err != nil {
 		return counts, err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO polls
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO polls(message_id,chat_jid,question,options_json,selectable_count,created_at)
  SELECT p.message_id,m.phone_jid,p.question,p.options_json,p.selectable_count,p.created_at
  FROM tmp_lid_poll_moves m JOIN polls p ON p.rowid=m.source_rowid;
  DELETE FROM polls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_poll_moves);
@@ -113,7 +113,7 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
  (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid)`).Scan(&counts.calls, &counts.receipts, &counts.contacts); err != nil {
 		return counts, err
 	}
-	if _, err := tx.Exec(`INSERT INTO calls
+	if _, err := tx.Exec(`INSERT INTO calls(call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
  SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
  FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid WHERE true
  ON CONFLICT(call_id,chat_jid) DO UPDATE SET result=excluded.result,ended_at=excluded.ended_at,duration_sec=excluded.duration_sec,reason=excluded.reason
