@@ -668,6 +668,14 @@ def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
     assert rows[0]["chat_jid"] == BOB and rows[0]["removed"] == 2
 
 
+def test_removal_unknown_message_time(removals):
+    with removals.messages() as conn:
+        conn.execute("INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', 'local_delete', NULL)", (ALICE,))
+    result = whatsapp.coverage()["removed"]
+    assert result["messages"] == 3 and result["last_removed_at"] == "2026-09-04"
+    assert whatsapp.coverage(after="2026-07-01")["removed"]["messages"] == 2
+
+
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
     import chat_policy
     from tests.conftest import BOB_LID

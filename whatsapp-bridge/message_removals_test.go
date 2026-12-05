@@ -50,6 +50,24 @@ func TestMessageRemovalOperations(t *testing.T) {
 	}
 }
 
+func TestMessageRemovalUnknownTimestamp(t *testing.T) {
+ for _, path := range []string{"local_delete", "delete_for_me"} {
+  t.Run(path, func(t *testing.T) {
+   store := newTestMessageStore(t)
+   const chat = "5511999999999@s.whatsapp.net"
+   seedMessage(t, store, "unknown-time", chat, true)
+   if _, err := store.db.Exec(`UPDATE messages SET timestamp=NULL WHERE id='unknown-time'`); err != nil { t.Fatal(err) }
+   var err error
+   if path == "local_delete" { err = store.DeleteMessageRow("unknown-time", chat) } else {
+    _, err = store.deleteMessageRows(context.Background(), []mediaRow{{ID:"unknown-time", ChatJID:chat}})
+   }
+   if err != nil { t.Fatal(err) }
+   var n int
+   if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id='unknown-time' AND message_timestamp IS NULL`).Scan(&n); err != nil || n != 1 { t.Fatalf("unknown time lost: %d %v", n, err) }
+  })
+ }
+}
+
 func TestMessageRemovalBoundedIDsAndRepeat(t *testing.T) {
 	store := newTestMessageStore(t)
 	const chat = "5511999999999@s.whatsapp.net"
