@@ -190,7 +190,7 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 	bound := dbTime(upTo)
 	in := placeholders(len(chats))
 	predicate := `chat_jid IN ` + in + ` AND timestamp <= ? AND COALESCE(media_type, '') NOT IN ` + cacheableMediaTypes
-	removed, err := recordMessageRemoval(ctx, tx, audit, "chat_delete", predicate, stringArgs(chats, bound)...)
+	removed, err := recordMessageRemoval(ctx, tx, audit, "chat_delete", chats, predicate, stringArgs(chats, bound)...)
 	if err != nil {
 		return 0, err
 	}
@@ -226,7 +226,15 @@ func deleteMessageKeys(ctx context.Context, tx *sql.Tx, rows []mediaRow, audit *
 			args = append(args, row.ID, row.ChatJID)
 		}
 		predicate := `(id, chat_jid) IN (VALUES ` + strings.Join(values, ",") + `)`
-		n, err := recordMessageRemoval(ctx, tx, audit, path, predicate, args...)
+		chats := make([]string, 0, len(chunk))
+		seen := map[string]bool{}
+		for _, row := range chunk {
+			if !seen[row.ChatJID] {
+				chats = append(chats, row.ChatJID)
+				seen[row.ChatJID] = true
+			}
+		}
+		n, err := recordMessageRemoval(ctx, tx, audit, path, chats, predicate, args...)
 		if err != nil {
 			return 0, err
 		}
@@ -255,7 +263,7 @@ func deleteChatOrphans(ctx context.Context, tx *sql.Tx, chats, deletedIDs []stri
 	}
 	if len(deletedIDs) > 0 {
 		predicate := `chat_jid IN ` + in + ` AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) IN ` + placeholders(len(deletedIDs))
-		if _, err := recordMessageRemoval(ctx, tx, audit, "orphan", predicate, stringArgs(append(append([]string(nil), chats...), deletedIDs...))...); err != nil {
+		if _, err := recordMessageRemoval(ctx, tx, audit, "orphan", chats, predicate, stringArgs(append(append([]string(nil), chats...), deletedIDs...))...); err != nil {
 			return err
 		}
 	}

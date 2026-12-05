@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -194,6 +195,35 @@ func TestLargeRemovalCleanupWorkBound(t *testing.T) {
 				t.Fatalf("audit rows=%d error=%v", tombstones, err)
 			}
 		})
+	}
+}
+
+func TestRemovalInfoSkipsSampleAndCountReads(t *testing.T) {
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	seedMessage(t, store, "one", chat, true)
+	installRecordingLogger(t)
+	bridgeLog = newTextWriter("Test", "INFO", io.Discard, false)
+	var statements atomic.Int64
+	ctx := context.WithValue(context.Background(), removalStatementCounterKey{}, &statements)
+	n, err := store.deleteChatRows(ctx, []string{chat}, time.Now().Add(time.Second), nil)
+	if err != nil || n != 1 {
+		t.Fatalf("removed=%d err=%v", n, err)
+	}
+	if got := statements.Load(); got != 2 {
+		t.Fatalf("audit statements=%d, want INSERT and DELETE only", got)
+	}
+	var indexes int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='message_removals'`).Scan(&indexes); err != nil || indexes != 2 {
+		t.Fatalf("indexes=%d err=%v", indexes, err)
+	}
+	for _, logger := range []interface{ DebugEnabled() bool }{newTextWriter("Test", "DEBUG", io.Discard, false), newJSONLogger("Test", "DEBUG", io.Discard)} {
+		if !logger.DebugEnabled() {
+			t.Fatal("debug logger reports disabled")
+		}
+	}
+	if newJSONLogger("Test", "INFO", io.Discard).DebugEnabled() {
+		t.Fatal("INFO JSON logger reports DEBUG enabled")
 	}
 }
 

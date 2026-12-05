@@ -47,7 +47,7 @@ type revokeFunc func(ctx context.Context, chat types.JID, id types.MessageID) er
 func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
 	audit := &removalAudit{}
 	err := store.Batch(func(batch *messageBatch) error {
-		n, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "local_delete", "id = ? AND chat_jid = ?", messageID, chatJID)
+		n, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "local_delete", []string{chatJID}, "id = ? AND chat_jid = ?", messageID, chatJID)
 		if err != nil {
 			return err
 		}

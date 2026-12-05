@@ -713,7 +713,7 @@ restoring the message retains its audit but coverage excludes live keys.
 The table is not pruned automatically. Each key retains one row: roughly the
 UTF-8 byte lengths of its message ID and chat JID, two 25-byte timestamps when
 known, a path of up to 13 bytes, plus SQLite record/page and index overhead.
-The primary-key index and two time/chat indexes repeat key data, so budget a
+The primary-key index and one chat/time index repeat key data, so budget a
 few hundred bytes per typical row; actual size depends on key lengths and
 SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
 

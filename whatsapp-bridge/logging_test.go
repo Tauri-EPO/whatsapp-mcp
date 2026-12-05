@@ -27,6 +27,7 @@ func (r *recordingLogger) Errorf(msg string, args ...any) { r.log("ERROR", msg, 
 func (r *recordingLogger) Infof(msg string, args ...any)  { r.log("INFO", msg, args...) }
 func (r *recordingLogger) Debugf(msg string, args ...any) { r.log("DEBUG", msg, args...) }
 func (r *recordingLogger) Sub(string) waLog.Logger        { return r }
+func (r *recordingLogger) DebugEnabled() bool             { return true }
 
 func (r *recordingLogger) String() string {
 	r.mu.Lock()

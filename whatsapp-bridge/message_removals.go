@@ -15,7 +15,7 @@ const messageRemovalsSchema = `CREATE TABLE IF NOT EXISTS message_removals (
  path TEXT NOT NULL CHECK(path IN ('local_delete','chat_delete','delete_for_me','orphan')),
  message_timestamp TIMESTAMP, PRIMARY KEY(id, chat_jid)
 ); CREATE INDEX IF NOT EXISTS message_removals_chat_time ON message_removals(chat_jid, message_timestamp);
-CREATE INDEX IF NOT EXISTS message_removals_time_chat ON message_removals(message_timestamp, chat_jid);`
+DROP INDEX IF EXISTS message_removals_time_chat;`
 
 type removalCounters struct{ counts [4]atomic.Int64 }
 
@@ -56,7 +56,7 @@ func (q removalSQL) QueryContext(ctx context.Context, query string, args ...any)
 // recordMessageRemoval copies metadata and deletes exactly the same selection.
 // Callers own the transaction and publish the audit only after a successful commit.
 // Predicates are internal SQL; all caller values must be bound in args.
-func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, path, predicate string, args ...any) (int64, error) {
+func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, path string, chats []string, predicate string, args ...any) (int64, error) {
 	statements, _ := ctx.Value(removalStatementCounterKey{}).(*atomic.Int64)
 	queries := removalSQL{tx: tx, statements: statements}
 	index := -1
@@ -69,42 +69,34 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 		return 0, fmt.Errorf("unknown removal path %q", path)
 	}
 
-	// The audit write reserves the writer before reads, avoiding a deferred
-	// read transaction upgrade after another connection commits.
-
-	_, err := queries.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...)
-	if err != nil {
-		return 0, err
-	}
-	// Drain both bounded metadata cursors before deleting on this transaction.
-	rows, err := queries.QueryContext(ctx, `SELECT chat_jid, COUNT(*) FROM messages WHERE `+predicate+` GROUP BY chat_jid`, args...)
-	if err != nil {
-		return 0, err
-	}
 	counts := map[string]int64{}
 	var expected int64
-	for rows.Next() {
-		var chat string
-		var n int64
-		if err := rows.Scan(&chat, &n); err != nil {
-			_ = rows.Close()
+	// INSERT reserves the writer and provides counts without a second scan.
+	for _, chat := range chats {
+		if _, seen := counts[chat]; seen {
+			continue
+		}
+		insertArgs := append([]any{dbTime(time.Now()), path}, args...)
+		insertArgs = append(insertArgs, chat)
+		result, err := queries.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE (`+predicate+`) AND chat_jid=?`, insertArgs...)
+		if err != nil {
+			return 0, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
 			return 0, err
 		}
 		counts[chat] = n
 		expected += n
 	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return 0, err
-	}
 	if expected == 0 {
 		return 0, nil
 	}
-	// The SDK logger has no enabled-level probe. Sample at most 20 IDs per
-	// chat over the whole operation, independently of the deleted row count.
 	ids := map[string][]string{}
 	for chat := range counts {
+		if counts[chat] == 0 || !bridgeDebugEnabled() {
+			continue
+		}
 		remaining := 20
 		if previous := audit.chats[chat]; previous != nil {
 			remaining -= len(previous.ids)
@@ -113,7 +105,7 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 			continue
 		}
 		sampleArgs := append(append([]any(nil), args...), chat, remaining)
-		rows, err = queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
+		rows, err := queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
 		if err != nil {
 			return 0, err
 		}
