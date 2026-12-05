@@ -183,6 +183,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	writeCtx, entries := messageStore.undecryptableContext(writeCtx)
 	entries.point(msg.Info.ID)
 	entryKey := undecryptableMessageKey{id: msg.Info.ID, chat: chatJID, alias: receiptChatHint(resolvedChat, msg.Info.Chat), sender: storedSenderJID, own: msg.Info.IsFromMe}
+	alreadyRecovered := entries.wasRecovered(entryKey)
 	msgTimestamp = entries.original(entryKey, msgTimestamp)
 	if orig, ok := entries.takeOriginal(b.origTimes, entryKey); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
@@ -298,6 +299,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				return
 			}
 			forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
+			if alreadyRecovered {
+				forwardLegacy, forwardRuntime = false, nil
+			}
 			removed := emoji == ""
 			senderName, senderUnknown := "", false
 			if forwardRuntime != nil || forwardLegacy {
@@ -441,6 +445,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// still downloads asynchronously in that case so it remains available to MCP
 	// tools, but message handling never blocks on a disabled outbound webhook.
 	forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
+	if alreadyRecovered {
+		forwardLegacy, forwardRuntime = false, nil
+	}
 	shouldForward := forwardLegacy && !bareContentEnvelope(ex.inner, content)
 	// Local only, and only when a receiver will actually be handed the event.
 	mentionView := webhookMentionView{}

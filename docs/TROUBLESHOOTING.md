@@ -779,6 +779,7 @@ from `list_messages`.
 | `reason` | The failure category used by the metric below |
 | `rerequest` | Whether phone recovery is eligible (zero for view-once) |
 | `requested_at` | NULL until the bridge successfully sends its request |
+| `recovered_at` | First successful recovery; these entries only preserve retry timestamps |
 
 Inspect a suspected gap without changing the database (example identifiers):
 
@@ -823,7 +824,7 @@ refusals once per retained entry per process, including across restores.
 The restore window matches the four-hour job lifetime, so expired evidence
 is not admitted again by a reconnect.
 
-A readable redelivery removes its entry and keeps the earlier original send
+A readable redelivery marks its entry recovered and keeps the earlier original send
 time, including after a restart and across known phone/LID chat aliases.
 The recovered row is inserted at that original send time, so a reader that
 has already paged past it by time will not see it appear in a later page.
@@ -833,12 +834,12 @@ The sender namespace and direction must match too: a different group member
 reusing an ID cannot consume that evidence or inherit its timestamp. Repeated
 failures under the other namespace reuse the existing entry and request.
 That time is recovered before the transaction and also drives chat activity
-and webhooks; entry cleanup follows a successful commit, so a cleanup failure
-cannot roll back readable history. The request worker discards stale entries
+and webhooks; the recovery stamp follows a successful commit, so a bookkeeping failure
+cannot roll back readable history. The request worker marks stale entries recovered
 whose readable message already exists. Invalid stored wire identities are
 skipped without marking the request sent.
-Cleanup retries a busy database even during shutdown. Startup also sweeps
-healed entries, including requested ones, by exact chat and sender namespace;
+Cleanup retries a busy database even during shutdown. Startup also marks
+healed entries recovered, including requested ones, by exact chat and sender namespace;
 verified phone/LID alternatives are reconciled on normal message writes.
 An evidence-write failure is a WARN, separate from the archive-row loss metric.
 
@@ -848,6 +849,9 @@ phone/LID sender aliases. History controls and empty phone placeholders keep
 their evidence. Deleting a chat clears entries under its aliases up to the
 deletion anchor. Startup removes evidence older than 90 days and keeps at most
 the newest 10,000 entries; inserts also trim the oldest entries at that bound.
+Recovered entries keep the original send time for later retries, but are excluded
+from unreadable counts and requests; startup deletes them after seven days.
+A later retry with a retained recovered entry does not repeat the webhook.
 Unrecovered entries otherwise remain diagnostic evidence after the recovery
 window closes. The table's row count covers only retained evidence; the metrics
 count observed deliveries and recovery outcomes separately.

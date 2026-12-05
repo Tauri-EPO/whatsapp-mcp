@@ -205,7 +205,7 @@ func (store *MessageStore) BatchContext(ctx context.Context, fn func(b *messageB
 		return fmt.Errorf("commit batch: %w", err)
 	}
 	for _, key := range b.undecryptableStored {
-		entries.clear(key)
+		entries.recover(key)
 	}
 	return nil
 }

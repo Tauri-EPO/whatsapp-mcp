@@ -16,13 +16,14 @@ import (
 const undecryptableSchema = `CREATE TABLE IF NOT EXISTS undecryptable_messages (
  id TEXT NOT NULL, chat_jid TEXT NOT NULL, sender TEXT NOT NULL, sender_server TEXT,
  is_from_me BOOLEAN NOT NULL, timestamp TIMESTAMP NOT NULL, reason TEXT NOT NULL,
- rerequest BOOLEAN NOT NULL, requested_at TIMESTAMP,
+ rerequest BOOLEAN NOT NULL, requested_at TIMESTAMP, recovered_at TIMESTAMP,
  wire_chat TEXT NOT NULL DEFAULT '', wire_sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(id,chat_jid));
  CREATE INDEX IF NOT EXISTS idx_undecryptable_chat_time ON undecryptable_messages(chat_jid,timestamp);`
 
 const (
-	undecryptableRetention = 90 * 24 * time.Hour
-	undecryptableRowLimit  = 10000
+	undecryptableRetention          = 90 * 24 * time.Hour
+	undecryptableRecoveredRetention = 7 * 24 * time.Hour
+	undecryptableRowLimit           = 10000
 )
 
 func undecryptableConversation(chat types.JID) bool {
@@ -81,7 +82,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}
 	key := undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), alias: alias, sender: storedSender(sender), own: v.Info.IsFromMe}
 	var previous *undecryptableEntry
-	for _, candidate := range reader.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id) {
+	for _, candidate := range reader.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me,recovered_at FROM undecryptable_messages WHERE id=?`, key.id) {
 		if reader.matches(candidate, key) {
 			copy := candidate
 			previous = &copy
@@ -175,6 +176,7 @@ type undecryptableEntry struct {
 	sender    string
 	server    sql.NullString
 	own       bool
+	recovered any
 }
 type undecryptableMessageKey struct {
 	id, chat, alias, sender string
@@ -191,7 +193,7 @@ func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Contex
 
 func (r *undecryptableReader) point(id string) {
 	r.loaded, r.fallback = true, false
-	r.entries = map[string][]undecryptableEntry{id: r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, id)}
+	r.entries = map[string][]undecryptableEntry{id: r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me,recovered_at FROM undecryptable_messages WHERE id=?`, id)}
 }
 
 const undecryptableEntryCacheLimit = 4096
@@ -206,7 +208,7 @@ func (r *undecryptableReader) readEntries(query string, args ...any) []undecrypt
 	for rows.Next() {
 		var entry undecryptableEntry
 		var raw any
-		if err = rows.Scan(&entry.id, &entry.chat, &raw, &entry.sender, &entry.server, &entry.own); err != nil {
+		if err = rows.Scan(&entry.id, &entry.chat, &raw, &entry.sender, &entry.server, &entry.own, &entry.recovered); err != nil {
 			break
 		}
 		entry.timestamp = anchorTime(raw)
@@ -230,7 +232,7 @@ func (r *undecryptableReader) load() {
 		return
 	}
 	r.loaded = true
-	entries := r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages LIMIT ?`, undecryptableEntryCacheLimit+1)
+	entries := r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me,recovered_at FROM undecryptable_messages LIMIT ?`, undecryptableEntryCacheLimit+1)
 	if len(entries) > undecryptableEntryCacheLimit {
 		r.fallback = true
 		return
@@ -247,7 +249,7 @@ func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecrypta
 	r.load()
 	entries := r.entries[key.id]
 	if r.fallback {
-		entries = r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id)
+		entries = r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me,recovered_at FROM undecryptable_messages WHERE id=?`, key.id)
 	}
 	var matched []undecryptableEntry
 	for _, entry := range entries {
@@ -264,6 +266,25 @@ func (r *undecryptableReader) original(key undecryptableMessageKey, incoming tim
 		}
 	}
 	return incoming
+}
+func (r *undecryptableReader) wasRecovered(key undecryptableMessageKey) bool {
+	for _, entry := range r.matching(key) {
+		if entry.recovered != nil {
+			return true
+		}
+	}
+	return false
+}
+func (r *undecryptableReader) recover(key undecryptableMessageKey) {
+	cleanup := *r
+	cleanup.ctx = context.WithoutCancel(r.ctx)
+	if !r.loaded {
+		cleanup.load()
+		r.loaded, r.fallback, r.entries = cleanup.loaded, cleanup.fallback, cleanup.entries
+	}
+	for _, entry := range cleanup.matching(key) {
+		cleanup.markRecovered(entry)
+	}
 }
 func (r *undecryptableReader) clear(key undecryptableMessageKey) {
 	cleanup := *r
@@ -339,8 +360,16 @@ func (r *undecryptableReader) matches(entry undecryptableEntry, key undecryptabl
 	return alias != "" && matchesSender(alias)
 }
 func (r *undecryptableReader) delete(entry undecryptableEntry) {
+	r.cleanup(entry, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, entry.id, entry.chat, entry.sender, entry.server, entry.own)
+}
+func (r *undecryptableReader) markRecovered(entry undecryptableEntry) {
+	if entry.recovered == nil {
+		r.cleanup(entry, `UPDATE undecryptable_messages SET recovered_at=? WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=? AND recovered_at IS NULL`, dbTime(time.Now()), entry.id, entry.chat, entry.sender, entry.server, entry.own)
+	}
+}
+func (r *undecryptableReader) cleanup(entry undecryptableEntry, query string, args ...any) {
 	write := func() error {
-		_, err := r.store.db.ExecContext(context.WithoutCancel(r.ctx), `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, entry.id, entry.chat, entry.sender, entry.server, entry.own)
+		_, err := r.store.db.ExecContext(context.WithoutCancel(r.ctx), query, args...)
 		return err
 	}
 	retry := r.store.undecryptableRetry
@@ -363,15 +392,18 @@ func (b *Bridge) retryUndecryptableCleanup(write func() error) error {
 	return retryBusyWithWait(write, b.StoreRetryDelays, wait)
 }
 
-// One startup statement reconciles exact identities and retains only recent,
-// bounded evidence, without SDK lookups.
+// Startup reconciles exact identities and retains bounded evidence and recent
+// recovery timestamps, without SDK lookups.
 func (s *MessageStore) reconcileUndecryptable(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `WITH retained AS MATERIALIZED (
- SELECT u.rowid FROM undecryptable_messages u WHERE u.timestamp>=? AND NOT EXISTS (
+	if _, err := s.db.ExecContext(ctx, `UPDATE undecryptable_messages AS u SET recovered_at=? WHERE recovered_at IS NULL AND EXISTS (
  SELECT 1 FROM messages m WHERE m.id=u.id AND m.chat_jid=u.chat_jid
- AND m.sender=u.sender AND m.sender_server IS u.sender_server AND m.is_from_me=u.is_from_me)
+ AND m.sender=u.sender AND m.sender_server IS u.sender_server AND m.is_from_me=u.is_from_me)`, dbTime(time.Now())); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `WITH retained AS MATERIALIZED (
+ SELECT u.rowid FROM undecryptable_messages u WHERE u.timestamp>=? AND (u.recovered_at IS NULL OR u.recovered_at>=?)
  ORDER BY u.timestamp DESC,u.rowid DESC LIMIT ?)
- DELETE FROM undecryptable_messages WHERE rowid NOT IN (SELECT rowid FROM retained)`, dbTime(time.Now().Add(-undecryptableRetention)), undecryptableRowLimit)
+ DELETE FROM undecryptable_messages WHERE rowid NOT IN (SELECT rowid FROM retained)`, dbTime(time.Now().Add(-undecryptableRetention)), dbTime(time.Now().Add(-undecryptableRecoveredRetention)), undecryptableRowLimit)
 	return err
 }
 func (r *undecryptableReader) realMessageExists(entry undecryptableEntry) (bool, error) {
@@ -697,7 +729,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	var eligible bool
 	var wireChat, wireSender string
 	entry := undecryptableEntry{id: job.info.ID, chat: job.chat}
-	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest,wire_chat,wire_sender,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=? AND chat_jid=?`, job.info.ID, job.chat).Scan(&requested, &eligible, &wireChat, &wireSender, &entry.sender, &entry.server, &entry.own)
+	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest,wire_chat,wire_sender,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=? AND chat_jid=? AND recovered_at IS NULL`, job.info.ID, job.chat).Scan(&requested, &eligible, &wireChat, &wireSender, &entry.sender, &entry.server, &entry.own)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true
 	}
@@ -719,7 +751,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		return false
 	}
 	if recovered {
-		reader.delete(entry)
+		reader.markRecovered(entry)
 		return true
 	}
 	if !ready || !b.undecryptableReady() {
@@ -815,7 +847,7 @@ func (b *Bridge) loadUndecryptableEntries() {
 	client := b.currentClient()
 	const page = 256
 	for offset := 0; b.ctx.Err() == nil; offset += page {
-		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-undecryptableRequestLifetime)), page, offset)
+		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND recovered_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-undecryptableRequestLifetime)), page, offset)
 		if err != nil {
 			b.Log.Warnf("Undecryptable restore failed: %v", err)
 			return

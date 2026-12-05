@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func unreadableInfo(id string, chat types.JID, stamp time.Time) types.MessageInf
 func unreadableCount(t *testing.T, ms *MessageStore) int {
 	t.Helper()
 	var count int
-	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages`).Scan(&count); err != nil {
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages WHERE recovered_at IS NULL`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	return count
@@ -131,6 +132,71 @@ func TestUndecryptableRecoveredRows(t *testing.T) {
 	}
 }
 
+func TestUndecryptableRecoveredRetryKeepsOriginalTime(t *testing.T) {
+	for _, media := range []bool{false, true} {
+		t.Run(fmt.Sprint(media), func(t *testing.T) {
+			b, _ := unreadableBridge(t, &mockLIDStore{})
+			b.MediaAutoDownload = false
+			var announcements atomic.Int32
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				announcements.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer receiver.Close()
+			b.Webhook = newWebhookSender("", true)
+			b.Webhook.url = receiver.URL
+			chat := types.NewJID("5511999999999", types.DefaultUserServer)
+			stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+			info := unreadableInfo("two-readable-copies", chat, stamp)
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			payload := &waE2E.Message{Conversation: proto.String("readable")}
+			if media {
+				payload = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("readable")}}
+			}
+			info.Timestamp = stamp.Add(30 * time.Second)
+			b.handleMessage(&events.Message{Info: info, Message: payload, UnavailableRequestID: "phone-response"})
+			if announcements.Load() != 1 || unreadableCount(t, b.Store) != 0 {
+				t.Fatal("first recovery", announcements.Load())
+			}
+			b.origTimes = newOriginalTimestamps()
+			if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			info.Timestamp = stamp.Add(time.Minute)
+			b.handleMessage(&events.Message{Info: info, Message: payload})
+			var raw any
+			var filename string
+			if err := b.Store.db.QueryRow(`SELECT timestamp,filename FROM messages WHERE id=?`, info.ID).Scan(&raw, &filename); err != nil || !anchorTime(raw).Equal(stamp) {
+				t.Fatal("later retry moved timestamp", raw, err)
+			}
+			if media && filename != mediaFileName("image", stamp, info.ID, "") {
+				t.Fatal("later retry moved media name", filename)
+			}
+			if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, chat.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || announcements.Load() != 1 {
+				t.Fatal("later retry moved chat or repeated webhook", raw, announcements.Load(), err)
+			}
+			b.resetUndecryptableRequests()
+			b.loadUndecryptableEntries()
+			b.undecryptableRequests.mu.Lock()
+			queued := len(b.undecryptableRequests.jobs)
+			b.undecryptableRequests.mu.Unlock()
+			if queued != 0 || unreadableCount(t, b.Store) != 0 {
+				t.Fatal("recovered entry restored or counted")
+			}
+			if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET recovered_at=?`, dbTime(time.Now().Add(-undecryptableRecoveredRetention-time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			var retained int
+			if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages`).Scan(&retained); err != nil || retained != 0 {
+				t.Fatal("old recovered timestamp retained", retained, err)
+			}
+		})
+	}
+}
+
 func TestUndecryptableCleanupAfterCommit(t *testing.T) {
 	b, rec := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
@@ -140,7 +206,7 @@ func TestUndecryptableCleanupAfterCommit(t *testing.T) {
 	if err := b.Store.EnsureChat(chat.String(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Store.db.Exec(`CREATE TRIGGER rollback_cleanup BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ROLLBACK,'cleanup rollback'); END`); err != nil {
+	if _, err := b.Store.db.Exec(`CREATE TRIGGER rollback_cleanup BEFORE UPDATE ON undecryptable_messages BEGIN SELECT RAISE(ROLLBACK,'cleanup rollback'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Store.Batch(func(batch *messageBatch) error {
@@ -241,7 +307,7 @@ func TestUndecryptableBookkeepingFailureDoesNotLoseMessage(t *testing.T) {
 			info := unreadableInfo("fault", chat, time.Now())
 			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 			b.origTimes = newOriginalTimestamps()
-			sql := `CREATE TRIGGER refuse_entry_delete BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'entry bookkeeping fault'); END`
+			sql := `CREATE TRIGGER refuse_entry_delete BEFORE UPDATE ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'entry bookkeeping fault'); END`
 			if failure == "read" {
 				sql = `ALTER TABLE undecryptable_messages RENAME TO unavailable_bookkeeping`
 			}
