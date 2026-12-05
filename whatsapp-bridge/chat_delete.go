@@ -201,10 +201,11 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 	if err != nil {
 		return 0, err
 	}
-	for _, table := range []string{"calls", "undecryptable_messages"} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE chat_jid IN `+in+` AND timestamp <= ?`, stringArgs(chats, bound)...); err != nil { //nolint:gosec // Fixed table names and placeholders only.
-			return 0, err
-		}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM calls WHERE chat_jid IN `+in+` AND timestamp <= ?`, stringArgs(chats, bound)...); err != nil { //nolint:gosec // Placeholders only.
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE chat_jid IN `+in+` AND timestamp <= ?`, stringArgs(chats, bound)...); err != nil { //nolint:gosec // Fixed side table, placeholders only; no message row is removed.
+		return 0, err
 	}
 	if err := deleteChatOrphans(ctx, tx, chats, nil, audit); err != nil {
 		return 0, err
