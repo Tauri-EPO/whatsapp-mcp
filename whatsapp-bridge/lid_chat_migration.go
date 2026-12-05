@@ -482,8 +482,10 @@ func migrateLIDChatDependents(tx *sql.Tx) error {
 		`INSERT OR IGNORE INTO polls (message_id,chat_jid,question,options_json,selectable_count,created_at)
 		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
 		`DELETE FROM polls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
-		`INSERT OR IGNORE INTO poll_votes (poll_message_id,chat_jid,voter,selected_json,voted_at)
-		 SELECT source.poll_message_id,map.phone_jid,source.voter,source.selected_json,source.voted_at FROM poll_votes source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`INSERT INTO poll_votes (poll_message_id,chat_jid,voter,selected_json,voted_at)
+		 SELECT source.poll_message_id,map.phone_jid,source.voter,source.selected_json,source.voted_at FROM poll_votes source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid
+ ON CONFLICT(poll_message_id,chat_jid,voter) DO UPDATE SET selected_json=excluded.selected_json,voted_at=excluded.voted_at
+ WHERE excluded.voted_at>=poll_votes.voted_at`,
 		`DELETE FROM poll_votes WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 		`INSERT OR IGNORE INTO calls (call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
 		 SELECT source.call_id,map.phone_jid,source.from_jid,source.timestamp,source.is_from_me,source.call_type,source.is_group,source.result,source.duration_sec,source.ended_at,source.reason FROM calls source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,

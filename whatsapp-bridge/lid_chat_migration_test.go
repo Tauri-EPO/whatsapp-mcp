@@ -209,7 +209,8 @@ func TestLIDChatDependentTables(t *testing.T) {
 						if err := ms.StorePoll(id, chat, &pollCreation{Question: question, Options: []string{option}, SelectableCount: 1}, now); err != nil {
 							t.Fatal(err)
 						}
-						if err := ms.StorePollVote(id, chat, "alice", []string{option}, now); err != nil {
+						voteAt:=now;if chat=="222@s.whatsapp.net" {voteAt=now.Add(time.Second)}
+ if err := ms.StorePollVote(id, chat, "alice", []string{option}, voteAt); err != nil {
 							t.Fatal(err)
 						}
 						for _, write := range []struct {
@@ -316,6 +317,25 @@ func TestLIDDependentRecoveryQueryPlan(t *testing.T) {
 	if strings.Contains(joined,"SCAN lm") || strings.Contains(joined,"SCAN dest") || !strings.Contains(joined,"SEARCH lm") || !strings.Contains(joined,"SEARCH dest") {t.Fatal("leftovers must drive indexed lookups",joined)}
 	for _,table:=range []string{"polls","poll_votes","calls","receipt_nonoriginals","send_contacts"} {
 		if strings.Count(joined,"SCAN "+table+"\n")+strings.Count(joined,"SCAN "+table+" USING")!=1 {t.Fatal("expected one scan per dependent table",table,joined)}
+	}
+}
+
+func TestLIDVoteMigrationKeepsNewest(t *testing.T) {
+	for _,lidNewer:=range []bool{false,true} {
+		for _,leftover:=range []bool{false,true} {
+			t.Run(fmt.Sprintf("lidNewer=%v/leftover=%v",lidNewer,leftover),func(t *testing.T){
+				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t);at:=time.Now().Truncate(time.Second)
+				chat:="111@lid";if leftover {chat="222@s.whatsapp.net"}
+				if err:=ms.StoreChat(chat,"Alice",at);err!=nil {t.Fatal(err)}
+				for _,target:=range []string{"111@lid","222@s.whatsapp.net"} {if err:=ms.StorePoll("VOTE",target,&pollCreation{Question:"question",Options:[]string{"A","B"},SelectableCount:1},at);err!=nil {t.Fatal(err)}}
+				lidAt,phoneAt:=at,at.Add(time.Second);want:="B"
+				if lidNewer {lidAt,phoneAt=phoneAt,lidAt;want="A"}
+				if err:=ms.StorePollVote("VOTE","111@lid","alice",[]string{"A"},lidAt);err!=nil {t.Fatal(err)}
+				if err:=ms.StorePollVote("VOTE","222@s.whatsapp.net","alice",[]string{"B"},phoneAt);err!=nil {t.Fatal(err)}
+				for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
+				got,err:=ms.PollResults("VOTE","222@s.whatsapp.net");if err!=nil || len(got.Votes)!=1 || len(got.Votes[0].Selected)!=1 || got.Votes[0].Selected[0]!=want {t.Fatal("newer vote lost",got,err)}
+			})
+		}
 	}
 }
 
