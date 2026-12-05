@@ -116,6 +116,8 @@ func (b *Bridge) readUndecryptable(chat, id string) (bool, error) {
 }
 
 func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) {
+	canonical, err := types.ParseJID(chat)
+	if err != nil || !undecryptableConversation(canonical) || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx),canonical,info.Chat) { return }
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()

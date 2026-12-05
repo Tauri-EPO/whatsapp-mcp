@@ -21,3 +21,11 @@ func TestUndecryptableConversationScope(t *testing.T) {
 		})
 	}
 }
+
+func TestUndecryptableDeniedChatDoesNotQueue(t *testing.T) {
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	b.Policy=chatPolicyHandle{resolve:func()chatPolicy{return parseChatPolicy("120363000000000001@g.us")}}
+	chat:=types.NewJID("5511999999999",types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"denied",Timestamp:time.Now()}})
+	if !b.isUndecryptable(chat.String(),"denied") || len(b.undecryptableRequests.jobs)!=0 {t.Fatal("denied chat must archive without taking a queue slot")}
+}
