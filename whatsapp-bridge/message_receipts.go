@@ -25,6 +25,7 @@ END;`
 
 type peerReceiptJob struct {
 	receipt events.Receipt
+	removal *phoneRemovalObservation
 	client  *whatsmeow.Client
 }
 
@@ -50,6 +51,13 @@ func (b *Bridge) queuePeerReceipt(v *events.Receipt) {
 		b.Log.Warnf("Peer receipt exceeded event budget; receipt dropped")
 		return
 	}
+	copy := *v
+	copy.MessageIDs = append([]types.MessageID(nil), v.MessageIDs...)
+	b.queueReceiptJob(peerReceiptJob{receipt: copy, client: b.currentClient()}, "Peer receipt")
+}
+
+// Share the lifecycle-owned bookkeeping worker with bounded chat-removal jobs.
+func (b *Bridge) queueReceiptJob(job peerReceiptJob, kind string) {
 	b.peerReceiptMu.Lock()
 	defer b.peerReceiptMu.Unlock()
 	if b.peerReceiptStopped || b.ctx.Err() != nil {
@@ -61,12 +69,10 @@ func (b *Bridge) queuePeerReceipt(v *events.Receipt) {
 		b.peerReceiptWait.Add(1)
 		go b.peerReceiptLoop()
 	}
-	copy := *v
-	copy.MessageIDs = append([]types.MessageID(nil), v.MessageIDs...)
 	select {
-	case b.peerReceiptQueue <- peerReceiptJob{receipt: copy, client: b.currentClient()}:
+	case b.peerReceiptQueue <- job:
 	default:
-		b.Log.Warnf("Peer receipt queue full; receipt dropped")
+		b.Log.Warnf("%s queue full; event dropped", kind)
 	}
 }
 
@@ -82,7 +88,11 @@ func (b *Bridge) peerReceiptLoop() {
 				return
 			}
 			if job.client == b.currentClient() {
-				b.writePeerReceipts(&job.receipt, job.client)
+				if job.removal != nil {
+					b.writePhoneRemoval(*job.removal, job.client)
+				} else {
+					b.writePeerReceipts(&job.receipt, job.client)
+				}
 			}
 			if b.peerReceiptProcessed != nil {
 				b.peerReceiptProcessed()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -13,6 +14,7 @@ type ownRemovalEntry struct {
 	created             time.Time
 	expected, uncertain removalDeadlines
 	sending, observed   bool
+	observation         *phoneRemovalObservation
 }
 
 type removalDeadlines []time.Time
@@ -126,55 +128,68 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	}
 	entry.expected = entry.expected.add(now.Add(ownRemovalTTL))
 	entry.sending, entry.observed = sending, false
+	entry.observation = nil
 	b.ownRemovals[key] = entry
 }
 
-func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bool {
-	b.ownRemovalMu.Lock()
-	defer b.ownRemovalMu.Unlock()
-	b.pruneOwnRemovals(now)
-	entry, found := b.ownRemovals[key]
-	if !found {
-		return false
-	}
-	if replay {
-		if entry.sending {
-			// Reconcile settled patches, retaining the current send's reservation.
-			if !entry.observed && len(entry.expected) > 0 {
-				entry.expected = entry.expected[len(entry.expected)-1:]
-			} else {
-				entry.expected = nil
-			}
-			entry.uncertain = nil
-			b.ownRemovals[key] = entry
-		} else {
-			delete(b.ownRemovals, key)
-		}
-		return true
+func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool, observations ...phoneRemovalObservation) bool {
+	v := phoneRemovalObservation{}
+	if len(observations) > 0 {
+		v = observations[0]
 	}
 	uncertain := false
-	switch {
-	case len(entry.expected) > 0:
-		entry.expected = entry.expected[1:]
-		if entry.sending && len(entry.expected) == 0 {
-			entry.observed = true
+	suppress := func() bool {
+		b.ownRemovalMu.Lock()
+		defer b.ownRemovalMu.Unlock()
+		b.pruneOwnRemovals(now)
+		entry, found := b.ownRemovals[key]
+		if !found {
+			return false
 		}
-	case len(entry.uncertain) > 0:
-		entry.uncertain = entry.uncertain[1:]
-		uncertain = true
-	default:
-		return false
-	}
-	if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
-		delete(b.ownRemovals, key)
-	} else {
-		b.ownRemovals[key] = entry
-	}
+		if replay {
+			accepted := len(entry.expected) > 0 || entry.observed
+			if entry.sending {
+				if !entry.observed {
+					entry.observation = &v
+				}
+				// Reconcile settled patches, retaining the current send's reservation.
+				if !entry.observed && len(entry.expected) > 0 {
+					entry.expected = entry.expected[len(entry.expected)-1:]
+				} else {
+					entry.expected = nil
+				}
+				entry.uncertain = nil
+				b.ownRemovals[key] = entry
+			} else {
+				delete(b.ownRemovals, key)
+			}
+			return accepted
+		}
+		switch {
+		case len(entry.expected) > 0:
+			entry.expected = entry.expected[1:]
+			if entry.sending && len(entry.expected) == 0 {
+				entry.observed = true
+				entry.observation = &v
+			}
+		case len(entry.uncertain) > 0:
+			entry.uncertain = entry.uncertain[1:]
+			uncertain = true
+		default:
+			return false
+		}
+		if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
+			delete(b.ownRemovals, key)
+		} else {
+			b.ownRemovals[key] = entry
+		}
+		return true
+	}()
 	if uncertain {
 		chat, _ := types.ParseJID(key.chat)
-		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain")
+		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain", v)
 	}
-	return true // accepted echoes are suppressed; uncertain observations are published above
+	return suppress
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
@@ -186,6 +201,8 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 		return
 	}
 	observed := entry.observed
+	observation := entry.observation
+	entry.observation = nil
 	if appStateAccepted(sendErr) {
 		// An accepted idempotent retry supersedes the earlier unknown attempt.
 		entry.uncertain = nil
@@ -207,46 +224,72 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 	// A conflicting phone mutation can arrive while a refused patch is sending.
 	// Without confirmed acceptance, publish the deferred observation once: a
 	// removal was observed even though its origin cannot be proved.
-	if !appStateAccepted(sendErr) && observed {
+	if !appStateAccepted(sendErr) && (observed || (observation != nil && observation.fullSync)) {
 		chat, _ := types.ParseJID(key.chat)
 		origin := "phone"
 		if !appStateDefinitelyNotApplied(sendErr) {
 			origin = "uncertain"
 		}
-		b.logPhoneRemoval(key.kind, chat, key.id, origin)
+		if observation != nil {
+			b.logPhoneRemoval(key.kind, chat, key.id, origin, *observation)
+		} else {
+			b.logPhoneRemoval(key.kind, chat, key.id, origin)
+		}
 	}
 }
 
-// Phone removals are observations only: retaining archive rows is intentional.
-func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, fullSync bool) {
+// Phone removals retain content and record the owner's observation separately
+// from a peer revoke. Existing callers without event metadata still only log.
+func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, fullSync bool, details ...phoneRemovalObservation) {
 	if chat.IsEmpty() {
 		return
 	}
-	if fullSync {
-		canonical := resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-		b.removalEcho(phoneRemovalKey{kind, canonical.String(), id}, time.Now(), true)
-		if kind == "delete_for_me" {
-			b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", kind, chat, id)
-		} else {
+	v := phoneRemovalObservation{}
+	if len(details) > 0 {
+		v = details[0]
+	}
+	v.kind, v.id, v.fullSync, v.wireChat = kind, id, fullSync, chat
+	v.chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
+	if b.removalEcho(phoneRemovalKey{kind, v.chat.String(), id}, time.Now(), fullSync, v) {
+		if fullSync {
 			b.Log.Debugf("Phone removal replay: kind=%s chat=%s", kind, chat)
 		}
 		return
 	}
-	chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
-		return
-	}
-	b.logPhoneRemoval(kind, chat, id, "phone")
+	b.logPhoneRemoval(kind, v.chat, id, "phone", v)
 }
 
-func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string) {
-	if kind == "delete_for_me" {
-		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
+func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string, details ...phoneRemovalObservation) {
+	v := phoneRemovalObservation{}
+	if len(details) > 0 {
+		v = details[0]
+	}
+	v.kind, v.chat, v.id, v.origin = kind, chat, id, origin
+	// A large chat can require hundreds of bounded commits. Use the existing
+	// lifecycle-owned receipt worker so the event goroutine stays responsive.
+	if kind != "delete_for_me" && !v.at.IsZero() && !v.bound.IsZero() && b.Store != nil {
+		b.queueReceiptJob(peerReceiptJob{removal: &v, client: b.currentClient()}, "Phone removal")
+		return
+	}
+	b.writePhoneRemoval(v, b.currentClient())
+}
+
+func (b *Bridge) writePhoneRemoval(v phoneRemovalObservation, client *whatsmeow.Client) {
+	marked, err := b.markPhoneRemoval(v, client)
+	if err != nil {
+		b.Log.Errorf("Could not mark phone removal: kind=%s chat=%s: %v", v.kind, v.chat, err)
+	}
+	if v.fullSync {
+		b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s marked=%d", v.kind, v.chat, v.id, marked)
+		return
+	}
+	if v.kind == "delete_for_me" {
+		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s marked=%d", v.kind, v.chat, v.id, v.origin, marked)
 	} else {
-		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s", kind, chat, origin)
+		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s marked=%d", v.kind, v.chat, v.origin, marked)
 	}
 	if b.metrics != nil {
-		switch kind {
+		switch v.kind {
 		case "delete_for_me":
 			b.metrics.phoneDeleteForMe.Add(1)
 		case "delete_chat":

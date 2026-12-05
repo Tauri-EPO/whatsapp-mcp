@@ -687,11 +687,11 @@ const (
 func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 	switch v := evt.(type) {
 	case *events.DeleteForMe:
-		b.recordPhoneRemoval("delete_for_me", v.ChatJID, v.MessageID, v.FromFullSync)
+		b.recordPhoneRemoval("delete_for_me", v.ChatJID, v.MessageID, v.FromFullSync, phoneRemovalObservation{at: v.Timestamp, sender: v.SenderJID, own: v.IsFromMe})
 	case *events.DeleteChat:
-		b.recordPhoneRemoval("delete_chat", v.JID, "", v.FromFullSync)
+		b.recordPhoneRemoval("delete_chat", v.JID, "", v.FromFullSync, phoneRemovalObservation{at: v.Timestamp, bound: phoneRemovalBound(v.Action.GetMessageRange(), v.Timestamp, v.FromFullSync)})
 	case *events.ClearChat:
-		b.recordPhoneRemoval("clear_chat", v.JID, "", v.FromFullSync)
+		b.recordPhoneRemoval("clear_chat", v.JID, "", v.FromFullSync, phoneRemovalObservation{at: v.Timestamp, bound: phoneRemovalBound(v.Action.GetMessageRange(), v.Timestamp, v.FromFullSync)})
 	case *events.LabelEdit:
 		b.recordLabel(v)
 	case *events.LabelAssociationChat:
