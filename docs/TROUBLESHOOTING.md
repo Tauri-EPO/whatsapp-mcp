@@ -82,6 +82,33 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
 ## LID migration collisions and phone removals
 
+At startup, the local cache pass moves files from `store/<lid>@lid/` into
+the phone chat's directory before the client connects or REST accepts requests.
+It uses the recorded migration pair when present, otherwise an unguarded current
+LID map entry, so archives migrated before the ledger existed are covered too.
+The message row must produce exactly the existing cache filename, and no row
+with that ID may remain in the LID chat. Equivalent Brazilian phone spellings
+are checked against the archive. The pass does not create ledger records.
+
+`LID media relocation: directories=... moved=... kept_duplicate=... left=...`
+reports counts only: candidate LID directories, successful file moves, existing
+destination names that were preserved, and entries without movable ownership.
+Nothing is logged when there are no LID entries. Root listing costs one bounded
+directory scan (256 entries per page), including unrelated chat directories;
+`os.Root` has no filtered LID-directory listing. No LID directories means no SQL.
+
+A file stays in the LID directory when its row is retained there (including a
+same-ID twin), its mapping is guarded without a recorded pair, it has no exact
+phone-row match, or the destination name already exists. Orphans, profile photos,
+unfinished `.part` files and unknown names stay in place. Symlinked directories
+and non-regular files are refused. A WARN reports failure counts; startup
+continues. Each rename is independent, existing destination files are never
+overwritten, and a later startup resumes interrupted work. Empty source
+directories are removed. No manual moves are needed; ordinary download, purge,
+retention, quota, usage and inventory then use their existing own-directory rule.
+S3 skips this pass: objects are keyed by content hash and their message
+references already move with the rows.
+
 Startup moves poll definitions and votes with migrated messages. It also
 recovers old LID-keyed poll rows only when the destination archive holds that
 poll's message. The phone definition wins a collision; votes use resolved bare
@@ -142,8 +169,8 @@ sender, its sender identity, namespace and ownership flag travel with the
 adopted payload. The newest recorded disappearing-message setting also
 survives the chat merge, including an explicit disabling. The timestamp
 travels with the snapshot because it names cached media files. S3 references
-follow the matching hash; local cached files stay in their legacy directory,
-as before, so a download may need to fetch them again. Collision totals are
+follow the matching hash; the startup local-cache pass moves matching files to
+the phone directory while preserving retained LID rows and existing files. Collision totals are
 logged rather than exposed as a metric: the startup migration has no registry.
 
 `Skipping LID chat ...: mapping changed` means a previously migrated LID now
