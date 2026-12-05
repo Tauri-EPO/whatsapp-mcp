@@ -636,3 +636,105 @@ func TestBulkPhoneDeleteForMeUsesDebugOnly(t *testing.T) {
 		t.Fatal("debug line missing message ID")
 	}
 }
+
+func TestSuppressedPhoneDeleteForMeReplayKeepsDebugID(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, nil, newTestMessageStore(t), log)
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.rememberOwnRemoval(phoneRemovalKey{"delete_for_me", chat.String(), "MARK"}, time.Now(), false)
+	b.recordPhoneRemoval("delete_for_me", chat, "MARK", true)
+	if !strings.Contains(log.String(), "message_id=MARK") || strings.Contains(log.String(), "[INFO]") {
+		t.Fatal(log.String())
+	}
+}
+
+type removalAliasFailure struct {
+	mockLIDStore
+	failure error
+	calls   int
+}
+
+func (m *removalAliasFailure) GetLIDForPN(ctx context.Context, j types.JID) (types.JID, error) {
+	m.calls++
+	if m.failure != nil {
+		return types.EmptyJID, m.failure
+	}
+	return m.mockLIDStore.GetLIDForPN(ctx, j)
+}
+func (m *removalAliasFailure) GetPNForLID(ctx context.Context, j types.JID) (types.JID, error) {
+	m.calls++
+	if m.failure != nil {
+		return types.EmptyJID, m.failure
+	}
+	return m.mockLIDStore.GetPNForLID(ctx, j)
+}
+
+func TestOwnRemovalAliasFailureRefusesBeforeSend(t *testing.T) {
+	lids := &removalAliasFailure{failure: fmt.Errorf("session store busy")}
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(lids), newTestMessageStore(t), log)
+	sent := 0
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error { sent++; return nil }
+	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, "222@s.whatsapp.net", "0"}}}}
+	err := b.sendRemovalAppState(context.Background(), patch)
+	if err == nil || !appStateDefinitelyNotApplied(err) || sent != 0 || len(b.ownRemovals) != 0 || !strings.Contains(log.String(), "alias lookup failed") {
+		t.Fatal(sent, err, log.String())
+	}
+	rec := httptest.NewRecorder()
+	writeAppStateResult(rec, err, nil, "Chat delete")
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "nothing sent") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	// Once the local read works, the LID echo of the accepted retry is captured.
+	pn, lid := types.NewJID("222", types.DefaultUserServer), types.NewJID("111", types.HiddenUserServer)
+	lids.failure = nil
+	lids.lidByPN = map[types.JID]types.JID{pn: lid}
+	lids.pnByLID = map[types.JID]types.JID{lid: pn}
+	if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+		t.Fatal(err)
+	}
+	b.handleEvent(&events.DeleteChat{JID: lid, Timestamp: time.Now()}, nil)
+	if sent != 1 || b.metrics.phoneDeleteChat.Load() != 0 || len(b.ownRemovals) != 0 {
+		t.Fatal(sent, b.metrics.phoneDeleteChat.Load(), b.ownRemovals)
+	}
+	var pending int
+	if err := b.Store.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestOwnRemovalAliasesResolvedOncePerChat(t *testing.T) {
+	pn, lid := types.NewJID("222", types.DefaultUserServer), types.NewJID("111", types.HiddenUserServer)
+	lids := &removalAliasFailure{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{pn: lid}, pnByLID: map[types.JID]types.JID{lid: pn}}}
+	b := testBridge(t, newTestClient(lids), newTestMessageStore(t), testLogger())
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error { return nil }
+	patch := appstate.PatchInfo{}
+	for i := range 100 {
+		patch.Mutations = append(patch.Mutations, appstate.MutationInfo{Index: []string{appstate.IndexDeleteMessageForMe, pn.String(), fmt.Sprint(i)}})
+	}
+	if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+		t.Fatal(err)
+	}
+	if lids.calls != 2 {
+		t.Fatal("expected one alias expansion for the chat", lids.calls)
+	}
+	for i := range 100 {
+		b.recordPhoneRemoval("delete_for_me", lid, fmt.Sprint(i), false, phoneRemovalObservation{at: time.Now()})
+	}
+	if b.metrics.phoneDeleteForMe.Load() != 0 || len(b.ownRemovals) != 0 {
+		t.Fatal(b.metrics.phoneDeleteForMe.Load(), len(b.ownRemovals))
+	}
+}
+
+func TestPhoneRemovalChatReplayOmitsMessageID(t *testing.T) {
+	for _, kind := range []string{"delete_chat", "clear_chat"} {
+		log := &recordingLogger{}
+		b := testBridge(t, nil, newTestMessageStore(t), log)
+		b.recordPhoneRemoval(kind, types.NewJID("222", types.DefaultUserServer), "", true)
+		if strings.Contains(log.String(), "message_id=") || !strings.Contains(log.String(), "Phone removal replay:") {
+			t.Fatal(log.String())
+		}
+	}
+}

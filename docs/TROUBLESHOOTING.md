@@ -222,16 +222,63 @@ mapping is unverified. Live arrival routing through `resolveLIDChat` is
 separate and does not use this startup guard.
 
 Deleting a message, deleting a chat or clearing a chat on the phone **retains
-archive rows**. Chat deletion and clearing each produce a content-free INFO
-log; individual delete-for-me events produce one DEBUG line including the
-message ID, so a bulk deletion does not flood INFO. Every observed event
+archive rows and marks them** with `messages.phone_deleted_at`. Message tools
+expose `deleted_on_phone_at` (ISO time or null), independently of a revoke's
+`deleted_at`. Marked content remains listed, searchable and exportable;
+`include_deleted=false` continues to hide only revoked messages. A later history
+copy preserves the mark. This bookkeeping also runs in read-only mode.
+
+Chat deletion and clearing mark messages up to the action's last-message
+anchor, inclusively. A live event without a positive anchor uses the earlier of
+the event time and local admission time, so an ahead-of-time phone clock cannot
+mark later messages. A full-sync chat replay without an anchor marks nothing. Individual deletions
+match the message ID, chat aliases and direction. Sender metadata cannot
+veto that owner-authorized key when its namespace is unresolved or absent.
+The bridge does not track stars, so it cannot distinguish starred messages
+kept by "clear chat, keep starred"; those may also receive a mark within the
+range. No archive row or cached media is removed by these observations.
+
+Phone removals are logged and counted immediately when observed. Chat deletion
+and clearing produce a content-free INFO observation; individual delete-for-me
+events remain at DEBUG with the message ID, so bulk deletion does not flood INFO.
+The event handler then admits work into `messages.db.pending_phone_removals`,
+waiting up to one second for the pool/write lock, including brief contention
+from the marking worker itself. If the database stays unavailable through that
+budget, admission fails: one ERROR says `mark was not queued` and the store
+failure counter increments; the observation remains logged/counted, but its
+marking work was not saved.
+
+Admitted work has no queue-size limit and survives restart. Logout, re-pairing
+or replacement with a different/unknown account clears the queue before the
+next account can mark rows; a paired replacement for the same account keeps it.
+A dedicated worker starts at bridge startup and is woken by new work; peer
+receipts retain their separate worker. Admission loss uses ERROR; an individual
+message's identity appears only on an adjacent DEBUG line. Each marking
+transaction updates at most 256 rows and its durable count. Failed or cancelled work stays pending and
+resumes; only after the final batch commits does `Phone removal complete`
+report `marked=<n>` at INFO for a chat-level event. The completion carries both
+`chat=<resolved JID>` and `wire_chat=<observed JID>`; the observation uses the
+wire identity, so either spelling can be used to correlate the pair.
+A failed job yields to other ready work and retries with exponentially growing
+delays from one second to a one-minute cap, logging at those attempts. After
+16 failed attempts it is abandoned with one ERROR naming kind and chat, then
+removed from the queue. Time spent stopped does not count: every admitted job
+is attempted in the current process before it can be abandoned.
+
+A completed job is deleted immediately; there is no retained-evidence replay at
+startup or offline-sync completion. A message stored after its phone deletion
+was observed is not marked once that job has completed. This accepted gap is
+tracked in [issue #910](https://github.com/Tauri-EPO/whatsapp-mcp/issues/910).
+Individual completions and full-sync replays stay at DEBUG. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
 are ignored. Full-sync replays clear settled expectations for the matching
 own-deletion key, retaining any patch still being sent. They use a silent local
 identity lookup. Echoes of accepted bridge deletions are suppressed one per accepted
-patch, including repeated deletions with the same key. The cache holds at most
+patch, including repeated deletions with the same key. Each distinct chat's
+local aliases are resolved once before sending a delete patch; a lookup failure
+refuses the send with a WARN and a safe-to-retry, nothing-sent response. The cache holds at most
 512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
 expectations each have their own 24-hour deadline, with at most eight per key;
 later sends never extend earlier deadlines. A live echo consumes the oldest
@@ -249,7 +296,12 @@ If a removal was already observed while the send was in flight and its outcome
 remains uncertain, it is counted once and that expected echo is consumed. A
 bridge restart, logout or client replacement clears this in-memory cache, so
 a delayed echo may then count as a phone removal.
-Mirroring phone deletions into archive rows remains an undecided product policy.
+Accepted own-deletion echoes remain suppressed and uncounted. After accepted
+`delete_chat` / `delete_for_me` local cleanup finishes, the bridge silently queues
+marks for any rows still retained, including media-removal failures or exhausted
+cleanup budgets. This ordering keeps marking out of that local cleanup's write;
+a bulk request admits all survivor evidence in one shared admission budget.
+Unknown-outcome observations also mark remaining archive rows. Full-sync replays apply marks idempotently while staying out of the counter.
 
 ## Rolling back the media-length migration
 

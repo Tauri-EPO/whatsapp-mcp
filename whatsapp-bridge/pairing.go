@@ -161,7 +161,9 @@ func (b *Bridge) pairingClientFactory(ctx context.Context, container *sqlstore.C
 		}
 		history.apply(store.DeviceProps, device.ID != nil, fullHistory)
 		fresh := makeRuntimeClient(device, logger, b.clientFactory)
-		b.installClient(fresh, device.ID != nil, reconnect)
+		if !b.installClient(fresh, device.ID != nil, reconnect) {
+			return nil, errors.New("pending phone removals could not be cleared")
+		}
 		return fresh, nil
 	}
 }

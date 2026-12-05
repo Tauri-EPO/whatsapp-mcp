@@ -31,6 +31,21 @@ import (
 type mediaDownloader func(ctx context.Context, messageID, chatJID string) (bool, string, string, string, error)
 
 type Bridge struct {
+	phoneRemovalAccountMu        sync.RWMutex // Fences bounded writes when the account is retired.
+	phoneRemovalEpoch            uint64
+	phoneRemovalBlocked          bool
+	phoneRemovalNow              func() time.Time // Tests advance retry deadlines without sleeps.
+	phoneRemovalAdmissionTimeout time.Duration    // Zero uses the one-second production bound.
+	phoneRemovalMu               sync.Mutex
+	phoneRemovalWake             chan struct{}
+	phoneRemovalWait             sync.WaitGroup
+	phoneRemovalStopped          bool
+	phoneRemovalProcessed        func()    // Tests observe durable job completion.
+	phoneRemovalCompletionRead   func()    // Tests inspect completion's writer lock after draining its cursor.
+	phoneDeletionAfterBatch      func()    // Tests interrupt only after a committed batch.
+	phoneDeletionBatchSize       int       // Zero uses the production limit of 256.
+	phoneDeletionBeforeBatch     func(int) // Tests observe a drained page before writing.
+
 	peerReceiptMu         sync.Mutex
 	peerReceiptQueue      chan peerReceiptJob
 	peerReceiptWait       sync.WaitGroup
@@ -472,6 +487,9 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	b.peerReceiptMu.Lock()
 	b.peerReceiptStopped = true
 	b.peerReceiptMu.Unlock()
+	b.phoneRemovalMu.Lock()
+	b.phoneRemovalStopped = true
+	b.phoneRemovalMu.Unlock()
 	if b.RuntimeWebhook != nil {
 		b.RuntimeWebhook.remove()
 	}
@@ -498,6 +516,7 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		b.peerReceiptWait.Wait()
+		b.phoneRemovalWait.Wait()
 		b.undecryptableRequests.wait.Wait()
 		if shares != nil {
 			shares.stop()

@@ -397,7 +397,7 @@ ORDER_BY = {
 
 # The display columns of one inventory row, in the order _row_to_item unpacks them.
 _ITEM_COLUMNS = """m.id, m.chat_jid, c.name, m.sender, m.timestamp, m.is_from_me, m.media_type, m.filename,
-                       m.file_length, lower(hex(m.file_sha256)), m.deleted_at"""
+                       m.file_length, lower(hex(m.file_sha256)), m.deleted_at, m.phone_deleted_at"""
 
 
 def _page_sql(clauses: list[str], order: str, copies_clauses: list[str] | None = None) -> str:
@@ -508,6 +508,8 @@ def list_media_page(
                 clauses.append(notes_clause)
             window = MIN_BYTES_SCAN_LIMIT if min_bytes else limit + 1
             sql = _page_sql(clauses, order, copies_clauses if sort == "copies" else None)
+            if "phone_deleted_at" not in whatsapp._message_column_names(conn.cursor()):
+                sql = sql.replace("m.phone_deleted_at", "NULL")
             query_params = (*copies_params, *params) if sort == "copies" else tuple(params)
             candidates = conn.execute(sql, (*query_params, window, offset)).fetchall()
             if min_bytes:
@@ -535,12 +537,12 @@ def list_media_page(
             else:
                 counts = _copies_for_hashes(
                     conn,
-                    sorted({row[11] for row in page_rows if row[11] is not None}),
+                    sorted({row[12] for row in page_rows if row[12] is not None}),
                     copies_clauses,
                     copies_params,
                 )
                 # A row whose hash is NULL (or somehow unaccounted for) is its own single copy.
-                rows = [(*row[:11], *counts.get(row[11], (1, 1))) for row in page_rows]
+                rows = [(*row[:12], *counts.get(row[12], (1, 1))) for row in page_rows]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -569,6 +571,7 @@ def _row_to_item(row: tuple, cache: _CacheIndex, notes: dict[str, dict[str, str]
         file_length,
         sha256,
         deleted_at,
+        phone_deleted_at,
         copies,
         copies_in,
     ) = row
@@ -593,6 +596,7 @@ def _row_to_item(row: tuple, cache: _CacheIndex, notes: dict[str, dict[str, str]
         "copies": int(copies),
         "copies_in": int(copies_in),
         "deleted_at": parse_db_time(deleted_at).isoformat() if deleted_at else None,
+        "deleted_on_phone_at": parse_db_time(phone_deleted_at).isoformat() if phone_deleted_at else None,
         "notes": notes.get(sha256 or "", {}),
         "has_notes": bool(notes.get(sha256 or "")),
     }

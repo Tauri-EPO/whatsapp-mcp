@@ -290,7 +290,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		INSERT OR IGNORE INTO messages (
 			id, chat_jid, sender, sender_server, content, timestamp, is_from_me,
 			media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path, media_presentation, location,
-			quoted_message_id, mentions, deleted_at, view_once, target_message_id, message_edit_timestamp, original_content, media_retry_chat, media_retry_sender, read_receipt_sent, forwarding_score
+			quoted_message_id, mentions, deleted_at, phone_deleted_at, view_once, target_message_id, message_edit_timestamp, original_content, media_retry_chat, media_retry_sender, read_receipt_sent, forwarding_score
 		)
 		SELECT
 			msg.id,
@@ -313,6 +313,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			msg.quoted_message_id,
 			msg.mentions,
 			msg.deleted_at,
+			msg.phone_deleted_at,
 			msg.view_once,
 			msg.target_message_id,
 			msg.message_edit_timestamp,
@@ -483,9 +484,10 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
 			sender_server=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender_server WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
 			deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
+			phone_deleted_at=COALESCE(d.phone_deleted_at,s.phone_deleted_at),
 			read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END
 		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
-		AND ((`+adoptLIDTextSQL+`) OR (`+adoptLIDCredentialsSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
+		AND ((`+adoptLIDTextSQL+`) OR (`+adoptLIDCredentialsSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (d.phone_deleted_at IS NULL AND s.phone_deleted_at IS NOT NULL) OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
 		if err != nil {
 			return 0, 0, err
 		}
