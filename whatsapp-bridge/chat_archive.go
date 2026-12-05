@@ -39,6 +39,7 @@ type archiveDeps struct {
 	resolve   func(context.Context, string) (types.JID, error)
 	twin      func(context.Context, types.JID) (types.JID, error)
 	send      appStateSendFunc
+	sendRemoval appStateSendFunc
 }
 
 // archiveAnchor selects one complete row, including a deterministic tie-break

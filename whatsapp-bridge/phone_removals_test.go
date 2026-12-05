@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+	"go.mau.fi/whatsmeow/appstate"
 
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -59,6 +62,34 @@ func TestPhoneRemovalsObserveOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPhoneRemovalOwnPatchEcho(t *testing.T) {
+	for _, kind := range []string{"delete_chat","delete_for_me"} {
+		t.Run(kind,func(t *testing.T){
+			log:= &recordingLogger{}
+			b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),log)
+			chat:=types.NewJID("222",types.DefaultUserServer)
+			id:="";index:=[]string{appstate.IndexDeleteChat,chat.String(),"0"}
+			if kind=="delete_for_me" {id="ECHO";index=[]string{appstate.IndexDeleteMessageForMe,chat.String(),id,"0","0"}}
+			b.SendAppState=func(context.Context,appstate.PatchInfo)error {
+				b.recordPhoneRemoval(kind,chat,id,false) // even before SendAppState returns
+				return nil
+			}
+			if err:=b.sendRemovalAppState(context.Background(),appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:index}}});err!=nil {t.Fatal(err)}
+			if log.String()!="" {t.Fatal(log.String())}
+			b.recordPhoneRemoval(kind,chat,id,false)
+			if strings.Count(log.String(),"[INFO]")!=1 {t.Fatal(log.String())}
+		})
+	}
+}
+
+func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
+	b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
+	now:=time.Now()
+	for i:=0;i<ownRemovalCap+1;i++ {b.removalEcho(phoneRemovalKey{"delete_chat",fmt.Sprint(i),""},now,true)}
+	if len(b.ownRemovals)!=ownRemovalCap {t.Fatal(len(b.ownRemovals))}
+	if b.removalEcho(phoneRemovalKey{"delete_chat","1",""},now.Add(ownRemovalTTL),false) || len(b.ownRemovals)!=0 {t.Fatal("expired echo retained")}
 }
 
 func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
