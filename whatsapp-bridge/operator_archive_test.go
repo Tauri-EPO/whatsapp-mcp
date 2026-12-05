@@ -195,6 +195,9 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 	if _, err := b.Store.db.Exec(`INSERT INTO message_removals VALUES ('removed', '111@s.whatsapp.net', ?, 'local_delete', ?)`, dbTime(time.Now()), dbTime(time.Now())); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,observed_at,reason,rerequest) VALUES('unreadable','5511999999999@s.whatsapp.net','5511999999999',0,?,?,'decrypt_failed',1)`, dbTime(time.Now()), dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
 	for _, media := range []bool{false, true} {
 		response := archiveRequest(t, server, "GET", fmt.Sprintf("/operator/v1/export?media=%t", media))
 		body, err := io.ReadAll(response.Body)
@@ -243,7 +246,7 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 				t.Fatalf("messages count=%d", entry.Count)
 			}
 		}
-		for _, name := range []string{"chats.json", "contacts.json", "notes.jsonl", "transcriptions.jsonl", "notes_meta.jsonl", "message_removals.jsonl"} {
+		for _, name := range []string{"chats.json", "contacts.json", "notes.jsonl", "transcriptions.jsonl", "notes_meta.jsonl", "message_removals.jsonl", "undecryptable_messages.jsonl"} {
 			if len(files[name]) < 3 {
 				t.Fatalf("missing %s", name)
 			}
@@ -254,6 +257,13 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 			}
 		}
 		var row map[string]any
+		var unreadable map[string]any
+		if err := json.Unmarshal(files["undecryptable_messages.jsonl"], &unreadable); err != nil {
+			t.Fatal(err)
+		}
+		if unreadable["id"] != "unreadable" || unreadable["chat"] != "5511999999999@s.whatsapp.net" || unreadable["reason"] != "decrypt_failed" || unreadable["recovered_at"] != nil || unreadable["chat_jid"] != nil {
+			t.Fatalf("unreadable delivery export: %v", unreadable)
+		}
 		var removal map[string]any
 		if err := json.Unmarshal(files["message_removals.jsonl"], &removal); err != nil {
 			t.Fatal(err)
@@ -269,7 +279,7 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 			if !ok || string(files[ref]) != "cached sample bytes" {
 				t.Fatal("media reference missing or wrong")
 			}
-		} else if row["media_ref"] != nil || len(files) != 9 {
+		} else if row["media_ref"] != nil || len(files) != 10 {
 			t.Fatal("media included by default")
 		}
 	}

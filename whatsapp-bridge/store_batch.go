@@ -162,6 +162,8 @@ type messageBatch struct {
 	receiptsActive   bool
 	metadataPrepared map[pendingOriginalKey]bool
 	historyReplay    bool
+
+	undecryptableStored []undecryptableMessageKey
 }
 
 type pendingOriginalKey struct {
@@ -178,6 +180,7 @@ func (store *MessageStore) Batch(fn func(b *messageBatch) error) error {
 // BatchContext retains the normal transaction/replay contract while allowing
 // peer imports to cancel connection waits and every statement on shutdown.
 func (store *MessageStore) BatchContext(ctx context.Context, fn func(b *messageBatch) error) error {
+	ctx, entries := store.undecryptableContext(ctx)
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin batch: %w", err)
@@ -200,6 +203,9 @@ func (store *MessageStore) BatchContext(ctx context.Context, fn func(b *messageB
 	_ = stmt.Close()
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit batch: %w", err)
+	}
+	for _, key := range b.undecryptableStored {
+		entries.recover(key)
 	}
 	return nil
 }
@@ -261,6 +267,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if err != nil {
 			return err
 		}
+		b.undecryptableStored = append(b.undecryptableStored, undecryptableMessageKey{id: message.ID, chat: message.ChatJID, alias: message.PendingChatAlias, sender: message.Sender, own: message.IsFromMe})
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {
 			if err := prunePendingEdits(b.tx, now); err != nil {

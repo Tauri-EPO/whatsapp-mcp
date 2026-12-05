@@ -505,9 +505,27 @@
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_coverage_undecryptable",
+    "fingerprint": "cd0d57b124f5b9acb4b74100567644024463c9a0724bfa4adb2ea2e2ddd90952",
+    "reason": "fixed coverage time and policy predicates; scope values are bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_coverage_undecryptable",
+    "fingerprint": "5f3788eb18c84e82d26f0f82cdca12e0809b3f16ea82e24af8c952ef24b797a2",
+    "reason": "fixed scope SQL; all time, policy and resolved alias values are bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_by_chat",
-    "fingerprint": "e70175ec3fb5464ba34e1f3afdac73bfeaf0f187044a0c7a567cf334fcabcb0c",
-    "reason": "coverage builds fixed scope/policy clauses; chat_params binds their values"
+    "fingerprint": "7e718f2f71930cc726e0784285ba4f4a6db03172710d5f7840dfe9bcbef9ad51",
+    "reason": "internal placeholder-only chat predicate and fixed TEMP owner query; requested chat values remain bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_coverage_by_chat",
+    "fingerprint": "ff609243cc5cf1ae4fea31b0ada036a858bef552731a88c16b5af790c7ab210b",
+    "reason": "fixed chat source and coverage scope/policy clauses; chat_params binds their values"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
@@ -524,7 +542,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_by_chat",
-    "fingerprint": "40341e2013440058ea34a0ceb37063a2b20b7372a422431f9627321872d9b073",
+    "fingerprint": "ccee5931ddf4ce3a6e445f23eac41f42674f17a062981321d33e76b9310daa22",
     "reason": "internal twin/scope SQL and fixed aggregates; twin, time, chat and limit values are bound"
   },
   {

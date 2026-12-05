@@ -80,17 +80,18 @@ func (b *Bridge) handleMessageRevoke(msg *waE2E.Message, chatJID string, eventTi
 // lands — otherwise those messages get stored with reconnect-time and corrupt
 // recency ordering.
 type originalTimestamps struct {
-	mu sync.Mutex
-	m  map[string]time.Time
+	mu      sync.Mutex
+	m       map[string]time.Time
+	sources map[string]undecryptableMessageKey
 }
 
 func newOriginalTimestamps() *originalTimestamps {
-	return &originalTimestamps{m: make(map[string]time.Time)}
+	return &originalTimestamps{m: make(map[string]time.Time), sources: make(map[string]undecryptableMessageKey)}
 }
 
 // remember records the earliest timestamp seen for a message ID. A resend's
 // `t` is always >= the original, so the earliest is the true one.
-func (o *originalTimestamps) remember(id string, ts time.Time) {
+func (o *originalTimestamps) remember(id string, ts time.Time, source ...undecryptableMessageKey) {
 	if o == nil || id == "" || ts.IsZero() {
 		return
 	}
@@ -98,12 +99,18 @@ func (o *originalTimestamps) remember(id string, ts time.Time) {
 	defer o.mu.Unlock()
 	if existing, ok := o.m[id]; !ok || ts.Before(existing) {
 		o.m[id] = ts
+		if len(source) > 0 {
+			o.sources[id] = source[0]
+		} else {
+			delete(o.sources, id)
+		}
 	}
 	// Soft cap so a burst of never-retried undecryptable messages can't grow this
 	// map unbounded. Entries are normally consumed on successful decrypt.
 	if len(o.m) > 5000 {
 		for k := range o.m {
 			delete(o.m, k)
+			delete(o.sources, k)
 			if len(o.m) <= 4000 {
 				break
 			}
@@ -121,6 +128,7 @@ func (o *originalTimestamps) take(id string) (time.Time, bool) {
 	ts, ok := o.m[id]
 	if ok {
 		delete(o.m, id)
+		delete(o.sources, id)
 	}
 	return ts, ok
 }
@@ -172,10 +180,19 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
 	msgTimestamp := msg.Info.Timestamp
-	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
+	writeCtx, entries := messageStore.undecryptableContext(writeCtx)
+	entries.point(msg.Info.ID)
+	entryKey := undecryptableMessageKey{id: msg.Info.ID, chat: chatJID, alias: receiptChatHint(resolvedChat, msg.Info.Chat), sender: storedSenderJID, own: msg.Info.IsFromMe}
+	msgTimestamp = entries.original(entryKey, msgTimestamp)
+	if orig, ok := entries.takeOriginal(b.origTimes, entryKey); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))
 		msgTimestamp = orig
+	}
+	clearUnstoredEntry := func() {
+		if msg.UnavailableRequestID == "" {
+			b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+		}
 	}
 
 	// storeRow writes one row of this message together with what it needs and
@@ -211,6 +228,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	updateChatEphemeralSettingsFromProtocolMessage(messageStore, chatJID, msg.Message, msg.Info.Timestamp.Unix(), logger)
 	b.handleMessageRevoke(msg.Message, chatJID, msg.Info.Timestamp.Unix())
+	if msg.UnavailableRequestID == "" {
+		b.clearUndecryptableRevoke(msg.Message, chatJID, storedSenderJID, msg.Info.IsFromMe)
+	}
 
 	// Backfill ephemeral state from any regular message's ContextInfo.
 	// EPHEMERAL_SETTING ProtocolMessages and GroupInfo events only fire on
@@ -227,6 +247,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// names, keep a structured copy for /api/poll and a message row with the
 	// poll's ID in `filename` (same convention as reactions). See polls.go.
 	if handled, pollID, voteContent := b.handlePollVote(context.Background(), msg, chatJID, sender, msgTimestamp); handled {
+		if voteContent == "" {
+			defer clearUnstoredEntry()
+		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 		if voteContent != "" {
 			storeRow("poll vote", func() error {
@@ -234,6 +257,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				rowConsumed, err = messageStore.storePollVoteMessageResult(msg.Info.ID, chatJID, storedSenderJID, voteContent, msgTimestamp, msg.Info.IsFromMe, pollID, logger)
 				return err
 			})
+		}
+		if rowConsumed {
+			clearUnstoredEntry()
 		}
 		return
 	}
@@ -245,6 +271,11 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// valid event meaning "reaction removed"; we store it (so consumers see the
 	// removal) rather than dropping it.
 	if reaction := msg.Message.GetReactionMessage(); reaction != nil {
+		defer func() {
+			if rowConsumed || reaction.GetKey().GetID() == "" {
+				clearUnstoredEntry()
+			}
+		}()
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 		reactedToID := ""
 		if key := reaction.GetKey(); key != nil {
@@ -253,7 +284,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if reactedToID != "" {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
-				return messageStore.Batch(func(batch *messageBatch) error {
+				return messageStore.BatchContext(writeCtx, func(batch *messageBatch) error {
 					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true}
 					var err error
 					rowConsumed, err = persistMessageResult(batch, msg.Info.ID, chatJID, storedSenderJID, msgTimestamp, msg.Info.IsFromMe, ex, false, logger)
@@ -305,6 +336,10 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	// Receipt events lack stanza types; remember known non-original IDs briefly.
 	if ex.edit != nil || ex.empty() {
+		protocol := ex.inner.GetProtocolMessage()
+		if ex.edit == nil && (protocol.GetType() != waE2E.ProtocolMessage_REVOKE || protocol.GetKey().GetID() != msg.Info.ID) {
+			defer clearUnstoredEntry()
+		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 	}
 	// Skip if there's no content and no media
@@ -380,6 +415,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	}
 	// If the live-location ownership check cannot commit, withhold effects too:
 	// an unverified known key must not escape as an unstored webhook message.
+	if rowConsumed && (ex.edit == nil || stored) {
+		clearUnstoredEntry()
+	}
 	if ex.edit != nil || rowConsumed || (!stored && ex.location != nil && ex.location.Live) {
 		return
 	}
@@ -614,7 +652,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		// The first (failed) delivery carries the original send-time. WhatsApp
 		// re-sends after our retry receipt, but that copy's `t` is the resend
 		// time — so stash the original now and reuse it in handleMessage.
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
+		b.handleUndecryptable(v)
 
 	case *events.HistorySync:
 		// Process history sync events
@@ -729,6 +767,8 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			return
 		}
 		b.startLabelSync()
+		b.retryBlockedUndecryptableAccount()
+		b.restoreUndecryptableRequests()
 		b.clearConnectionProblem()
 		b.recipientNumbers.clear()
 		b.Log.Infof("✓ Successfully connected to WhatsApp servers")
@@ -759,6 +799,9 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			}
 			b.operatorRetiredClient.Store(b.currentClient())
 			b.runtimePaired.Store(false)
+		}
+		if err := b.clearUndecryptableAccount(context.WithoutCancel(b.ctx)); err != nil {
+			b.Store.undecryptableWarning("account cleanup", "", "", err)
 		}
 		p := b.recordConnectionProblem(code, 0, 0)
 		b.notifyConnection("logged_out", p.Kind, true, true)

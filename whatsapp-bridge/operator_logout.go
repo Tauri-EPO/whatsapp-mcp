@@ -135,6 +135,13 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		p.b.operatorSessionWiped.Store(true)
 		p.b.runtimePaired.Store(false)
+		// Diagnostic cleanup must never spend the session wipe's deadline or
+		// turn a successful key wipe into local_session_wiped=false.
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if cleanupErr := p.b.clearUndecryptableAccount(cleanupCtx); cleanupErr != nil {
+			p.b.Log.Warnf("Undecryptable account cleanup after session wipe failed: %v", cleanupErr)
+		}
+		cleanupCancel()
 	}
 	p.b.clientGate.Unlock()
 	p.b.historyVoteSessionGate.Unlock()

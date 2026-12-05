@@ -31,6 +31,10 @@ type Message struct {
 
 // Database handler for storing message history
 type MessageStore struct {
+	undecryptableTwin  func(context.Context, string) (string, error)
+	undecryptableLog   waLog.Logger
+	undecryptableRetry func(func() error) error
+
 	removals removalCounters
 	db       *sql.DB
 	waDB     *sql.DB // whatsmeow's DB for contact name resolution fallback
@@ -180,6 +184,9 @@ func openWhatsmeowContactsDB(path string) (*sql.DB, error) {
 }
 
 func ensureMessageStoreSchema(db *sql.DB) error {
+	if _, err := db.Exec(undecryptableSchema); err != nil {
+		return err
+	}
 	if _, err := db.Exec(lidChatMigrationsSchema); err != nil {
 		return err
 	}
@@ -896,7 +903,17 @@ func (store *MessageStore) AcknowledgedReceiptPrefix(chatJID string, upTo time.T
 // namespace the sender lives in — or the bare user part, which leaves
 // messages.sender_server unset (splitSenderJID, sender_namespace.go).
 func (store *MessageStore) StoreMessage(message storedMessage) error {
-	return store.Batch(func(batch *messageBatch) error { return batch.StoreMessage(message) })
+	ctx, entries := store.undecryptableContext(context.Background())
+	entries.point(message.ID)
+	original := entries.original(undecryptableMessageKey{id: message.ID, chat: message.ChatJID, alias: message.PendingChatAlias, sender: message.Sender, own: message.IsFromMe}, message.Timestamp)
+	if original.Before(message.Timestamp) {
+		message.Timestamp = original
+		switch message.MediaType {
+		case "image", "video", "audio", "sticker":
+			message.Filename = mediaFileName(message.MediaType, original, message.ID, "")
+		}
+	}
+	return store.BatchContext(ctx, func(batch *messageBatch) error { return batch.StoreMessage(message) })
 }
 
 // MarkMessageDeleted records a "delete for everyone" event by stamping
