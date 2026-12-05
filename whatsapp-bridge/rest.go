@@ -239,7 +239,8 @@ func (b *Bridge) newRESTMux(port int, token string) *http.ServeMux {
 			}
 			return types.EmptyJID, nil
 		},
-		send: b.sendAppState,
+		send:        b.sendAppState,
+		sendRemoval: b.sendRemovalAppState,
 	}
 	mux.HandleFunc("/api/chat/archive", mutate(requireMethod(http.MethodPost, handleArchiveChat(chatAppState))))
 	// Delete a whole chat on the phone, then mirror it locally (chat_delete.go).

@@ -139,16 +139,28 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 		}
 	}
 
+	guard := ""
+	if hasLIDMap {
+		if err := prepareLIDMigrationGuard(tx, alias); err != nil {
+			return err
+		}
+		guarded := guardedLIDChatsSQL
+		guard = " AND sender||'@lid' NOT IN (" + guarded + ")"
+	}
 	classes := senderNamespaceClasses(alias, hasLIDMap, hasContacts)
 	counts := make([]string, 0, len(classes))
 	var classified int64
 	for _, class := range classes {
+		classGuard := ""
+		if class.server == types.DefaultUserServer {
+			classGuard = guard
+		}
 		// The class SQL is built from constants and the attach alias above,
 		// never from user input.
 		result, err := tx.Exec(fmt.Sprintf(
 			`UPDATE messages SET sender_server = '%s'
-			 WHERE sender_server IS NULL AND sender IS NOT NULL AND sender != '' AND (%s)`,
-			class.server, class.where,
+			 WHERE sender_server IS NULL AND sender IS NOT NULL AND sender != '' AND (%s)%s`,
+			class.server, class.where, classGuard,
 		))
 		if err != nil {
 			return fmt.Errorf("failed to backfill %s senders: %w", class.name, err)
@@ -165,7 +177,7 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 		return fmt.Errorf("failed to count unclassified senders: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := commitLIDMigration(tx); err != nil {
 		return fmt.Errorf("failed to commit sender namespace backfill: %w", err)
 	}
 

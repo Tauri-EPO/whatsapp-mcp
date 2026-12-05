@@ -80,6 +80,86 @@ Connection-event webhooks are available through
 Temporary-ban reasons 101, 102, 103, 104 and 106 are
 WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
+## LID migration collisions and phone removals
+
+At startup, `LID chat migration complete` reports `collisions` (legacy LID
+messages whose ID already exists in the mapped phone chat) and `merged`
+(those collisions that filled missing fields, kept a newer edit or preserved
+receipt progress). A newer LID edit carries its text, edit timestamp, original
+text and mentions together, leaving media alone; a newer phone edit stays.
+Only an unedited, untyped, empty phone stub without a media key adopts the LID
+payload. Text, edit provenance, type,
+reaction/vote pointers, location, view-once and forwarding flags travel with
+the media credentials, presentation, timestamp and retry identity. Existing
+typed or nonempty phone rows otherwise retain their content and identity. If
+both rows have the same media type and the phone row lacks a media key, it can recover
+only the credential group, cache timestamp and retry identity; different media
+types never share credentials. When a stub has no
+sender, its sender identity, namespace and ownership flag travel with the
+adopted payload. The newest recorded disappearing-message setting also
+survives the chat merge, including an explicit disabling. The timestamp
+travels with the snapshot because it names cached media files. S3 references
+follow the matching hash; local cached files stay in their legacy directory,
+as before, so a download may need to fetch them again. Collision totals are
+logged rather than exposed as a metric: the startup migration has no registry.
+
+`Skipping LID chat ...: mapping changed` means a previously migrated LID now
+maps to a different phone JID. The migration skips that chat and continues with
+others. Its rows remain readable using the LID chat JID.
+Brazilian mobile spellings with or without the ninth digit denote the same
+number: they do not trigger this guard, and the recorded pair adopts the
+current spelling without changing its original migration timestamp.
+The guard cannot verify migrations performed by older releases: records are
+created only when this code migrates a LID chat. Earlier migrated pairs have
+no record and are not protected; the first migration after upgrade records
+the mapping available at that time. The table is not seeded from old data.
+Startup also preserves that LID's sender identity in every chat, including
+groups, and excludes it from phone-number rewrites. Unknown namespaces can
+still be classified as `lid`; only phone-identity classification is guarded.
+If only sender rows remain, `Skipping LID sender ...: mapping changed` reports
+the same guard. Startup emits one warning per affected LID, including those
+seen only as group senders; WARN includes the LID, never the phone numbers.
+Pending chat keys use the same guard, and pending sender/recipient identities
+are carried unchanged. Check the contact's number change and the session's mapping
+before deciding whether archive rows should be reassigned. The warning repeats
+once per startup per guarded chat.
+If the operator confirms the new mapping is correct and wants the retained
+archive reassigned, stop the bridge and take a backup of the store first.
+Using SQLite on that instance's `messages.db`, remove only the confirmed pair's
+guard record, for example:
+
+```sql
+DELETE FROM lid_chat_migrations WHERE lid_jid = '111@lid';
+```
+
+Restart the bridge: the next startup merges the retained LID rows into the
+currently mapped phone chat and records the new pair. This is an explicit
+archive reassignment; do not use it merely to silence the warning when the
+mapping is unverified. Live arrival routing through `resolveLIDChat` is
+separate and does not use this startup guard.
+
+Deleting a message, deleting a chat or clearing a chat on the phone **retains
+archive rows**. Chat deletion and clearing each produce a content-free INFO
+log; individual delete-for-me events produce one DEBUG line including the
+message ID, so a bulk deletion does not flood INFO. Every observed event
+increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
+`"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
+replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
+are ignored. Matching own-deletion keys are consumed by full-sync replays too,
+using a silent local identity lookup, so they cannot suppress a later phone
+action. Echoes of this bridge's accepted or uncertain deletion patches are
+suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting
+the oldest when full. Accepted patches retain keys until consumed, with a
+24-hour safety expiry; unknown outcomes expire after one hour. An SDK
+disconnection returned by SendAppState is an unknown outcome, not proof of
+rejection. A disconnected check inside the writer immediately before the SDK
+call is definite: HTTP 503, not applied, safe to retry; no echo key is retained.
+Identifiable SDK pre-send version/key/encoding failures release keys immediately.
+If a removal was already observed while the send was in flight and its outcome
+remains uncertain, it is counted once and the key is dropped. A bridge restart
+loses this in-memory cache, so a delayed echo may then count as a phone removal.
+Mirroring phone deletions into archive rows remains an undecided product policy.
+
 ## Rolling back the media-length migration
 
 Run `scripts/backup.sh backup` before deploying the release that distinguishes

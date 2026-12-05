@@ -65,6 +65,7 @@ func (b *Bridge) isPaired() bool {
 func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect chan bool) {
 	b.clientGate.Lock()
 	defer b.clientGate.Unlock()
+	b.clearOwnRemovals()
 	client.EnableAutoReconnect = false
 	client.DisableLoginAutoReconnect = true
 	client.EmitAppStateEventsOnFullSync = true

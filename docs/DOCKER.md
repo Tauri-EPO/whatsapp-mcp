@@ -1059,7 +1059,13 @@ authentication on that endpoint, so keep it inside a network you trust.
   store and media sizes, messages stored/sent, download and webhook
   failures, reconnects and HTTP requests by status class; the MCP server
   reports `whatsapp_mcp_tool_calls_total{tool}`, errors by tool and code,
-  seconds per tool and HTTP requests by class. Scrape from the tailnet:
+  seconds per tool and HTTP requests by class.
+
+  `whatsapp_bridge_phone_removals_total{kind="delete_for_me|delete_chat|clear_chat"}`
+  counts observed phone removals without changing archive rows. Each of the
+  three fixed labels is rendered at zero; full-sync replays are excluded.
+
+  Scrape from the tailnet:
 
   ```yaml
   scrape_configs:
