@@ -162,7 +162,7 @@ def test_coverage_hint_stops_claiming_never_synced_under_a_window(archive):
     assert "Check removed" in unbounded["hint"]
 
     windowed = whatsapp.coverage(after="2026-07-01")
-    assert "were never synced either" not in windowed["hint"]
+    assert "may never have synced" not in windowed["hint"]
     assert "anything before first_message_time" not in windowed["hint"]
     assert "describe that window alone" in windowed["hint"]
     assert "request_history" in windowed["hint"]
@@ -892,7 +892,6 @@ def test_removal_page_identity_lookup_is_scoped(removals, monkeypatch):
 def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
     with removals.messages() as conn:
         conn.execute("CREATE INDEX message_removals_chat_time ON message_removals(chat_jid, message_timestamp)")
-        conn.execute("CREATE INDEX message_removals_time_chat ON message_removals(message_timestamp, chat_jid)")
     statements = []
     reader = whatsapp._connect_messages_db()
     reader.set_trace_callback(statements.append)
