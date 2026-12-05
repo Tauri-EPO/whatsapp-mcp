@@ -205,7 +205,7 @@ func (store *MessageStore) BatchContext(ctx context.Context, fn func(b *messageB
 		return fmt.Errorf("commit batch: %w", err)
 	}
 	for _, key := range b.undecryptableStored {
-		entries.clear(key.id, key.chat, key.alias)
+		entries.clear(key)
 	}
 	return nil
 }
@@ -267,7 +267,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if err != nil {
 			return err
 		}
-		b.undecryptableStored = append(b.undecryptableStored, undecryptableMessageKey{message.ID, message.ChatJID, message.PendingChatAlias})
+		b.undecryptableStored = append(b.undecryptableStored, undecryptableMessageKey{id: message.ID, chat: message.ChatJID, alias: message.PendingChatAlias, sender: message.Sender, own: message.IsFromMe})
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {
 			if err := prunePendingEdits(b.tx, now); err != nil {

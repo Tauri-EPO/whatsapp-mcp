@@ -376,7 +376,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 								if ready.err == nil {
 									ready.alias, ready.chatAlias, ready.pendingPreparation, ready.err = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, ready.stored, ready.own)
 								}
-								ready.timestamp = entries.original(row.Message.GetKey().GetID(), chatJID, ready.chatAlias, ready.timestamp)
+								ready.timestamp = entries.original(undecryptableMessageKey{id: row.Message.GetKey().GetID(), chat: chatJID, alias: ready.chatAlias, sender: ready.stored, own: ready.own}, ready.timestamp)
 								prepared[row] = ready
 							}
 						}
@@ -446,7 +446,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 						alias, chatAlias, pendingPreparation, preparationErr = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, stored, own)
 					}
 					rowTimestamp := time.Unix(int64(row.Message.GetMessageTimestamp()), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
-					rowTimestamp = entries.original(row.Message.GetKey().GetID(), chatJID, chatAlias, rowTimestamp)
+					rowTimestamp = entries.original(undecryptableMessageKey{id: row.Message.GetKey().GetID(), chat: chatJID, alias: chatAlias, sender: stored, own: own}, rowTimestamp)
 					prepared[row] = preparedSender{timestamp: rowTimestamp, jid: sender, stored: stored, wire: wireSender, alias: alias, chatAlias: chatAlias, pendingPreparation: pendingPreparation, own: own, err: preparationErr}
 				}
 				if stopping() {

@@ -166,7 +166,7 @@ func TestUndecryptableEmptyControlNeedsNoWriteLock(t *testing.T) {
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), `ROLLBACK`) }()
 	done := make(chan struct{})
-	go func() { b.clearUndecryptableEntry("5511999999999@s.whatsapp.net", "absent"); close(done) }()
+	go func() { b.clearUndecryptableEntry("5511999999999@s.whatsapp.net", "absent", "", false); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -530,6 +530,50 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
+	for _, path := range []string{"live", "history", "shared"} {
+		t.Run(path, func(t *testing.T) {
+			b, _ := unreadableBridge(t, &mockLIDStore{})
+			chat := types.NewJID("120363000000000001", types.GroupServer)
+			alice := types.NewJID("5511999999999", types.DefaultUserServer)
+			bob := types.NewJID("123456789", types.DefaultUserServer)
+			original := time.Now().Add(-time.Hour).Truncate(time.Second)
+			now := original.Add(time.Hour)
+			info := unreadableInfo("collision", chat, original)
+			info.Sender = alice
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			payload := &waE2E.Message{Conversation: proto.String("Bob")}
+			if path == "live" {
+				other := info
+				other.Sender = bob
+				other.Timestamp = now
+				b.handleMessage(&events.Message{Info: other, Message: payload})
+			} else {
+				wireTimestamp := uint64(now.Unix()) //nolint:gosec // positive fixture timestamp
+				web := &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID), RemoteJID: proto.String(chat.String())}, Participant: proto.String(bob.String()), MessageTimestamp: proto.Uint64(wireTimestamp), Message: payload}
+				b.handleHistorySyncWithShares(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(chat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: web}}}}}}, false, path == "shared")
+			}
+			var raw any
+			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=?`, info.ID).Scan(&raw); err != nil || !anchorTime(raw).Equal(now) || unreadableCount(t, b.Store) != 1 {
+				t.Fatal("another sender consumed evidence", raw, err)
+			}
+			b.sessionReady = func() bool { return true }
+			calls := 0
+			b.UnavailableRequest = func(_ context.Context, got types.MessageInfo) error {
+				calls++
+				if got.Sender != alice {
+					t.Error("wrong recovery author")
+				}
+				return nil
+			}
+			job := undecryptableRequest{info: info, chat: chat.String()}
+			if !b.requestUndecryptable(&job) || calls != 1 || unreadableCount(t, b.Store) != 1 {
+				t.Fatal("another sender ended recovery", calls)
+			}
+		})
+	}
+}
+
 func TestUndecryptableRequestUsesLogoutGate(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
@@ -882,7 +926,7 @@ func TestUndecryptableInvalidWireAndStaleEntries(t *testing.T) {
 					t.Fatal(err)
 				}
 				// Model a crash before post-commit cleanup by writing the real row directly.
-				if _, err := b.Store.db.Exec(`INSERT INTO messages(id,chat_jid,sender,content,timestamp,is_from_me) VALUES(?,?,?,?,?,0)`, info.ID, phone.String(), phone.User, "decoded", dbTime(info.Timestamp)); err != nil {
+				if _, err := b.Store.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me) VALUES(?,?,?,?,?,?,0)`, info.ID, phone.String(), phone.User, phone.Server, "decoded", dbTime(info.Timestamp)); err != nil {
 					t.Fatal(err)
 				}
 				mapping.pnByLID = map[types.JID]types.JID{lid: phone}

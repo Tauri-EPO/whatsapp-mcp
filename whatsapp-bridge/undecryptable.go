@@ -34,10 +34,14 @@ func (b *Bridge) undecryptableAlias(ctx context.Context, chat, wire types.JID) s
 	return alias
 }
 func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
-	b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
 	client := b.currentClient()
 	chat := resolveLIDChat(client, v.Info.Chat, v.Info.SenderAlt, v.Info.RecipientAlt, v.Info.IsFromMe)
 	sender := resolveUserJID(client, v.Info.Sender, senderAltForMessage(client, v.Info))
+	if chat.User == "" {
+		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
+	} else {
+		b.origTimes.remember(v.Info.ID, v.Info.Timestamp, undecryptableMessageKey{id: v.Info.ID, chat: chat.String(), sender: storedSender(sender), own: v.Info.IsFromMe})
+	}
 	reasons := []string{"unavailable", "unavailable_view_once", "decrypt_failed", "decrypt_failed_hidden"}
 	reason := 2
 	if v.IsUnavailable {
@@ -60,8 +64,10 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}
 	ctx := context.WithoutCancel(b.ctx)
 	alias := b.undecryptableAlias(ctx, chat, v.Info.Chat)
-	var exists bool
-	err := b.Store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND (chat_jid=? OR chat_jid=?))`, v.Info.ID, chat.String(), alias).Scan(&exists)
+	reader := &undecryptableReader{store: b.Store, ctx: ctx, aliases: map[string]string{chat.String(): alias}}
+	namespace, _ := server.(string)
+	entry := undecryptableEntry{id: v.Info.ID, chat: chat.String(), sender: user, server: sql.NullString{String: namespace, Valid: server != nil}, own: v.Info.IsFromMe}
+	exists, err := reader.realMessageExists(entry)
 	if err != nil {
 		b.Log.Warnf("Undecryptable original lookup failed for %s in %s: %v", v.Info.ID, chat, err)
 	} else if exists {
@@ -95,13 +101,17 @@ type undecryptableReader struct {
 	aliases map[string]string
 }
 type undecryptableEntry struct {
+	id        string
 	chat      string
 	timestamp time.Time
 	sender    string
 	server    sql.NullString
 	own       bool
 }
-type undecryptableMessageKey struct{ id, chat, alias string }
+type undecryptableMessageKey struct {
+	id, chat, alias, sender string
+	own                     bool
+}
 
 func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Context, *undecryptableReader) {
 	if reader, ok := ctx.Value(undecryptableReaderKey{}).(*undecryptableReader); ok && reader.store == s {
@@ -113,18 +123,18 @@ func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Contex
 	}
 	return context.WithValue(ctx, undecryptableReaderKey{}, reader), reader
 }
-func (r *undecryptableReader) matching(id, chat, alias string) []undecryptableEntry {
-	if !r.active || id == "" {
+func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecryptableEntry {
+	if !r.active || key.id == "" {
 		return nil
 	}
-	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, id)
+	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, key.id)
 	if err != nil {
-		r.store.undecryptableWarning("entry read", id, chat, err)
+		r.store.undecryptableWarning("entry read", key.id, key.chat, err)
 		return nil
 	}
 	var entries []undecryptableEntry
 	for rows.Next() {
-		var entry undecryptableEntry
+		entry := undecryptableEntry{id: key.id}
 		var raw any
 		if err = rows.Scan(&entry.chat, &raw, &entry.sender, &entry.server, &entry.own); err != nil {
 			break
@@ -137,53 +147,36 @@ func (r *undecryptableReader) matching(id, chat, alias string) []undecryptableEn
 	}
 	_ = rows.Close()
 	if err != nil {
-		r.store.undecryptableWarning("entry read", id, chat, err)
+		r.store.undecryptableWarning("entry read", key.id, key.chat, err)
 		return nil
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	if alias == "" {
-		alias = r.aliases[chat]
-	}
-	if alias == "" && r.store.undecryptableTwin != nil {
-		alias, err = r.store.undecryptableTwin(r.ctx, chat)
-		if err != nil {
-			r.store.undecryptableWarning("twin read", id, chat, err)
-		}
-	}
-	if alias != "" {
-		r.aliases[chat] = alias
 	}
 	matched := entries[:0]
 	for _, entry := range entries {
-		if entry.chat == chat || entry.chat == alias {
+		if r.matches(entry, key) {
 			matched = append(matched, entry)
 		}
 	}
 	return matched
 }
-func (r *undecryptableReader) original(id, chat, alias string, incoming time.Time) time.Time {
-	for _, entry := range r.matching(id, chat, alias) {
+func (r *undecryptableReader) original(key undecryptableMessageKey, incoming time.Time) time.Time {
+	for _, entry := range r.matching(key) {
 		if !entry.timestamp.IsZero() && entry.timestamp.Before(incoming) {
 			incoming = entry.timestamp
 		}
 	}
 	return incoming
 }
-func (r *undecryptableReader) clear(id, chat, alias string) {
-	for _, entry := range r.matching(id, chat, alias) {
-		if _, err := r.store.db.ExecContext(r.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=?`, id, entry.chat); err != nil {
-			r.store.undecryptableWarning("entry cleanup", id, entry.chat, err)
-		}
+func (r *undecryptableReader) clear(key undecryptableMessageKey) {
+	for _, entry := range r.matching(key) {
+		r.delete(entry)
 	}
 }
-func (b *Bridge) clearUndecryptableEntry(chat, id string) {
+func (b *Bridge) clearUndecryptableEntry(chat, id, sender string, own bool) {
 	if b.Store == nil || id == "" {
 		return
 	}
 	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
-	reader.clear(id, chat, "")
+	reader.clear(undecryptableMessageKey{id: id, chat: chat, sender: sender, own: own})
 }
 
 // A group member cannot cancel another member's recovery by naming its ID.
@@ -193,32 +186,94 @@ func (b *Bridge) clearUndecryptableRevoke(message *waE2E.Message, chat, sender s
 	if protocol == nil || protocol.GetType() != waE2E.ProtocolMessage_REVOKE {
 		return
 	}
-	id := protocol.GetKey().GetID()
-	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
-	entries := reader.matching(id, chat, "")
-	if len(entries) == 0 {
-		return
+	b.clearUndecryptableEntry(chat, protocol.GetKey().GetID(), sender, own)
+}
+
+func (r *undecryptableReader) alias(identity, hint string) string {
+	if hint != "" {
+		r.aliases[identity] = hint
+		return hint
 	}
-	user, namespace := splitSenderJID(sender)
-	server, _ := namespace.(string)
-	alias, err := b.pendingMetadataAlt(reader.ctx, sender)
+	if alias := r.aliases[identity]; alias != "" {
+		return alias
+	}
+	if r.store.undecryptableTwin == nil {
+		return ""
+	}
+	alias, err := r.store.undecryptableTwin(r.ctx, identity)
 	if err != nil {
-		b.Store.undecryptableWarning("revoke author lookup", id, chat, err)
+		r.store.undecryptableWarning("twin read", "", identity, err)
 	}
-	aliasUser, aliasNamespace := splitSenderJID(alias)
-	aliasServer, _ := aliasNamespace.(string)
-	for _, entry := range entries {
-		matches := entry.sender == user && entry.server.Valid == (namespace != nil) && entry.server.String == server
-		if alias != "" && entry.sender == aliasUser && entry.server.Valid == (aliasNamespace != nil) && entry.server.String == aliasServer {
-			matches = true
+	if alias != "" {
+		r.aliases[identity] = alias
+	}
+	return alias
+}
+
+// All time recovery and cleanup use the same chat, author and direction check.
+func (r *undecryptableReader) matches(entry undecryptableEntry, key undecryptableMessageKey) bool {
+	if entry.own != key.own {
+		return false
+	}
+	if entry.chat != key.chat && entry.chat != r.alias(key.chat, key.alias) {
+		return false
+	}
+	matchesSender := func(sender string) bool {
+		user, namespace := splitSenderJID(sender)
+		server, _ := namespace.(string)
+		return entry.sender == user && entry.server.Valid == (namespace != nil) && entry.server.String == server
+	}
+	return matchesSender(key.sender) || (key.sender != "" && matchesSender(r.alias(key.sender, "")))
+}
+func (r *undecryptableReader) delete(entry undecryptableEntry) {
+	if _, err := r.store.db.ExecContext(r.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, entry.id, entry.chat, entry.sender, entry.server, entry.own); err != nil {
+		r.store.undecryptableWarning("entry cleanup", entry.id, entry.chat, err)
+	}
+}
+func (r *undecryptableReader) realMessageExists(entry undecryptableEntry) (bool, error) {
+	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,CASE WHEN sender_server IS NULL THEN sender ELSE sender || '@' || sender_server END,is_from_me FROM messages WHERE id=?`, entry.id)
+	if err != nil {
+		return false, err
+	}
+	var keys []undecryptableMessageKey
+	for rows.Next() {
+		key := undecryptableMessageKey{id: entry.id}
+		if err = rows.Scan(&key.chat, &key.sender, &key.own); err != nil {
+			break
 		}
-		if entry.own == own && matches {
-			// Recheck the observed author in the DELETE as well as before taking the lock.
-			if _, err := b.Store.db.ExecContext(reader.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, id, entry.chat, entry.sender, entry.server, own); err != nil {
-				b.Store.undecryptableWarning("revoke cleanup", id, entry.chat, err)
-			}
+		keys = append(keys, key)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	_ = rows.Close()
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if r.matches(entry, key) {
+			return true, nil
 		}
 	}
+	return false, nil
+}
+func (r *undecryptableReader) takeOriginal(cache *originalTimestamps, key undecryptableMessageKey) (time.Time, bool) {
+	if cache == nil {
+		return time.Time{}, false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if source, ok := cache.sources[key.id]; ok {
+		user, namespace := splitSenderJID(source.sender)
+		server, valid := namespace.(string)
+		if !r.matches(undecryptableEntry{chat: source.chat, sender: user, server: sql.NullString{String: server, Valid: valid}, own: source.own}, key) {
+			return time.Time{}, false
+		}
+	}
+	stamp, ok := cache.m[key.id]
+	delete(cache.m, key.id)
+	delete(cache.sources, key.id)
+	return stamp, ok
 }
 
 type undecryptableRequests struct {
@@ -421,7 +476,8 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	var requested any
 	var eligible bool
 	var wireChat, wireSender string
-	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest,wire_chat,wire_sender FROM undecryptable_messages WHERE id=? AND chat_jid=?`, job.info.ID, job.chat).Scan(&requested, &eligible, &wireChat, &wireSender)
+	entry := undecryptableEntry{id: job.info.ID, chat: job.chat}
+	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest,wire_chat,wire_sender,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=? AND chat_jid=?`, job.info.ID, job.chat).Scan(&requested, &eligible, &wireChat, &wireSender, &entry.sender, &entry.server, &entry.own)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true
 	}
@@ -436,16 +492,14 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		b.Log.Warnf("Undecryptable recovery skipped invalid wire identity for %s in %s", job.info.ID, job.chat)
 		return true
 	}
-	alias := b.undecryptableAlias(b.ctx, chat, info.Chat)
-	var recovered bool
-	if err := b.Store.db.QueryRowContext(b.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND (chat_jid=? OR chat_jid=?))`, info.ID, job.chat, alias).Scan(&recovered); err != nil {
+	reader := &undecryptableReader{store: b.Store, ctx: b.ctx, aliases: map[string]string{job.chat: b.undecryptableAlias(b.ctx, chat, info.Chat)}}
+	recovered, err := reader.realMessageExists(entry)
+	if err != nil {
 		b.Store.undecryptableWarning("original read", info.ID, job.chat, err)
 		return false
 	}
 	if recovered {
-		if _, err := b.Store.db.ExecContext(b.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND (chat_jid=? OR chat_jid=?)`, info.ID, job.chat, alias); err != nil {
-			b.Store.undecryptableWarning("stale entry cleanup", info.ID, job.chat, err)
-		}
+		reader.delete(entry)
 		return true
 	}
 	if !b.undecryptableReady() {
@@ -590,6 +644,12 @@ func (b *Bridge) resetUndecryptableRequests() {
 	r.restore = false
 	r.refilled = time.Time{}
 	r.mu.Unlock()
+	if b.origTimes != nil {
+		b.origTimes.mu.Lock()
+		clear(b.origTimes.m)
+		clear(b.origTimes.sources)
+		b.origTimes.mu.Unlock()
+	}
 }
 func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
 	b.resetUndecryptableRequests()
