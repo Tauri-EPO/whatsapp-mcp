@@ -6383,6 +6383,7 @@ def _coverage_removed(
     identities: _RemovalIdentities | None = None,
     twins: ChatTwins = NO_CHAT_TWINS,
     chat_limit: int | None = 50,
+    raw_chat_groups: bool = False,
 ) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
     result: dict[str, Any] = {
@@ -6397,10 +6398,12 @@ def _coverage_removed(
         if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
             return result
         identities = _removal_identities(cur, clause=clause, params=params, twins=twins)
+    group_key = "chat_jid" if raw_chat_groups else "canonical"
     cur.execute(
         f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
         scoped AS (SELECT * FROM
-        (SELECT r.*, r.message_timestamp AS timestamp FROM message_removals r
+        (SELECT r.*, r.message_timestamp AS timestamp, COALESCE(identity.canonical, r.chat_jid) AS canonical
+              FROM message_removals r LEFT JOIN aliases identity ON identity.jid=r.chat_jid
               WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND
                 (live.chat_jid=r.chat_jid OR live.chat_jid IN
                   (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
@@ -6408,7 +6411,7 @@ def _coverage_removed(
         WHERE {clause})
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
-        (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
+        (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
         (json.dumps(identities.canonical), *params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last in cur.fetchall():
@@ -6532,6 +6535,7 @@ def _coverage_by_chat(
             [*window_params, *page_aliases, *policy_params],
             identities=identities,
             chat_limit=None,
+            raw_chat_groups=True,
         )["by_chat"]
     items = []
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:

@@ -699,6 +699,21 @@ def test_removal_identity_restoration_matrix(identity_archive, removed_chat, liv
     assert whatsapp.coverage()["removed"]["messages"] == 0
 
 
+@pytest.mark.parametrize("removed_chat", IDENTITY_SPELLINGS)
+def test_removal_identity_grouping_matrix(identity_archive, removed_chat):
+    with identity_archive.messages() as conn:
+        conn.execute("INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+    assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
+
+
+def test_removal_identity_groups_all_spellings_once(identity_archive):
+    with identity_archive.messages() as conn:
+        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')", [(f"gone-{i}", jid) for i, jid in enumerate(IDENTITY_SPELLINGS)])
+    removed = whatsapp.coverage()["removed"]
+    assert removed["by_chat"] == {IDENTITY_SPELLINGS[1]: 3} and not removed["truncated"]
+    assert next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == IDENTITY_SPELLINGS[1])["removed"] == 3
+
+
 def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypatch):
     from tests.conftest import BOB_LID
 

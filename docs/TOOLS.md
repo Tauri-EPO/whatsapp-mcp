@@ -492,7 +492,8 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 `removed` reports locally removed messages still absent from the archive: `messages`,
 `first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,
 `delete_for_me`, `orphan`). Each `by_chat` item also has a `removed` count.
-`removed.by_chat` maps chat JIDs to counts, largest first, capped at 50 with
+`removed.by_chat` maps canonical conversation JIDs to counts, combining phone,
+LID and ninth-digit spellings before ranking people, largest first, capped at 50 with
 `removed.truncated` for overflow. This includes chats completely emptied by
 local cleanup, even when their chat row no longer exists in the per-chat queue.
 The same chat policy and message-time bounds apply; a row stored again is excluded.
