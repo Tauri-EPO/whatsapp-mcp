@@ -31,11 +31,20 @@ import (
 
 const fakeWebhookSecret = "0123456789abcdef-Fake-Webhook-Secret"
 
-// webhookSettle is the ceiling of every "wait until the worker got there"
-// loop in this file. Each loop leaves as soon as its condition holds, so the
-// value only matters when a test is broken; one second was reached by a
-// cancelled round trip under the race detector on a loaded runner (#909).
+// webhookSettle is the ceiling of the waits in this file for something that
+// must happen. Each wait ends as soon as its condition holds, so the value
+// only matters when a test is broken; one second was reached under the race
+// detector on a loaded runner (#909). Two kinds of wait do not use it: the
+// absence window in TestRuntimeWebhookQueueBoundAndDeleteCancels (20 ms in
+// which a deleted generation must deliver nothing), and the two cancellation
+// tests, which use webhookAbortWindow.
 const webhookSettle = 30 * time.Second
+
+// webhookAbortWindow bounds a wait for a cancelled in-flight delivery,
+// counted from the moment the receiver saw the request. It has to stay below
+// the client's own 5 s ResponseHeaderTimeout: a request that returns later
+// than that may have timed out by itself instead of being cancelled.
+const webhookAbortWindow = 4 * time.Second
 
 func TestRuntimeWebhookConfigurationLog(t *testing.T) {
 	b, server, destination, _, logger := runtimeWebhookFixture(t, nil)
@@ -329,7 +338,7 @@ func TestRuntimeWebhookConnectionSharesQueueAndDebounce(t *testing.T) {
 	b.notifyConnection("disconnected", "transport_lost", false, false)
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("no debounce")
 	}
 	b.notifyConnection("connected", "authenticated", true, false)
@@ -491,7 +500,7 @@ func receiveWebhook(t *testing.T, receipts <-chan signedWebhookReceipt) signedWe
 	select {
 	case r := <-receipts:
 		return r
-	case <-time.After(3 * time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("no runtime delivery")
 		return signedWebhookReceipt{}
 	}
@@ -891,6 +900,7 @@ func TestRuntimeWebhookQueueBoundAndDeleteCancels(t *testing.T) {
 	if s := rw.snapshot(); s.Enabled || s.Queued != 0 {
 		t.Fatalf("deleted state=%+v", s)
 	}
+	// An absence window: nothing may arrive. It must not become webhookSettle.
 	select {
 	case <-receipts:
 		t.Fatal("deleted generation delivered")
@@ -1034,7 +1044,7 @@ func TestRuntimeWebhookFailureLimitConcurrentTestAndQueue(t *testing.T) {
 		go func() { defer close(done); webhookOperatorRequest(t, server, "POST", "/operator/v1/webhook/test", "") }()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(webhookSettle):
 			t.Fatal("failure-limit deadlock")
 		}
 		waitWebhookDrop(t, b.RuntimeWebhook)
@@ -1177,12 +1187,13 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); _, _ = rw.attempt(ctx, g, d) }()
 			_ = receiveWebhook(t, receipts)
+			received := time.Now()
 			if !deadline {
 				cancel()
 			}
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(time.Until(received.Add(webhookAbortWindow))):
 				t.Fatal("attempt did not cancel")
 			}
 			if s := rw.snapshot(); s.Failures != 0 || !s.Enabled || s.Reason != "" {
@@ -1222,7 +1233,7 @@ func TestRuntimeWebhookReviewFailureCountsEventsAndPermanent4xx(t *testing.T) {
 
 func waitWebhookDrop(t *testing.T, rw *runtimeWebhook) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for rw.snapshot().Dropped == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -1522,7 +1533,7 @@ func TestRuntimeWebhookReviewReenableKeepsAdmissionAuthorization(t *testing.T) {
 	rw.mu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("admission blocked")
 	}
 	rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text", Text: "authorized FIFO barrier"}, true)
@@ -1680,6 +1691,9 @@ func TestRuntimeWebhookRound2PolicyAndDropLogRate(t *testing.T) {
 				for len(g.queue) != 0 && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
+				if len(g.queue) != 0 {
+					t.Fatal("worker did not dequeue first delivery")
+				}
 				for range 256 {
 					rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 				}
@@ -1739,6 +1753,7 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 			rw := b.RuntimeWebhook
 			rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 			_ = receiveWebhook(t, receipts)
+			received := time.Now()
 			for range 10 {
 				rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 			}
@@ -1749,7 +1764,10 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 					t.Fatalf("delete=%d", code)
 				}
 			}
-			deadline := time.Now().Add(webhookSettle)
+			// The eleventh loss is the in-flight delivery. It has to be
+			// counted because the reconfiguration cancelled it, not because
+			// the client's own timeout ended it seconds later.
+			deadline := received.Add(webhookAbortWindow)
 			for rw.dropped.Load() < 11 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
@@ -2078,7 +2096,7 @@ func TestRuntimeStorageBackgroundTickWithoutPolling(t *testing.T) {
 	b.startStorageWarnings()
 	select {
 	case <-measured:
-	case <-time.After(3 * time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("startup warning sample absent")
 	}
 	if err := b.StoreRoot.WriteFile("warning-fixture", bytes.Repeat([]byte("x"), 2000), 0600); err != nil {
@@ -2090,7 +2108,7 @@ func TestRuntimeStorageBackgroundTickWithoutPolling(t *testing.T) {
 	b.storeStats.mu.Unlock()
 	select {
 	case ticks <- firstTick:
-	case <-time.After(3 * time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("background tick not consumed")
 	}
 	seen := map[string]bool{}
@@ -2123,7 +2141,7 @@ func TestRuntimeStorageSamplerStopsBeforeStoreClose(t *testing.T) {
 	b.startStorageWarnings()
 	select {
 	case <-entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("sampler did not start")
 	}
 	b.Shutdown(time.Second)
@@ -2131,7 +2149,7 @@ func TestRuntimeStorageSamplerStopsBeforeStoreClose(t *testing.T) {
 	go func() { b.storageWarningLoop.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("sampler survived shutdown")
 	}
 	b.startStorageWarnings() // Shutdown seals admission: this must be a no-op.
