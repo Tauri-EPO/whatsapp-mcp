@@ -538,6 +538,42 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptablePhoneStubRetainsEvidence(t *testing.T) {
+	for _, resend := range []bool{false, true} {
+		for _, kind := range []string{"nil", "empty", "control", "real"} {
+			t.Run(fmt.Sprintf("resend=%t/%s", resend, kind), func(t *testing.T) {
+				b, _ := unreadableBridge(t, &mockLIDStore{})
+				chat := types.NewJID("5511999999999", types.DefaultUserServer)
+				stamp := time.Now().Truncate(time.Second)
+				info := unreadableInfo("stub", chat, stamp)
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+				var payload *waE2E.Message
+				switch kind {
+				case "empty":
+					payload = &waE2E.Message{}
+				case "control":
+					payload = &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_EPHEMERAL_SETTING.Enum()}}
+				case "real":
+					payload = &waE2E.Message{Conversation: proto.String("readable")}
+				}
+				wireTimestamp := uint64(stamp.Add(time.Minute).Unix()) //nolint:gosec // positive fixture timestamp
+				event, err := b.currentClient().ParseWebMessage(types.EmptyJID, &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID), RemoteJID: proto.String(chat.String())}, MessageTimestamp: proto.Uint64(wireTimestamp), Message: payload})
+				if err != nil {
+					t.Fatal("SDK could not parse placeholder response", err)
+				}
+				if resend {
+					event.UnavailableRequestID = "phone-request"
+				}
+				b.handleMessage(event)
+				retained := resend && kind != "real"
+				if (unreadableCount(t, b.Store) == 1) != retained {
+					t.Fatal("unexpected stub/control cleanup", resend, kind)
+				}
+			})
+		}
+	}
+}
+
 func TestUndecryptableLogoutCleanupCannotPreventSessionWipe(t *testing.T) {
 	b := newSettingsBridge(t)
 	rec := installRecordingLogger(t)

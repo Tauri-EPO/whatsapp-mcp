@@ -188,6 +188,11 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))
 		msgTimestamp = orig
 	}
+	clearUnstoredEntry := func() {
+		if msg.UnavailableRequestID == "" {
+			b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+		}
+	}
 
 	// storeRow writes one row of this message together with what it needs and
 	// implies: the chat row it references (and that row's name) before, the
@@ -222,7 +227,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	updateChatEphemeralSettingsFromProtocolMessage(messageStore, chatJID, msg.Message, msg.Info.Timestamp.Unix(), logger)
 	b.handleMessageRevoke(msg.Message, chatJID, msg.Info.Timestamp.Unix())
-	b.clearUndecryptableRevoke(msg.Message, chatJID, storedSenderJID, msg.Info.IsFromMe)
+	if msg.UnavailableRequestID == "" {
+		b.clearUndecryptableRevoke(msg.Message, chatJID, storedSenderJID, msg.Info.IsFromMe)
+	}
 
 	// Backfill ephemeral state from any regular message's ContextInfo.
 	// EPHEMERAL_SETTING ProtocolMessages and GroupInfo events only fire on
@@ -240,7 +247,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// poll's ID in `filename` (same convention as reactions). See polls.go.
 	if handled, pollID, voteContent := b.handlePollVote(context.Background(), msg, chatJID, sender, msgTimestamp); handled {
 		if voteContent == "" {
-			defer b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+			defer clearUnstoredEntry()
 		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 		if voteContent != "" {
@@ -251,7 +258,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			})
 		}
 		if rowConsumed {
-			b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+			clearUnstoredEntry()
 		}
 		return
 	}
@@ -265,7 +272,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	if reaction := msg.Message.GetReactionMessage(); reaction != nil {
 		defer func() {
 			if rowConsumed || reaction.GetKey().GetID() == "" {
-				b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+				clearUnstoredEntry()
 			}
 		}()
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
@@ -330,7 +337,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	if ex.edit != nil || ex.empty() {
 		protocol := ex.inner.GetProtocolMessage()
 		if protocol.GetType() != waE2E.ProtocolMessage_REVOKE || protocol.GetKey().GetID() != msg.Info.ID {
-			defer b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+			defer clearUnstoredEntry()
 		}
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 	}
@@ -408,7 +415,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// If the live-location ownership check cannot commit, withhold effects too:
 	// an unverified known key must not escape as an unstored webhook message.
 	if rowConsumed {
-		b.clearUndecryptableEntry(chatJID, msg.Info.ID, storedSenderJID, msg.Info.IsFromMe)
+		clearUnstoredEntry()
 	}
 	if ex.edit != nil || rowConsumed || (!stored && ex.location != nil && ex.location.Live) {
 		return
