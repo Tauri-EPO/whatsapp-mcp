@@ -930,6 +930,9 @@ func TestPhoneDeletedLateRowsReplayed(t *testing.T) {
 				if b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneClearChat.Load()+b.metrics.phoneDeleteChat.Load() != 1 {
 					t.Fatal("replay counted observation again")
 				}
+				if kind != "delete_for_me" && strings.Contains(log.String(), "message_id=") {
+					t.Fatal("chat replay logged message ID", log.String())
+				}
 			})
 		}
 	}

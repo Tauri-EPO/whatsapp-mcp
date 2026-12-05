@@ -460,8 +460,10 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 		return false, err
 	}
 	if completed {
-		if v.fullSync || v.kind == "delete_for_me" {
+		if v.kind == "delete_for_me" {
 			b.Log.Debugf("Phone removal complete: kind=%s chat=%s wire_chat=%s message_id=%s marked=%d", v.kind, v.chat, v.wireChat, v.id, marked)
+		} else if v.fullSync {
+			b.Log.Debugf("Phone removal complete: kind=%s chat=%s wire_chat=%s marked=%d", v.kind, v.chat, v.wireChat, marked)
 		} else {
 			b.Log.Infof("Phone removal complete: kind=%s chat=%s wire_chat=%s marked=%d", v.kind, v.chat, v.wireChat, marked)
 		}
