@@ -536,6 +536,32 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableRequestStampKeepsReplacementAuthorPending(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("120363000000000001", types.GroupServer)
+	info := unreadableInfo("inflight-author", chat, time.Now())
+	info.Sender = types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	b.sessionReady = func() bool { return true }
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error {
+		if _, err := b.Store.db.Exec(`DELETE FROM undecryptable_messages WHERE id=?`, info.ID); err != nil {
+			return err
+		}
+		other := info
+		other.Sender = types.NewJID("123456789", types.DefaultUserServer)
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: other})
+		return nil
+	}
+	job := undecryptableRequest{info: info, chat: chat.String()}
+	if !b.requestUndecryptable(&job) {
+		t.Fatal("sent request did not settle")
+	}
+	var requested any
+	if err := b.Store.db.QueryRow(`SELECT requested_at FROM undecryptable_messages WHERE id=?`, info.ID).Scan(&requested); err != nil || requested != nil {
+		t.Fatal("different author's evidence was stamped", requested, err)
+	}
+}
+
 func TestUndecryptableEntryWriteIsNotMessageLoss(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		t.Run(fmt.Sprint(busy), func(t *testing.T) {

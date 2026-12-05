@@ -636,6 +636,8 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	if !b.undecryptableReady() {
 		return false
 	}
+	info.IsFromMe = entry.own
+	job.info = info
 	send := b.UnavailableRequest
 	if send == nil {
 		send = func(ctx context.Context, info types.MessageInfo) error {
@@ -665,7 +667,7 @@ func undecryptableWireInfo(info types.MessageInfo, chatRaw, senderRaw string) (t
 	return info, true
 }
 func (b *Bridge) recordUndecryptableRequest(job *undecryptableRequest) bool {
-	_, err := b.Store.db.ExecContext(context.WithoutCancel(b.ctx), `UPDATE undecryptable_messages SET requested_at=? WHERE id=? AND chat_jid=? AND requested_at IS NULL`, dbTime(job.sentAt), job.info.ID, job.chat)
+	_, err := b.Store.db.ExecContext(context.WithoutCancel(b.ctx), `UPDATE undecryptable_messages SET requested_at=? WHERE id=? AND chat_jid=? AND wire_chat=? AND wire_sender=? AND is_from_me=? AND requested_at IS NULL`, dbTime(job.sentAt), job.info.ID, job.chat, job.info.Chat.String(), job.info.Sender.String(), job.info.IsFromMe)
 	if err != nil {
 		b.Store.undecryptableWarning("request stamp", job.info.ID, job.chat, err)
 	}
