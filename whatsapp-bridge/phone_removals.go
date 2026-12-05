@@ -347,7 +347,11 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string,
 		}
 	}
 
-	if b.Store == nil || v.at.IsZero() || (kind != "delete_for_me" && v.bound.IsZero()) {
+ b.queuePhoneRemovalMark(v)
+}
+
+func (b *Bridge) queuePhoneRemovalMark(v phoneRemovalObservation) {
+ if b.Store == nil || v.at.IsZero() || (v.kind != "delete_for_me" && v.bound.IsZero()) {
 		return
 	}
 	if v.wireChat.IsEmpty() {
@@ -357,7 +361,8 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string,
 		if b.metrics != nil {
 			b.metrics.storeFailures.Add(1)
 		}
-		b.Log.Warnf("Phone removal mark was not queued: kind=%s chat=%s: %v", kind, chat, err)
+		b.Log.Errorf("Phone removal mark was not queued: kind=%s chat=%s: %v",v.kind,v.chat,err)
+        if v.kind=="delete_for_me" {b.Log.Debugf("Phone removal mark lost: kind=%s chat=%s message_id=%s",v.kind,v.chat,v.id)}
 		return
 	}
 	b.startPhoneRemovalWorker()

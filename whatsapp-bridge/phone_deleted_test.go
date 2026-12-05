@@ -735,7 +735,7 @@ func TestPhoneDeletedAdmissionBusyIsObserved(t *testing.T) {
 	}
 	b.storeRetryWait = func(time.Duration) bool { t.Error("event dispatch slept in retry"); return false }
 	b.handleEvent(&events.ClearChat{JID: types.NewJID("222", types.DefaultUserServer), Timestamp: time.Now()}, nil)
-	if b.metrics.phoneClearChat.Load() != 1 || b.metrics.storeFailures.Load() != 1 || !strings.Contains(log.String(), "mark was not queued") || strings.Contains(log.String(), "complete:") {
+	if b.metrics.phoneClearChat.Load() != 1 || b.metrics.storeFailures.Load() != 1 || !strings.Contains(log.String(), "[ERROR] Phone removal mark was not queued") || strings.Contains(log.String(), "complete:") {
 		t.Fatal(log.String())
 	}
 	if err := tx.Rollback(); err != nil {
@@ -1120,4 +1120,18 @@ func TestPhoneDeletedPendingSchemaUpgrade(t *testing.T) {
 	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=1 AND expires_at IS NOT NULL").Scan(&retained); err != nil || retained != 1 {
 		t.Fatal(retained, err)
 	}
+}
+
+func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
+ t.Setenv(storeDirEnv,t.TempDir());ms,err:=NewMessageStore();if err!=nil {t.Fatal(err)}
+ defer func(){_=ms.Close()}()
+ log:=&recordingLogger{};b:=testBridge(t,nil,ms,log)
+ other,err:=openMessagesDB(storePath("messages.db"));if err!=nil {t.Fatal(err)}
+ defer func(){_=other.Close()}()
+ tx,err:=other.Begin();if err!=nil {t.Fatal(err)};defer func(){_=tx.Rollback()}()
+ if _,err=tx.Exec("INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')");err!=nil {t.Fatal(err)}
+ b.handleEvent(&events.DeleteForMe{ChatJID:types.NewJID("222",types.DefaultUserServer),MessageID:"PRIVATE-ID",Timestamp:time.Now()},nil)
+ if !strings.Contains(log.String(),"[ERROR] Phone removal mark was not queued")||!strings.Contains(log.String(),"[DEBUG] Phone removal mark lost:"){t.Fatal(log.String())}
+ for _,line:=range strings.Split(log.String(),"\n") {if !strings.Contains(line,"[DEBUG]")&&strings.Contains(line,"PRIVATE-ID"){t.Fatal(line)}}
+ if b.metrics.storeFailures.Load()!=1||b.metrics.phoneDeleteForMe.Load()!=1 {t.Fatal("loss/observation counts",log.String())}
 }
