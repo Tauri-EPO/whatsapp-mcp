@@ -285,7 +285,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if reactedToID != "" {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
-				return messageStore.Batch(func(batch *messageBatch) error {
+				return messageStore.BatchContext(writeCtx, func(batch *messageBatch) error {
 					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true}
 					var err error
 					rowConsumed, err = persistMessageResult(batch, msg.Info.ID, chatJID, storedSenderJID, msgTimestamp, msg.Info.IsFromMe, ex, false, logger)

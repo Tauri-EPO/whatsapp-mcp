@@ -759,19 +759,27 @@ func TestUndecryptableFailedAccountCleanupBlocksRestore(t *testing.T) {
 }
 
 func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
-	b, rec := unreadableBridge(t, &mockLIDStore{})
-	chat := types.NewJID("5511999999999", types.DefaultUserServer)
-	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
-	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("point", chat, stamp)})
-	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,observed_at) VALUES('unrelated',?,'','not-a-bool',?,'decrypt_failed',0,?)`, chat.String(), dbTime(stamp), dbTime(stamp)); err != nil {
-		t.Fatal(err)
-	}
-	b.origTimes = newOriginalTimestamps()
-	info := unreadableInfo("point", chat, stamp.Add(time.Hour))
-	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("readable")}})
-	var raw any
-	if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id='point'`).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || unreadableCount(t, b.Store) != 1 || strings.Contains(rec.String(), "entry read failed") {
-		t.Fatal(raw, err, rec.String())
+	for _, reaction := range []bool{false, true} {
+		t.Run(fmt.Sprint(reaction), func(t *testing.T) {
+			b, rec := unreadableBridge(t, &mockLIDStore{})
+			chat := types.NewJID("5511999999999", types.DefaultUserServer)
+			stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("point", chat, stamp)})
+			if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,observed_at) VALUES('unrelated',?,'','not-a-bool',?,'decrypt_failed',0,?)`, chat.String(), dbTime(stamp), dbTime(stamp)); err != nil {
+				t.Fatal(err)
+			}
+			b.origTimes = newOriginalTimestamps()
+			info := unreadableInfo("point", chat, stamp.Add(time.Hour))
+			payload := &waE2E.Message{Conversation: proto.String("readable")}
+			if reaction {
+				payload = &waE2E.Message{ReactionMessage: &waE2E.ReactionMessage{Key: &waCommon.MessageKey{ID: proto.String("target")}, Text: proto.String("👍")}}
+			}
+			b.handleMessage(&events.Message{Info: info, Message: payload})
+			var raw any
+			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id='point'`).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || unreadableCount(t, b.Store) != 1 || strings.Contains(rec.String(), "entry read failed") {
+				t.Fatal(raw, err, rec.String())
+			}
+		})
 	}
 }
 
