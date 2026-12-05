@@ -60,18 +60,22 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}
 	senderUser, senderServer := splitSenderJID(storedSender(sender))
 	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
+	var inserted int64
 	if !b.storeLive("undecryptable marker", v.Info.ID, chat.String(), func() error {
 		if err := b.Store.EnsureChat(chat.String(), name); err != nil {
 			return err
 		}
-		_, err := b.Store.db.Exec(`INSERT INTO messages (id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type)
+		result, err := b.Store.db.Exec(`INSERT INTO messages (id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type)
 			VALUES (?, ?, ?, ?, '', ?, ?, 'undecryptable') ON CONFLICT(id, chat_jid) DO NOTHING`, v.Info.ID, chat.String(), senderUser, senderServer, dbTime(v.Info.Timestamp), v.Info.IsFromMe)
+		if err != nil { return err }; inserted, err = result.RowsAffected()
 		return err
 	}) {
 		return
 	}
+	if inserted == 1 {
 	if err := b.Store.StoreChat(chat.String(), "", v.Info.Timestamp); err != nil {
 		b.Log.Warnf("Failed marker chat time update for %s", chat)
+	}
 	}
 	if v.UnavailableType != "view_once" {
 		b.queueUndecryptableRequest(v.Info, chat.String())

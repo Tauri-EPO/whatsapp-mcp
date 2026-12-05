@@ -270,3 +270,15 @@ func TestUndecryptableSenderNamespace(t *testing.T) {
 		if gotUser != user || (namespace == nil && gotServer.Valid) || (namespace != nil && gotServer.String != namespace) { t.Fatalf("namespace %q %v",gotUser,gotServer) }
 	}
 }
+
+func TestUndecryptableDuplicateDoesNotAdvanceChat(t *testing.T) {
+	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	phone := types.NewJID("5511999999999",types.DefaultUserServer)
+	stamp := time.Now().Truncate(time.Second)
+	info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:phone},ID:"duplicate",Timestamp:stamp}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	info.Timestamp = stamp.Add(time.Hour)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	var raw any
+	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+}
