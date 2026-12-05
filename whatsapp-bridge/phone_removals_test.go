@@ -32,6 +32,26 @@ func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
 	}
 }
 
+func TestOwnRemovalKeysClearedAcrossSessions(t *testing.T) {
+	for _, transition := range []string{"logged_out", "client_replacement"} {
+		t.Run(transition, func(t *testing.T) {
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+			chat := types.NewJID("222", types.DefaultUserServer)
+			key := phoneRemovalKey{"delete_chat", chat.String(), ""}
+			b.rememberOwnRemoval(key, time.Now(), false)
+			if transition == "logged_out" {
+				b.handleEvent(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut}, nil)
+			} else {
+				b.installClient(newTestClient(nil), true, make(chan bool, 1))
+			}
+			b.recordPhoneRemoval(key.kind, chat, key.id, false)
+			if b.metrics.phoneDeleteChat.Load() != 1 {
+				t.Fatal("previous session swallowed a phone removal")
+			}
+		})
+	}
+}
+
 func TestAppStateDisconnectedBeforeSendIsDefinite(t *testing.T) {
 	for _, endpoint := range []string{"archive_chat", "label_chat", "delete_chat", "delete_for_me"} {
 		t.Run(endpoint, func(t *testing.T) {

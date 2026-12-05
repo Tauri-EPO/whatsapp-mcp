@@ -72,6 +72,12 @@ func (b *Bridge) pruneOwnRemovals(now time.Time) {
 	}
 }
 
+func (b *Bridge) clearOwnRemovals() {
+	b.ownRemovalMu.Lock()
+	defer b.ownRemovalMu.Unlock()
+	b.ownRemovals = nil
+}
+
 func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending bool) {
 	b.ownRemovalMu.Lock()
 	defer b.ownRemovalMu.Unlock()

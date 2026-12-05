@@ -748,6 +748,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			return
 		}
 		b.recipientNumbers.clear()
+		b.clearOwnRemovals()
 		code := int(v.Reason)
 		if !v.OnConnect && code == 0 {
 			code = 401
