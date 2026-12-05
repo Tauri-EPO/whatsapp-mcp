@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path"
@@ -349,7 +350,7 @@ func TestRelocateLIDMediaResumesAfterCancellationOrFailure(t *testing.T) {
 					cancel()
 				}
 				return err
-			})
+			}, nil)
 			want := 2
 			if cancelRun {
 				want = 1
@@ -364,6 +365,51 @@ func TestRelocateLIDMediaResumesAfterCancellationOrFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestRelocateLIDMediaFinishesListingBeforeRenames(t *testing.T) {
+	b, _, row, _ := relocationFixture(t)
+	for i := range 259 {
+		id := fmt.Sprintf("PAGE_%03d", i)
+		if err := b.Store.StoreMessage(storedMessage{ID: id, ChatJID: relocatePhone, MediaType: "image", Timestamp: row.Timestamp}); err != nil {
+			t.Fatal(err)
+		}
+		relocationWrite(t, b, relocateLID, mediaFileName("image", row.Timestamp, id, ""), id)
+	}
+	renamed, listingClosed := 0, false
+	list := func(ctx context.Context, root *os.Root, visit func(fs.DirEntry) error) error {
+		if filepath.Base(root.Name()) != relocateLID {
+			return eachMediaDirEntry(ctx, root, visit)
+		}
+		var entries []fs.DirEntry
+		if err := eachMediaDirEntry(ctx, root, func(entry fs.DirEntry) error { entries = append(entries, entry); return nil }); err != nil {
+			return err
+		}
+		defer func() { listingClosed = true }()
+		for i, entry := range entries {
+			// Simulate a filesystem that drops the next page after removals.
+			if i == 256 && renamed > 0 {
+				return nil
+			}
+			if err := visit(entry); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	counts := b.relocateLIDMediaUsing(t.Context(), func(from, to string) error {
+		if !listingClosed {
+			t.Fatal("rename ran while the directory listing was still open")
+		}
+		renamed++
+		return b.StoreRoot.Rename(from, to)
+	}, list)
+	if counts.Moved != 260 || renamed != 260 || counts.Failures != 0 {
+		t.Fatal(counts, renamed)
+	}
+	if _, err := b.StoreRoot.Lstat(relocateLID); !os.IsNotExist(err) {
+		t.Fatal("owned files were skipped", err)
 	}
 }
 
