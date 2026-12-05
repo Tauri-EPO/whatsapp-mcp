@@ -705,18 +705,18 @@ func (b *Bridge) undecryptableReady() bool {
 }
 
 func (b *Bridge) undecryptablePolicyAllowed(chat, wire types.JID) (toolAllowed, chatAllowed bool, err error) {
-	if b.ReadOnly.enabled || !b.Tools.allowsTool("request_history") {
-		return false, true, nil
-	}
+	toolAllowed = !b.ReadOnly.enabled && b.Tools.allowsTool("request_history")
 	if b.RuntimeDefaults == nil {
-		return true, b.webhookIdentityAllowed(b.Policy.effective(b.ctx), chat, wire), nil
+		chatAllowed = b.webhookIdentityAllowed(b.Policy.effective(b.ctx), chat, wire)
+		return toolAllowed && chatAllowed, chatAllowed, nil
 	}
 	snapshot, err := b.settingsSnapshot(b.ctx)
 	if err != nil {
 		b.warnUndecryptable("Undecryptable recovery policy lookup failed; pending requests will retry: %v", err)
 		return false, false, err
 	}
-	return snapshot.policy.allowsTool("request_history"), b.webhookIdentityAllowed(snapshot.chats, chat, wire), nil
+	chatAllowed = b.webhookIdentityAllowed(snapshot.chats, chat, wire)
+	return toolAllowed && chatAllowed && snapshot.policy.allowsTool("request_history"), chatAllowed, nil
 }
 func (b *Bridge) warnUndecryptable(format string, args ...any) {
 	b.settingsWarnMu.Lock()

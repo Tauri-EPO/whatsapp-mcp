@@ -1631,6 +1631,39 @@ func TestUndecryptableRecoveryPolicy(t *testing.T) {
 	}
 }
 
+func TestUndecryptableOutsideChatNeverCountsToolPolicy(t *testing.T) {
+	for _, runtime := range []bool{false, true} {
+		for _, mode := range []string{"writable", "read-only", "tool-denied"} {
+			t.Run(fmt.Sprintf("runtime=%t/%s", runtime, mode), func(t *testing.T) {
+				var b *Bridge
+				if runtime {
+					b = newSettingsBridge(t)
+					b.RuntimeDefaults["chats.allowed"] = runtimeSetting{Value: []string{"120363000000000001@g.us"}}
+				} else {
+					b, _ = unreadableBridge(t, &mockLIDStore{})
+					b.Policy = chatPolicyHandle{resolve: func() chatPolicy { return parseChatPolicy("120363000000000001@g.us") }}
+				}
+				b.UndecryptableDelay = time.Hour
+				b.ReadOnly.enabled = mode == "read-only"
+				if mode == "tool-denied" {
+					b.Tools = toolPolicy{deny: map[string]bool{"request_history": true}}
+				}
+				chat := types.NewJID("5511999999999", types.DefaultUserServer)
+				info := unreadableInfo("outside-chat", chat, time.Now())
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+				job := undecryptableRequest{info: info, chat: chat.String()}
+				settled := b.requestUndecryptable(&job)
+				b.undecryptableRequests.mu.Lock()
+				queued := len(b.undecryptableRequests.jobs)
+				b.undecryptableRequests.mu.Unlock()
+				if !settled || queued != 0 || b.metrics.undecryptableRequests[5].Load() != 0 || unreadableCount(t, b.Store) != 1 {
+					t.Fatal("outside chat counted as tool refusal", settled, queued, b.metrics.undecryptableRequests[5].Load())
+				}
+			})
+		}
+	}
+}
+
 func TestUndecryptableChatDeleteClearsAliasesUpToAnchor(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	phone := types.NewJID("5511999999999", types.DefaultUserServer)
