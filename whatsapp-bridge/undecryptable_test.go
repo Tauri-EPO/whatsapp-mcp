@@ -78,7 +78,7 @@ func TestUndecryptableRequests(t *testing.T) {
 			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			phone := types.NewJID("5511999999999", types.DefaultUserServer)
 			info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "request", Timestamp: time.Now()}
-			b.Connected = func() bool { return mode != "disconnected" }
+			b.Connected = func() bool { return mode != "disconnected" }; b.sessionReady=b.Connected
 			b.UndecryptableDelay = time.Hour // explicitly invoke the post-delay check below
 			calls := 0
 			b.UnavailableRequest = func(_ context.Context, got types.MessageInfo) error {
@@ -139,7 +139,7 @@ func TestUndecryptableRequests(t *testing.T) {
 
 func TestUndecryptableDelayedRequest(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
-	b.Connected = func() bool { return true }
+	b.Connected = func() bool { return true }; b.sessionReady=b.Connected
 	b.ReadOnly = readOnlyPolicy{enabled: true}
 	b.UndecryptableDelay = time.Nanosecond
 	sent := make(chan struct{}, 1)
@@ -155,7 +155,7 @@ func TestUndecryptableDelayedRequest(t *testing.T) {
 
 func TestUndecryptableBurstAndFixedMetrics(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
-	b.Connected = func() bool { return true }
+	b.Connected = func() bool { return true }; b.sessionReady=b.Connected
 	b.UndecryptableDelay = time.Hour
 	calls := 0
 	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
@@ -332,7 +332,7 @@ func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
 			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			var connected atomic.Bool
 			connected.Store(refusal != "offline")
-			b.Connected = connected.Load
+			b.Connected = connected.Load; b.sessionReady=connected.Load
 			b.UndecryptableDelay = -time.Second
 			waiting := make(chan struct{}, 1)
 			resume := make(chan struct{})

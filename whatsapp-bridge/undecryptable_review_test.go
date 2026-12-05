@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -41,4 +42,19 @@ func TestUndecryptableDeniedChatDoesNotQueue(t *testing.T) {
 	chat:=types.NewJID("5511999999999",types.DefaultUserServer)
 	b.handleUndecryptable(&events.UndecryptableMessage{Info:types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"denied",Timestamp:time.Now()}})
 	if !b.isUndecryptable(chat.String(),"denied") || len(b.undecryptableRequests.jobs)!=0 {t.Fatal("denied chat must archive without taking a queue slot")}
+}
+
+func TestUndecryptableAuthenticatedSendRetries(t *testing.T) {
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	b.UndecryptableDelay=time.Hour
+	chat:=types.NewJID("5511999999999",types.DefaultUserServer)
+	info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"transient",Timestamp:time.Now()}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	calls:=0; b.UnavailableRequest=func(context.Context,types.MessageInfo)error {calls++;if calls==1{return errors.New("transient")};return nil}
+	b.Connected=func()bool{return true}; b.sessionReady=func()bool{return false}
+	if done,_:=b.requestUndecryptable(info,chat.String());done || calls!=0 {t.Fatal("socket alone admitted send")}
+	b.sessionReady=func()bool{return true}
+	if done,_:=b.requestUndecryptable(info,chat.String());done {t.Fatal("failed attempt settled")}
+	if done,sent:=b.requestUndecryptable(info,chat.String());!done || !sent || calls!=2 {t.Fatal("transient failure not retried")}
+	if b.metrics.undecryptableRequests[1].Load()!=1 || b.undecryptableRequests.tokens>3.01 {t.Fatal("failed attempts must count and spend their token")}
 }

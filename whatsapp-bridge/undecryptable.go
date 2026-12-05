@@ -244,7 +244,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) (fini
 	if !marker {
 		return true,false
 	}
-	if !b.Connected() {
+	if !b.undecryptableReady() {
 		return false,false
 	}
 	r := &b.undecryptableRequests
@@ -277,7 +277,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) (fini
 	}
 	if err := send(ctx, info); err != nil {
 		b.metrics.undecryptableRequests[1].Add(1)
- return true,false
+ return false,false
 	} else {
 		b.metrics.undecryptableRequests[0].Add(1)
 	}
@@ -325,4 +325,8 @@ func (b *Bridge) storeMarkerChatTime(chat string, stamp time.Time) {
 	if err := b.retryBusy(func() error { return b.Store.StoreChat(chat, "", stamp) }); err != nil {
 		b.Log.Warnf("Failed marker chat time update for %s: %v", chat, err)
 	}
+}
+
+func (b *Bridge) undecryptableReady() bool {
+ if b.sessionReady!=nil { return b.sessionReady() }; client:=b.currentClient(); return client!=nil && client.IsConnected() && client.IsLoggedIn()
 }
