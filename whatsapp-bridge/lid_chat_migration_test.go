@@ -19,6 +19,7 @@ func TestLIDCollisionMerge(t *testing.T) {
 		{"complete", "phone text", "phone key", false, 0},
 		{"credential_stub", "", "phone key", false, 0},
 		{"edited", "", "phone key", true, 0},
+{"edited_empty_stub", "", "", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := newTestMessageStore(t)
