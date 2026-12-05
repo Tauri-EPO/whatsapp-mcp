@@ -92,6 +92,17 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 	if b.removalEcho(phoneRemovalKey{"delete_chat","1",""},now.Add(ownRemovalTTL),false) || len(b.ownRemovals)!=0 {t.Fatal("expired echo retained")}
 }
 
+func TestPhoneRemovalReplayDoesNotResolve(t *testing.T) {
+	global:=installRecordingLogger(t)
+	log:= &recordingLogger{}
+	b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),log)
+	lid:=types.NewJID("111",types.HiddenUserServer)
+	b.recordPhoneRemoval("delete_chat",lid,"",true)
+	if global.String()!="" || strings.Contains(log.String(),"[INFO]") || !strings.Contains(log.String(),"[DEBUG]") {t.Fatal(global.String(),log.String())}
+	b.recordPhoneRemoval("delete_chat",lid,"",false)
+	if global.String()!="" || !strings.Contains(log.String(),"[INFO]") {t.Fatal("unmapped live lookup warned",global.String(),log.String())}
+}
+
 func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
 	log := &recordingLogger{}
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
