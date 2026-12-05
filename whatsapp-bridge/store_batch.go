@@ -245,7 +245,8 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	}
 	message.HistoryReplay = b.historyReplay
 	return b.write(func() error {
-		message.Timestamp = markerTimestamp(b.tx, message.ChatJID, message.ID, message.Timestamp, message.PendingChatAlias)
+		stamp,err:=markerTimestamp(b.tx,message.ChatJID,message.ID,message.Timestamp,message.PendingChatAlias)
+ if err!=nil{return err};message.Timestamp=stamp
 		key := pendingOriginalKey{id: message.ID, own: message.IsFromMe}
 		if prepared := message.PendingPreparation; prepared != nil && !b.metadataPrepared[key] {
 			var current string
@@ -260,7 +261,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 			}
 			b.metadataPrepared[key] = true // later same-key rows see only this batch's effects
 		}
-		_, err := b.stmt.ExecContext(b.ctx, messageArgs(message)...)
+		_, err = b.stmt.ExecContext(b.ctx, messageArgs(message)...)
 		if err != nil {
 			return err
 		}

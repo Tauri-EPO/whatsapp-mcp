@@ -171,8 +171,10 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// Recover the true send-time if this message first arrived undecryptable and is
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
-	markerAlias := b.markerAlias(resolvedChat, msg.Info.Chat, msg.Info.ID)
-	msgTimestamp := markerTimestamp(messageStore.db, chatJID, msg.Info.ID, msg.Info.Timestamp, markerAlias)
+	markerAlias,markerErr := b.markerAlias(writeCtx,resolvedChat,msg.Info.Chat,msg.Info.ID)
+ if markerErr!=nil {b.noteStoreFailure("marker alias",msg.Info.ID,chatJID,markerErr);return}
+ msgTimestamp,markerErr := markerTimestamp(messageStore.db,chatJID,msg.Info.ID,msg.Info.Timestamp,markerAlias)
+ if markerErr!=nil {b.noteStoreFailure("marker timestamp",msg.Info.ID,chatJID,markerErr);return}
 	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))

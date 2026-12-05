@@ -78,7 +78,8 @@ func TestUndecryptableRequests(t *testing.T) {
 			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			phone := types.NewJID("5511999999999", types.DefaultUserServer)
 			info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "request", Timestamp: time.Now()}
-			b.Connected = func() bool { return mode != "disconnected" }; b.sessionReady=b.Connected
+			b.Connected = func() bool { return mode != "disconnected" }
+			b.sessionReady = b.Connected
 			b.UndecryptableDelay = time.Hour // explicitly invoke the post-delay check below
 			calls := 0
 			b.UnavailableRequest = func(_ context.Context, got types.MessageInfo) error {
@@ -139,7 +140,8 @@ func TestUndecryptableRequests(t *testing.T) {
 
 func TestUndecryptableDelayedRequest(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
-	b.Connected = func() bool { return true }; b.sessionReady=b.Connected
+	b.Connected = func() bool { return true }
+	b.sessionReady = b.Connected
 	b.ReadOnly = readOnlyPolicy{enabled: true}
 	b.UndecryptableDelay = time.Nanosecond
 	sent := make(chan struct{}, 1)
@@ -155,7 +157,8 @@ func TestUndecryptableDelayedRequest(t *testing.T) {
 
 func TestUndecryptableBurstAndFixedMetrics(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
-	b.Connected = func() bool { return true }; b.sessionReady=b.Connected
+	b.Connected = func() bool { return true }
+	b.sessionReady = b.Connected
 	b.UndecryptableDelay = time.Hour
 	calls := 0
 	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
@@ -332,7 +335,8 @@ func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
 			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			var connected atomic.Bool
 			connected.Store(refusal != "offline")
-			b.Connected = connected.Load; b.sessionReady=connected.Load
+			b.Connected = connected.Load
+			b.sessionReady = connected.Load
 			b.UndecryptableDelay = -time.Second
 			waiting := make(chan struct{}, 1)
 			resume := make(chan struct{})
@@ -410,7 +414,12 @@ func TestUndecryptableQueueCapacityDrop(t *testing.T) {
 	r := &b.undecryptableRequests
 	r.jobs = map[string]undecryptableRequest{}
 	for i := range undecryptableRequestCapacity {
-		id:=fmt.Sprint(i); seedChats(t,b.Store,"5511999999999@s.whatsapp.net"); if err:=b.Store.StoreMessage(storedMessage{ID:id,ChatJID:"5511999999999@s.whatsapp.net",MediaType:"undecryptable",Timestamp:time.Now()}); err!=nil {t.Fatal(err)}; r.jobs[id] = undecryptableRequest{info:types.MessageInfo{ID:id},chat:"5511999999999@s.whatsapp.net",expires:time.Now().Add(time.Hour)}
+		id := fmt.Sprint(i)
+		seedChats(t, b.Store, "5511999999999@s.whatsapp.net")
+		if err := b.Store.StoreMessage(storedMessage{ID: id, ChatJID: "5511999999999@s.whatsapp.net", MediaType: "undecryptable", Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		r.jobs[id] = undecryptableRequest{info: types.MessageInfo{ID: id}, chat: "5511999999999@s.whatsapp.net", expires: time.Now().Add(time.Hour)}
 	}
 	b.queueUndecryptableRequest(types.MessageInfo{ID: "overflow"}, "5511999999999@s.whatsapp.net")
 	if b.metrics.undecryptableRequests[3].Load() != 1 || len(r.jobs) != undecryptableRequestCapacity || r.running {
