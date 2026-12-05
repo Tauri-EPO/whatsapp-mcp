@@ -168,17 +168,21 @@ increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
 are ignored. Matching own-deletion keys are consumed by full-sync replays too,
 using a silent local identity lookup, so they cannot suppress a later phone
-action. Echoes of this bridge's accepted or uncertain deletion patches are
-suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting
-the oldest when full. Accepted patches retain keys until consumed, with a
-24-hour safety expiry; unknown outcomes expire after one hour. An SDK
+action. Echoes of accepted bridge deletions are suppressed one per accepted
+patch, including repeated deletions with the same key. The cache holds at most
+512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
+patches have a 24-hour safety expiry; unknown outcomes expire after one hour.
+A matching event after an unknown outcome is logged and counted as a removal,
+with a DEBUG note that it may be the bridge's own: its origin cannot be proved.
+An SDK
 disconnection returned by SendAppState is an unknown outcome, not proof of
 rejection. A disconnected check inside the writer immediately before the SDK
 call is definite: HTTP 503, not applied, safe to retry; no echo key is retained.
 Identifiable SDK pre-send version/key/encoding failures release keys immediately.
 If a removal was already observed while the send was in flight and its outcome
-remains uncertain, it is counted once and the key is dropped. A bridge restart
-loses this in-memory cache, so a delayed echo may then count as a phone removal.
+remains uncertain, it is counted once and that expected echo is consumed. A
+bridge restart, logout or client replacement clears this in-memory cache, so
+a delayed echo may then count as a phone removal.
 Mirroring phone deletions into archive rows remains an undecided product policy.
 
 ## Rolling back the media-length migration

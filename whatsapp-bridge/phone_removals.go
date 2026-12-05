@@ -10,8 +10,10 @@ import (
 
 type phoneRemovalKey struct{ kind, chat, id string }
 type ownRemovalEntry struct {
-	expiry, created   time.Time
-	sending, observed bool
+	expiry, created     time.Time
+	uncertainExpiry     time.Time
+	expected, uncertain int
+	sending, observed   bool
 }
 
 const ownRemovalTTL = 24 * time.Hour
@@ -68,6 +70,13 @@ func (b *Bridge) pruneOwnRemovals(now time.Time) {
 	for k, entry := range b.ownRemovals {
 		if !entry.expiry.After(now) {
 			delete(b.ownRemovals, k)
+		} else if entry.uncertain > 0 && !entry.uncertainExpiry.After(now) {
+			entry.uncertain = 0
+			if entry.expected == 0 && !entry.sending {
+				delete(b.ownRemovals, k)
+			} else {
+				b.ownRemovals[k] = entry
+			}
 		}
 	}
 }
@@ -85,7 +94,8 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	if b.ownRemovals == nil {
 		b.ownRemovals = make(map[phoneRemovalKey]ownRemovalEntry)
 	}
-	if len(b.ownRemovals) >= ownRemovalCap {
+	entry, exists := b.ownRemovals[key]
+	if !exists && len(b.ownRemovals) >= ownRemovalCap {
 		var oldest phoneRemovalKey
 		var oldestCreated time.Time
 		for k, entry := range b.ownRemovals {
@@ -95,7 +105,13 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 		}
 		delete(b.ownRemovals, oldest)
 	}
-	b.ownRemovals[key] = ownRemovalEntry{expiry: now.Add(ownRemovalTTL), created: now, sending: sending}
+	if !exists {
+		entry.created = now
+	}
+	entry.expected++
+	entry.expiry = now.Add(ownRemovalTTL)
+	entry.sending, entry.observed = sending, false
+	b.ownRemovals[key] = entry
 }
 
 func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bool {
@@ -106,42 +122,64 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 	if !found {
 		return false
 	}
-	if replay {
-		delete(b.ownRemovals, key)
-		return true
-	}
-	if entry.sending {
-		if entry.observed {
-			return false
+	uncertain := false
+	switch {
+	case entry.uncertain > 0:
+		entry.uncertain--
+		uncertain = !replay
+	case entry.expected > 0:
+		entry.expected--
+		if entry.sending && entry.expected == 0 && !replay {
+			entry.observed = true
 		}
-		entry.observed = true
-		b.ownRemovals[key] = entry
-	} else {
-		delete(b.ownRemovals, key)
+	default:
+		return false
 	}
-	return true
+	if entry.expected == 0 && entry.uncertain == 0 && (!entry.sending || replay) {
+		delete(b.ownRemovals, key)
+	} else {
+		b.ownRemovals[key] = entry
+	}
+	if uncertain {
+		b.Log.Debugf("Phone removal may be the bridge's own: kind=%s chat=%s", key.kind, key.chat)
+	}
+	return !uncertain
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
-	mayHaveApplied := !appStateDefinitelyNotApplied(sendErr)
 	b.ownRemovalMu.Lock()
 	entry, found := b.ownRemovals[key]
-	if !mayHaveApplied || entry.observed {
-		delete(b.ownRemovals, key)
-	} else if found {
-		entry.sending = false
-		if !appStateAccepted(sendErr) {
-			entry.expiry = time.Now().Add(uncertainRemovalTTL)
+	if !found {
+		b.ownRemovalMu.Unlock()
+		return
+	}
+	observed := entry.observed
+	if !appStateAccepted(sendErr) && !observed {
+		entry.expected = max(0, entry.expected-1)
+		if !appStateDefinitelyNotApplied(sendErr) {
+			entry.uncertain++
+			entry.uncertainExpiry = time.Now().Add(uncertainRemovalTTL)
 		}
+	}
+	entry.sending, entry.observed = false, false
+	if entry.expected == 0 {
+		entry.expiry = entry.uncertainExpiry
+	}
+	if entry.expected == 0 && entry.uncertain == 0 {
+		delete(b.ownRemovals, key)
+	} else {
 		b.ownRemovals[key] = entry
 	}
 	b.ownRemovalMu.Unlock()
 	// A conflicting phone mutation can arrive while a refused patch is sending.
 	// Without confirmed acceptance, publish the deferred observation once: a
 	// removal was observed even though its origin cannot be proved.
-	if !appStateAccepted(sendErr) && found && entry.observed {
+	if !appStateAccepted(sendErr) && observed {
 		chat, _ := types.ParseJID(key.chat)
-		b.recordPhoneRemoval(key.kind, chat, key.id, false)
+		if !appStateDefinitelyNotApplied(sendErr) {
+			b.Log.Debugf("Phone removal may be the bridge's own: kind=%s chat=%s", key.kind, key.chat)
+		}
+		b.logPhoneRemoval(key.kind, chat, key.id)
 	}
 }
 
@@ -164,6 +202,10 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
 		return
 	}
+	b.logPhoneRemoval(kind, chat, id)
+}
+
+func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id string) {
 	if kind == "delete_for_me" {
 		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s", kind, chat, id)
 	} else {
