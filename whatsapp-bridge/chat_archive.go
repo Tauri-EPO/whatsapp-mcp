@@ -218,6 +218,16 @@ func appStateAccepted(err error) bool {
 	return err == nil || strings.HasPrefix(err.Error(), "failed to fetch app state after sending update:")
 }
 
+// A timeout or malformed/missing response does not prove the server refused the
+// mutation. Keep this classification shared with echo suppression.
+func appStateDefinitelyNotApplied(err error) bool {
+	if err == nil || appStateAccepted(err) { return false }
+	var notSent appStateNotSentError
+	return errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
+		errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
+		err.Error() == "no app state keys found, creating app state keys is not yet supported"
+}
+
 func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]any, action string) {
 	if err != nil {
 		var notSent appStateNotSentError
@@ -227,7 +237,7 @@ func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]an
 		}
 		if appStateAccepted(err) {
 			payload["warning"] = "Patch accepted; app-state confirmation failed. Do not retry automatically."
-		} else if errors.Is(err, whatsmeow.ErrAppStateUpdate) || errors.Is(err, whatsmeow.ErrNotConnected) || err.Error() == "no app state keys found, creating app state keys is not yet supported" {
+		} else if appStateDefinitelyNotApplied(err) {
 			writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; safe to retry after resolving the bridge error: "+err.Error())
 			return
 		} else {

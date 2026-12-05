@@ -57,7 +57,7 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 		}
 		err := b.SendAppState(ctx, patch)
 		for _, key := range keys {
-			b.finishOwnRemoval(key, appStateAccepted(err))
+			b.finishOwnRemoval(key, !appStateDefinitelyNotApplied(err))
 		}
 		return err
 	})
@@ -111,10 +111,10 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time) bool {
 	return true
 }
 
-func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, accepted bool) {
+func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, mayHaveApplied bool) {
 	b.ownRemovalMu.Lock()
 	entry, found := b.ownRemovals[key]
-	if !accepted || entry.observed {
+	if !mayHaveApplied || entry.observed {
 		delete(b.ownRemovals, key)
 	} else if found {
 		entry.sending = false
@@ -122,8 +122,9 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, accepted bool) {
 	}
 	b.ownRemovalMu.Unlock()
 	// A conflicting phone mutation can arrive while a refused patch is sending.
-	// It is only an own echo after acceptance; publish that deferred observation.
-	if !accepted && found && entry.observed {
+	// Publish that deferred observation only after a definite rejection; an
+	// uncertain outcome can still yield an own echo on the next app-state fetch.
+	if !mayHaveApplied && found && entry.observed {
 		chat, _ := types.ParseJID(key.chat)
 		b.recordPhoneRemoval(key.kind, chat, key.id, false)
 	}
