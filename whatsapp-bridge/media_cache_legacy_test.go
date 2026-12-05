@@ -295,12 +295,9 @@ func TestMigratedCacheMixedDirectoryOwnership(t *testing.T) {
 		t.Fatal(entry, err)
 	}
 	b.Store.db.SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := b.eachCachedMedia(ctx, func(_ string, _ *cachedMedia) {
-		var count int
-		if err := b.Store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&count); err != nil {
-			t.Error("ownership cursor was not drained before disk callbacks", err)
+	if err := b.eachCachedMedia(t.Context(), func(_ string, _ *cachedMedia) {
+		if inUse := b.Store.db.Stats().InUse; inUse != 0 {
+			t.Error("ownership cursor was not drained before disk callbacks", inUse)
 		}
 	}); err != nil {
 		t.Fatal(err)
