@@ -171,7 +171,8 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// Recover the true send-time if this message first arrived undecryptable and is
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
-	msgTimestamp := markerTimestamp(messageStore.db, chatJID, msg.Info.ID, msg.Info.Timestamp)
+	markerAlias := b.markerAlias(resolvedChat, msg.Info.Chat)
+	msgTimestamp := markerTimestamp(messageStore.db, chatJID, msg.Info.ID, msg.Info.Timestamp, markerAlias)
 	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))
@@ -228,7 +229,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// poll's ID in `filename` (same convention as reactions). See polls.go.
 	if handled, pollID, voteContent := b.handlePollVote(context.Background(), msg, chatJID, sender, msgTimestamp); handled {
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
-		if voteContent == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
+		if voteContent == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias) }
 		if voteContent != "" {
 			storeRow("poll vote", func() error {
 				var err error
@@ -236,7 +237,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				return err
 			})
 		}
-		if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
+		if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias) }
 		return
 	}
 
@@ -252,7 +253,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if key := reaction.GetKey(); key != nil {
 			reactedToID = key.GetID()
 		}
-		if reactedToID == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
+		if reactedToID == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias) }
 		if reactedToID != "" {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
@@ -267,7 +268,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				})
 			})
 			if rowConsumed {
-				b.clearUndecryptableMarker(chatJID, msg.Info.ID)
+				b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias)
 				return
 			}
 			forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
@@ -309,7 +310,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	// Receipt events lack stanza types; remember known non-original IDs briefly.
 	if ex.edit != nil || ex.empty() {
-		defer b.clearUndecryptableMarker(chatJID, msg.Info.ID)
+		defer b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias)
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 	}
 	// Skip if there's no content and no media
@@ -368,6 +369,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				ex.pendingChatAlias = msg.Info.Chat.ToNonAD().String()
 			}
 		}
+		if ex.pendingChatAlias == "" { ex.pendingChatAlias = markerAlias }
 		return messageStore.BatchContext(writeCtx, func(batch *messageBatch) error {
 			var err error
 			rowConsumed, err = persistMessageResult(batch, msg.Info.ID, chatJID, locationSender, msgTimestamp, msg.Info.IsFromMe, ex, true, logger)
@@ -385,7 +387,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	}
 	// If the live-location ownership check cannot commit, withhold effects too:
 	// an unverified known key must not escape as an unstored webhook message.
-	if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
+	if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID, markerAlias) }
 	if ex.edit != nil || rowConsumed || (!stored && ex.location != nil && ex.location.Live) {
 		return
 	}

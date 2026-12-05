@@ -245,6 +245,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	}
 	message.HistoryReplay = b.historyReplay
 	return b.write(func() error {
+		message.Timestamp = markerTimestamp(b.tx, message.ChatJID, message.ID, message.Timestamp, message.PendingChatAlias)
 		key := pendingOriginalKey{id: message.ID, own: message.IsFromMe}
 		if prepared := message.PendingPreparation; prepared != nil && !b.metadataPrepared[key] {
 			var current string
@@ -262,6 +263,10 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		_, err := b.stmt.ExecContext(b.ctx, messageArgs(message)...)
 		if err != nil {
 			return err
+		}
+		if message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
+			// A twin marker is diagnostic state, not a removed archive message.
+			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil { return err }
 		}
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {

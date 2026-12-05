@@ -224,3 +224,34 @@ func TestUndecryptableOriginalDefersEdit(t *testing.T) {
 	var original string
 	if err := b.Store.db.QueryRow(`SELECT content,original_content FROM messages WHERE id=?`,info.ID).Scan(&content,&original); err != nil || content != "edited" || original != "original" { t.Fatal(content,original,err) }
 }
+
+func TestUndecryptableTwinReplacement(t *testing.T) {
+	phone := types.NewJID("5511999999999",types.DefaultUserServer)
+	lid := types.NewJID("123456789",types.HiddenUserServer)
+	for _, history := range []bool{false,true} {
+		t.Run(fmt.Sprint(history),func(t *testing.T) {
+			mapping := &mockLIDStore{}
+			b := testBridge(t,newTestClient(mapping),newTestMessageStore(t),installRecordingLogger(t))
+			stamp := time.Now().Truncate(time.Second)
+			info := types.MessageInfo{MessageSource:types.MessageSource{Chat:lid,Sender:lid},ID:"late-map",Timestamp:stamp}
+			b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+			mapping.pnByLID = map[types.JID]types.JID{lid:phone}; mapping.lidByPN = map[types.JID]types.JID{phone:lid}
+			info.Chat, info.Sender, info.Timestamp = phone,phone,stamp.Add(time.Hour)
+			payload := &waE2E.Message{Conversation:proto.String("recovered")}
+			if history {
+				b.handleHistorySync(&events.HistorySync{Data:&waHistorySync.HistorySync{SyncType:waHistorySync.HistorySync_RECENT.Enum(),Conversations:[]*waHistorySync.Conversation{{ID:proto.String(phone.String()),Messages:[]*waHistorySync.HistorySyncMsg{{Message:&waWeb.WebMessageInfo{Key:&waCommon.MessageKey{ID:proto.String(info.ID)},MessageTimestamp:proto.Uint64(uint64(info.Timestamp.Unix())),Message:payload}}}}}}}) //nolint:gosec // positive fixture timestamp
+			} else { b.handleMessage(&events.Message{Info:info,Message:payload}) }
+			var count int; var raw any
+			if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`,info.ID).Scan(&count); err != nil || count != 1 { t.Fatal(count,err) }
+			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+		})
+	}
+	for _, chats := range [][2]string{{phone.String(),lid.String()},{lid.String(),phone.String()}} {
+		b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+		seedChats(t,b.Store,chats[0],chats[1])
+		stamp := time.Now().Truncate(time.Second)
+		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[0],MediaType:"undecryptable",Timestamp:stamp}); err != nil { t.Fatal(err) }
+		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[1],PendingChatAlias:chats[0],Content:"real",Timestamp:stamp.Add(time.Hour)}); err != nil { t.Fatal(err) }
+		if b.isUndecryptable(chats[0],"twin") { t.Fatal("twin marker remained") }
+	}
+}

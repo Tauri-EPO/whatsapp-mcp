@@ -11,7 +11,8 @@ import (
 )
 
 // Read before extraction as media cache names also contain the send time.
-func markerTimestamp(q interface{ QueryRow(string, ...any) *sql.Row }, chat, id string, incoming time.Time) time.Time {
+func markerTimestamp(q interface{ QueryRow(string, ...any) *sql.Row }, chat, id string, incoming time.Time, aliases ...string) time.Time {
+ for _, alias := range aliases { if alias != "" && alias != chat { incoming = markerTimestamp(q, alias, id, incoming) } }
 	var raw any
 	if err := q.QueryRow(`SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id).Scan(&raw); err == nil {
 		if original := anchorTime(raw); !original.IsZero() && original.Before(incoming) {
@@ -166,6 +167,14 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
 
 // A decrypted control stanza is not an archive message: discard only its marker,
 // never a real message, so this cleanup needs no removal tombstone.
-func (b *Bridge) clearUndecryptableMarker(chat, id string) {
+func (b *Bridge) clearUndecryptableMarker(chat, id string, aliases ...string) {
+ for _, alias := range aliases { if alias != "" && alias != chat { b.clearUndecryptableMarker(alias, id) } }
  if err := b.retryBusy(func() error { _, err := b.Store.db.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id); return err }); err != nil { b.Log.Warnf("Failed to clear undecryptable marker %s in %s: %v", id, chat, err) }
+}
+
+// Use the same verified opposite-namespace hint and local twin lookup as receipts.
+func (b *Bridge) markerAlias(chat types.JID, wire types.JID) string {
+ if alias := receiptChatHint(chat, wire); alias != "" { return alias }
+ alias, err := b.pendingMetadataAlt(b.ctx, chat.String())
+ if err != nil { return "" }; return alias
 }
