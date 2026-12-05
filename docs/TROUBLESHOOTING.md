@@ -84,13 +84,15 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`
-(those collisions that filled missing fields or preserved receipt progress).
-A complete phone row stays unchanged. Only an unedited, untyped, empty phone
-stub without a media key adopts the LID payload. Text, edit provenance, type,
+(those collisions that filled missing fields, kept a newer edit or preserved
+receipt progress). A newer LID edit carries its text, edit timestamp, original
+text and mentions together, leaving media alone; a newer phone edit stays.
+Only an unedited, untyped, empty phone stub without a media key adopts the LID
+payload. Text, edit provenance, type,
 reaction/vote pointers, location, view-once and forwarding flags travel with
 the media credentials, presentation, timestamp and retry identity. Existing
-typed or nonempty phone rows retain their content and identity. If both rows
-have the same media type and the phone row lacks a media key, it can recover
+typed or nonempty phone rows otherwise retain their content and identity. If
+both rows have the same media type and the phone row lacks a media key, it can recover
 only the credential group, cache timestamp and retry identity; different media
 types never share credentials. When a stub has no
 sender, its sender identity, namespace and ownership flag travel with the

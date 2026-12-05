@@ -444,10 +444,10 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 		result, err := tx.Exec(`UPDATE messages AS d SET
 			sender=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender ELSE d.sender END,
 			is_from_me=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.is_from_me ELSE d.is_from_me END,
-			content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.content ELSE d.content END,
-			message_edit_timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
-			original_content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.original_content ELSE d.original_content END,
-			mentions=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.mentions ELSE d.mentions END,
+			content=CASE WHEN `+adoptLIDTextSQL+` THEN s.content ELSE d.content END,
+			message_edit_timestamp=CASE WHEN `+adoptLIDTextSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
+			original_content=CASE WHEN `+adoptLIDTextSQL+` THEN s.original_content ELSE d.original_content END,
+			mentions=CASE WHEN `+adoptLIDTextSQL+` THEN s.mentions ELSE d.mentions END,
 			media_type=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_type ELSE d.media_type END,
 			location=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.location ELSE d.location END,
 			target_message_id=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.target_message_id ELSE d.target_message_id END,
@@ -469,7 +469,7 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
 			read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END
 		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
-		AND ((`+adoptLIDPayloadSQL+`) OR (`+adoptLIDCredentialsSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
+		AND ((`+adoptLIDTextSQL+`) OR (`+adoptLIDCredentialsSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
 		if err != nil {
 			return 0, 0, err
 		}
@@ -548,6 +548,9 @@ func commitLIDMigration(tx *sql.Tx) error {
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.
 const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
+
+// A newer edit carries its text, provenance and mentions without changing media.
+const adoptLIDTextSQL = `(` + adoptLIDPayloadSQL + `) OR s.message_edit_timestamp>COALESCE(d.message_edit_timestamp,0)`
 
 // Same-type stubs may recover credentials without grafting content or identity.
 const adoptLIDCredentialsSQL = `(` + adoptLIDPayloadSQL + `) OR (d.media_type=s.media_type AND COALESCE(d.media_type,'')!='' AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0)`

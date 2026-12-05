@@ -503,6 +503,42 @@ func TestLIDCollisionRetainsEditStateAndFTS(t *testing.T) {
 	}
 }
 
+func TestLIDCollisionNewerEditWinsWithoutChangingMedia(t *testing.T) {
+	for _, phoneEdit := range []int64{0, 3000} {
+		t.Run(fmt.Sprint(phoneEdit), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			log := &recordingLogger{}
+			if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,content,message_edit_timestamp,original_content,mentions,media_type,media_key,url,timestamp) VALUES ('EDIT','111@lid','hello2',2000,'hello','["111@lid"]','image',x'01','https://example.com/source','2026-03-01 10:00:00+00:00'),('EDIT','222@s.whatsapp.net','hello',?,'phone original','["222@s.whatsapp.net"]','video',x'02','https://example.com/phone','2026-03-01 11:00:00+00:00')`, phoneEdit); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var content, original, mentions, media string
+			var stamp int64
+			if err := ms.db.QueryRow(`SELECT content,message_edit_timestamp,original_content,mentions,json_array(media_type,hex(media_key),url,CAST(timestamp AS TEXT)) FROM messages WHERE id='EDIT'`).Scan(&content, &stamp, &original, &mentions, &media); err != nil {
+				t.Fatal(err)
+			}
+			wantContent, wantOriginal, wantMentions, wantStamp, merged := "hello", "phone original", `["222@s.whatsapp.net"]`, phoneEdit, 0
+			if phoneEdit == 0 {
+				wantContent, wantOriginal, wantMentions, wantStamp, merged = "hello2", "hello", `["111@lid"]`, 2000, 1
+			}
+			if content != wantContent || original != wantOriginal || mentions != wantMentions || stamp != wantStamp || media != `["video","02","https://example.com/phone","2026-03-01 11:00:00+00:00"]` {
+				t.Fatal("wrong edit or changed media", content, original, mentions, stamp, media)
+			}
+			if queryMessageCount(ms, "111@lid") != 0 || !strings.Contains(log.String(), fmt.Sprintf("collisions=1 merged=%d", merged)) {
+				t.Fatal("twin survived or wrong merge count", log.String())
+			}
+		})
+	}
+}
+
 func TestLIDCollisionTypedPayload(t *testing.T) {
 	for _, kind := range []string{"reaction", "location", "poll_vote", "poll"} {
 		for _, typed := range []bool{false, true} {
