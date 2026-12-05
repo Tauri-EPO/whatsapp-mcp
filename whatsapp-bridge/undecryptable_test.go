@@ -541,6 +541,29 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableSendHasBoundedClientGate(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("bounded-send", chat, time.Now())
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	b.sessionReady = func() bool { return true }
+	b.UnavailableRequest = func(ctx context.Context, _ types.MessageInfo) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 10*time.Second {
+			t.Error("request timeout exceeds logout bound")
+		}
+		if b.clientGate.TryLock() {
+			b.clientGate.Unlock()
+			t.Error("request released client gate during send")
+		}
+		return nil
+	}
+	job := undecryptableRequest{info: info, chat: chat.String()}
+	if !b.requestUndecryptable(&job) {
+		t.Fatal("request not sent")
+	}
+}
+
 func TestUndecryptablePolicyCountsEntryOnceAcrossRestore(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	b.ReadOnly.enabled = true

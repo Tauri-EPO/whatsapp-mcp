@@ -443,6 +443,7 @@ const (
 	undecryptableRequestBurst    = 5
 	undecryptableRequestsPerHour = 20
 	undecryptableRequestLifetime = 4 * time.Hour
+	undecryptableRequestTimeout  = 10 * time.Second
 )
 
 func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) {
@@ -745,7 +746,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		}
 		return false
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(b.ctx, undecryptableRequestTimeout)
 	defer cancel()
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
