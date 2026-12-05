@@ -63,3 +63,67 @@ func TestLiveVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 		t.Fatal(selected, err)
 	}
 }
+
+func TestLIDOwnLedgerMatchExemptsReverseGuardInEitherOrder(t *testing.T) {
+	for _, reverseOrder := range []bool{false, true} {
+		for _, active := range []string{"111", "333"} {
+			for _, phone := range []string{"5511999999999", "551199999999"} {
+				t.Run(fmt.Sprint(reverseOrder, active, phone), func(t *testing.T) {
+					ms := newTestMessageStore(t)
+					path := lidCollisionMapping(t)
+					now := time.Now()
+					order := []string{"111", "333"}
+					if reverseOrder {
+						order[0], order[1] = order[1], order[0]
+					}
+					changeLIDMap(t, path, `DELETE FROM whatsmeow_lid_map`)
+					for _, lid := range order {
+						if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES (?, '5511999999999@s.whatsapp.net', ?)`, lid+"@lid", dbTime(now)); err != nil {
+							t.Fatal(err)
+						}
+						current := "444"
+						if lid == active {
+							current = phone
+						}
+						changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES (?,?)`, lid, current)
+						if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, lid+"@lid"); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES (?,?,?,'lid')`, lid, lid+"@lid", lid); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES (?,'LATER',?,'lid',0,10,'edit','[]',?,?)`, lid+"@lid", lid, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+						t.Fatal(err)
+					}
+					if err := ms.MigrateLegacyLIDSendersToPhones(path, testLogger()); err != nil {
+						t.Fatal(err)
+					}
+					for _, lid := range order {
+						var chat, sender, pending string
+						if err := ms.db.QueryRow(`SELECT chat_jid,sender FROM messages WHERE id=?`, lid).Scan(&chat, &sender); err != nil {
+							t.Fatal(err)
+						}
+						if err := ms.db.QueryRow(`SELECT chat_jid FROM pending_edits WHERE sender=?`, lid).Scan(&pending); err != nil {
+							t.Fatal(err)
+						}
+						wantChat, wantSender := lid+"@lid", lid
+						if lid == active {
+							wantChat, wantSender = phone+"@s.whatsapp.net", phone
+						}
+						if chat != wantChat || sender != wantSender || pending != wantChat {
+							t.Fatal(lid, chat, sender, pending)
+						}
+					}
+					guarded, err := reverseLIDMigrationGuard(ms.db, active+"@lid", phone+"@s.whatsapp.net")
+					if err != nil || guarded {
+						t.Fatal("matching own record reverse-guarded", guarded, err)
+					}
+				})
+			}
+		}
+	}
+}

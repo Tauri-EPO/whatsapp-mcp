@@ -128,6 +128,9 @@ The guard also refuses a new LID whose phone number is recorded for a different
 LID, including the equivalent Brazilian ninth-digit spelling. This can mean the
 number was reassigned to a different account. The warning names only the LID;
 its chat and sender rows stay in their original namespace for operator review.
+A LID whose own recorded phone still matches its current mapping (including
+the ninth-digit spelling) is exempt from that reverse conflict. A changed own
+mapping still triggers the original guard, regardless of ledger row order.
 For that reverse conflict, review the older LID's binding and the destination
 archive before changing any ledger record: a reused number alone is not proof
 that the two accounts belong in one archived conversation.
