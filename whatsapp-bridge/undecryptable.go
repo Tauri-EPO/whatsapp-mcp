@@ -236,6 +236,7 @@ func (b *Bridge) clearUndecryptableEntry(chat, id, sender string, own bool) {
 		return
 	}
 	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
+	reader.loaded, reader.fallback = true, true // controls only need their own ID
 	reader.clear(undecryptableMessageKey{id: id, chat: chat, sender: sender, own: own})
 }
 
@@ -554,6 +555,12 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
 	}
+	ready := b.undecryptableReady()
+	b.clientGate.RLock()
+	defer b.clientGate.RUnlock()
+	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
+		return true
+	}
 	if !job.sentAt.IsZero() {
 		return b.recordUndecryptableRequest(job)
 	}
@@ -597,7 +604,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		reader.delete(entry)
 		return true
 	}
-	if !b.undecryptableReady() {
+	if !ready || !b.undecryptableReady() {
 		return false
 	}
 	r := &b.undecryptableRequests
@@ -623,8 +630,6 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
 	defer cancel()
-	b.clientGate.RLock()
-	defer b.clientGate.RUnlock()
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
 	}
@@ -737,7 +742,6 @@ func (b *Bridge) resetUndecryptableRequests() {
 	r.mu.Lock()
 	clear(r.jobs)
 	r.restore = false
-	r.refilled = time.Time{}
 	r.mu.Unlock()
 	if b.origTimes != nil {
 		b.origTimes.mu.Lock()
