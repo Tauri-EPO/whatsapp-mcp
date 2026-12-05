@@ -6289,10 +6289,20 @@ def _coverage_scope(
     return scope, window, params
 
 
-def _removal_aliases(cur: sqlite3.Cursor, extra: Sequence[str] = ()) -> dict[str, str]:
+def _removal_aliases(
+    cur: sqlite3.Cursor, extra: Sequence[str] | None = None, *,
+    clause: str = "1=1", params: Sequence[Any] = (),
+) -> dict[str, str]:
     """Confirmed identity pairs, including chats that no longer have a row."""
-    chats = {row[0] for row in cur.execute("SELECT DISTINCT chat_jid FROM message_removals")}
-    chats.update(extra)
+    if extra is None:
+        chats = {row[0] for row in cur.execute(
+            f"SELECT DISTINCT chat_jid FROM (SELECT chat_jid, message_timestamp AS timestamp FROM message_removals) messages WHERE {clause}",  # nosec B608 # coverage supplies fixed scope predicates; all scope values are bound
+            tuple(params),
+        )}
+    else:
+        # A page already knows its admitted chats; never scan the audit table
+        # again merely to discover identities outside that page.
+        chats = set(extra)
     users = [jid.split("@", 1)[0] for jid in chats if jid.endswith(("@lid", "@s.whatsapp.net"))]
     counterparts = _cached_lid_counterparts(users)
     phone_pairs = _paired_phone_chats(cur)
@@ -6336,7 +6346,7 @@ def _coverage_removed(
     if aliases is None:
         if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
             return result
-        aliases = _removal_aliases(cur)
+        aliases = _removal_aliases(cur, clause=clause, params=params)
     cur.execute(
         f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
         scoped AS (SELECT * FROM
@@ -6456,7 +6466,8 @@ def _coverage_by_chat(
     removal_counts: dict[str, int] = {}
     aliases_by_jid: dict[str, list[str]] = {}
     if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
-        identities = _removal_aliases(cur, [jid for jid, *_ in rows])
+        page_members = [member for jid, *_ in rows for member in (merged[jid].aliases if merged[jid] else [jid])]
+        identities = _removal_aliases(cur, page_members)
         stored = {row[0] for row in cur.execute("SELECT jid FROM chats")}
         owners = {member: twins.listing_jid(member) for member in stored}
         for alias, canonical in identities.items():

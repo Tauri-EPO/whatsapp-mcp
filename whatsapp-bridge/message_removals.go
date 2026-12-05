@@ -14,7 +14,8 @@ const messageRemovalsSchema = `CREATE TABLE IF NOT EXISTS message_removals (
  id TEXT NOT NULL, chat_jid TEXT NOT NULL, removed_at TIMESTAMP NOT NULL,
  path TEXT NOT NULL CHECK(path IN ('local_delete','chat_delete','delete_for_me','orphan')),
  message_timestamp TIMESTAMP, PRIMARY KEY(id, chat_jid)
-); CREATE INDEX IF NOT EXISTS message_removals_chat_time ON message_removals(chat_jid, message_timestamp);`
+); CREATE INDEX IF NOT EXISTS message_removals_chat_time ON message_removals(chat_jid, message_timestamp);
+CREATE INDEX IF NOT EXISTS message_removals_time_chat ON message_removals(message_timestamp, chat_jid);`
 
 type removalCounters struct{ counts [4]atomic.Int64 }
 

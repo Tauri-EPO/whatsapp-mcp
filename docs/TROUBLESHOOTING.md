@@ -708,6 +708,23 @@ removal path only: no content, sender or media. It is included in operator
 exports and snapshots. Repeating a removal replaces that key's earlier audit;
 restoring the message retains its audit but coverage excludes live keys.
 
+The table is not pruned automatically. Each key retains one row: roughly the
+UTF-8 byte lengths of its message ID and chat JID, two 25-byte timestamps when
+known, a path of up to 13 bytes, plus SQLite record/page and index overhead.
+The primary-key index and two time/chat indexes repeat key data, so budget a
+few hundred bytes per typical row; actual size depends on key lengths and
+SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
+
+An operator may trim old audit evidence manually with the bridge stopped,
+after taking a backup. This permanently loses the ability to explain those
+removals; choose the retention date deliberately:
+
+```sh
+sqlite3 store/messages.db "DELETE FROM message_removals WHERE removed_at < '2026-01-01 00:00:00+00:00';"
+```
+
+Deleting rows frees pages for reuse; it does not necessarily shrink the file.
+
 Read absent keys without modifying the database:
 
 ```sh

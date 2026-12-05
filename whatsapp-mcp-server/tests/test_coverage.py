@@ -743,7 +743,27 @@ def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
     monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
     assert len(whatsapp.coverage(by_chat=True)["items"]) > 1
     assert sum("sqlite_master" in sql and "name='message_removals'" in sql for sql in statements) == 1
-    assert sum("FROM message_removals" in sql for sql in statements) == 2  # identity scan and grouped page query
+    assert sum("FROM message_removals" in sql for sql in statements) == 1  # grouped page query only
+
+
+def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
+    with removals.messages() as conn:
+        conn.execute("CREATE INDEX message_removals_chat_time ON message_removals(chat_jid, message_timestamp)")
+        conn.execute("CREATE INDEX message_removals_time_chat ON message_removals(message_timestamp, chat_jid)")
+    statements = []
+    connect = whatsapp._connect_messages_db
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
+    assert whatsapp.coverage(chat_jid=BOB, after="2026-07-01")["removed"]["messages"] == 1
+    queries = [sql for sql in statements if "FROM message_removals" in sql]
+    assert len(queries) == 2
+    with removals.messages() as conn:
+        for sql in queries:
+            plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+            assert "message_removals_chat_time" in plan
 
 
 def test_removal_breakdown_is_bounded_and_largest_first(removals):
