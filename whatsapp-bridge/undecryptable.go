@@ -610,6 +610,7 @@ func (b *Bridge) expireUndecryptableLocked(now time.Time) {
 	for key, job := range b.undecryptableRequests.jobs {
 		if !job.expires.After(now) && job.sentAt.IsZero() {
 			delete(b.undecryptableRequests.jobs, key)
+			b.undecryptableRequests.restore, b.undecryptableRequests.overflow = b.undecryptableRequests.restore || b.undecryptableRequests.overflow, false
 			b.metrics.undecryptableRequests[4].Add(1)
 		}
 	}
