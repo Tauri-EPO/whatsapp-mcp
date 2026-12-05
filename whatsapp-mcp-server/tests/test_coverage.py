@@ -1050,7 +1050,8 @@ def test_removal_erasure_paths_do_not_reexpose_emptied_chat(removals, path):
     assert "1 messages were deleted on WhatsApp" in erased["hint"]
 
 
-def test_removal_scoped_count_matches_page_with_two_lids(removals):
+@pytest.mark.parametrize("separate_row", [False, True])
+def test_removal_scoped_count_matches_page_with_two_lids(removals, separate_row):
     from tests.conftest import BOB_LID, BOB_PN
 
     second = "123456789012345@lid"
@@ -1062,7 +1063,10 @@ def test_removal_scoped_count_matches_page_with_two_lids(removals):
             "INSERT INTO message_removals VALUES ('second-lid', ?, '2026-09-01', 'local_delete', '2026-07-25')",
             (second,),
         )
+    if separate_row:
+        with removals.messages() as conn:
+            conn.execute("INSERT INTO chats(jid) VALUES (?)", (second,))
     item = next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == BOB)
     aggregate = whatsapp.coverage(chat_jid=BOB)
     assert item["messages"] == aggregate["total_messages"]
-    assert item["removed"] == aggregate["removed"]["messages"] == 2
+    assert item["removed"] == aggregate["removed"]["messages"] == (1 if separate_row else 2)

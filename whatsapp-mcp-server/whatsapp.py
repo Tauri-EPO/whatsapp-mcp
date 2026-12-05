@@ -6420,7 +6420,12 @@ def _coverage_removed(
             return result
         identities = _removal_identities(cur, chat_jids, clause=clause, params=params, twins=twins)
     if chat_jids:
-        aliases = sorted(identities.canonical)
+        owners = {identities.owners[jid] for jid in chat_jids if jid in identities.owners}
+        aliases = sorted(
+            jid
+            for jid in identities.canonical
+            if identities.owners.get(jid) is None or identities.owners[jid] in owners
+        )
         clause += " AND " + _chat_jid_clause("messages.chat_jid", aliases)
         params = (*params, *aliases)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
