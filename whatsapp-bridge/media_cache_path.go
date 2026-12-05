@@ -183,7 +183,7 @@ func (f *cachedMediaFinder) Close() {
 }
 
 func (f *cachedMediaFinder) find(chat string, names []string) (*cachedMedia, error) {
-	if f.legacy != nil {
+	if f.legacy != nil && (len(f.legacy.dirs[chat]) > 0 || (f.legacy.wide && f.legacy.phones[chat] != "")) {
 		return f.legacy.find(f.root, chat, names)
 	}
 	for _, name := range names {

@@ -294,6 +294,35 @@ func TestLegacyCacheOwnershipFastPathAndPlan(t *testing.T) {
 	}
 }
 
+func TestLegacyCacheFinderKeepsUnrelatedChatPinned(t *testing.T) {
+	b, _, file := migratedCacheFixture(t)
+	legacy, err := b.Store.mediaCacheLegacy(t.Context(), true)
+	if err != nil || legacy == nil {
+		t.Fatal(legacy, err)
+	}
+	const group = "120363000000000001@g.us"
+	if err := b.StoreRoot.MkdirAll(group, storeDirMode); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(file)
+	if _, err := writeMediaFile(b.StoreRoot, filepath.Join(group, name), func(f *os.File) error { _, err := io.WriteString(f, "group bytes"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	finder := &cachedMediaFinder{root: b.StoreRoot, legacy: legacy}
+	defer finder.Close()
+	first, err := finder.find(group, []string{name})
+	if err != nil || first == nil || finder.dir == nil {
+		t.Fatal("unrelated chat lost the pinned-directory fast path", first, err)
+	}
+	pinned := finder.dir
+	first.Close()
+	second, err := finder.find(group, []string{name})
+	if err != nil || second == nil || second.dir != pinned {
+		t.Fatal("unrelated directory was reopened for each row", second, err)
+	}
+	second.Close()
+}
+
 func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
 	for _, kind := range []string{"unrecorded", "old_schema", "file_link", "directory_link"} {
 		t.Run(kind, func(t *testing.T) {
