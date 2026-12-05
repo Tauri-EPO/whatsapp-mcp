@@ -1058,6 +1058,8 @@ def list_messages(
         include_deleted: Revoked ("deleted for everyone") messages are kept in this
                  archive with their original content and a deleted_at timestamp;
                  they are returned by default. Pass False to hide them.
+                 deleted_on_phone_at marks an owner deletion on the phone; content
+                 stays archived and include_deleted=False does not hide it.
         unread_only: Only messages not yet read on any of your devices (inbound and
                  newer than the chat's read marker). Combine with sort_by="oldest"
                  to process unread messages in order; with include_context=False
@@ -1302,7 +1304,7 @@ def export_messages(
                  chat_jid, chat_name, media_type, filename, target_message_id,
                  reaction_to_message_id, poll_message_id, quoted_message_id,
                  forwarded, frequently_forwarded, forwarding_score,
-                 deleted_at, edited_at, original_content, view_once, bytes, sha256, notes).
+                 deleted_at, deleted_on_phone_at, edited_at, original_content, view_once, bytes, sha256, notes).
                  Default: all of them; null original_content means unknown or unedited
         sender_jid: Only messages from this sender
         from_me: True for what you sent, False for inbound only, None for both
@@ -1310,7 +1312,9 @@ def export_messages(
         media_type: "image", "video", "audio", "document", "sticker" or "location" (no file)
         exclude_groups: True exports direct conversations only (@s.whatsapp.net / @lid),
                  dropping groups, broadcast lists, channels and bots
-        include_deleted: False drops revoked messages (default True)
+        include_deleted: False drops revoked messages (default True).
+                 deleted_on_phone_at records an owner deletion on the phone;
+                 content stays archived and this filter does not hide it.
     """
     return export_messages_to_disk(
         after=after,
@@ -1798,6 +1802,8 @@ def get_contact_chats(contact_jid: str, limit: int = 20, page: int = 0, cursor: 
 def get_last_interaction(contact_jid: str) -> dict[str, Any]:
     """Get most recent WhatsApp message involving the contact.
 
+    deleted_on_phone_at records an owner deletion on the phone; content remains archived.
+
     Args:
         contact_jid: The contact's JID or phone number (a Brazilian mobile with or
                      without the ninth digit: both find the same message)
@@ -1824,6 +1830,8 @@ def get_message_context(
     max_content_chars: int | None = None,
 ) -> dict[str, Any]:
     """Get context around a specific WhatsApp message.
+
+    deleted_on_phone_at records an owner deletion on the phone; content remains archived.
 
     Messages use the same shape as list_messages (including media_type, filename,
     sha256, edited_at, original_content, forwarded, frequently_forwarded,
@@ -2879,7 +2887,8 @@ def list_media(
         media_type, filename (documents keep the sender's name), bytes, sha256 (hex;
         null for rows without a hash), cached, cached_bytes, cached_file, copies (rows
         with the same sha256 across allowed chats), copies_in (distinct chats),
-        deleted_at, notes ({key: value} you recorded for the hash), has_notes and
+        deleted_at, deleted_on_phone_at (owner deletion on the phone; content remains archived),
+        notes ({key: value} you recorded for the hash), has_notes and
         resource_link ({"type": "resource_link", "uri": "whatsapp://media/...", "name",
         "mimeType", "size"}): the MCP resource holding the bytes, for a client that
         fetches a file with resources/read instead of a tool call. Absent on a row too

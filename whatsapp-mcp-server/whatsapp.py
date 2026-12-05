@@ -575,6 +575,7 @@ class Message:
     # the account owner's copy. Only delete_message(for_everyone=False) removes
     # a row.
     deleted_at: datetime | None = None
+    deleted_on_phone_at: datetime | None = None
     # True for WhatsApp "view once" media. The archive keeps a copy; the phone's
     # single viewing is unaffected because the bridge never sends the view receipt.
     view_once: bool = False
@@ -598,7 +599,7 @@ class Message:
 MESSAGE_COLUMNS = (
     "messages.timestamp, messages.sender, chats.name, messages.content, messages.is_from_me, "
     "messages.chat_jid, messages.id, messages.media_type, messages.quoted_message_id, messages.filename, "
-    "messages.deleted_at, messages.view_once, messages.target_message_id, "
+    "messages.deleted_at, messages.phone_deleted_at, messages.view_once, messages.target_message_id, "
     "messages.file_length, lower(hex(messages.file_sha256)), messages.sender_server, messages.location, messages.forwarding_score, "
     "messages.message_edit_timestamp, messages.original_content, messages.mentions"
 )
@@ -619,6 +620,7 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
     available = _message_column_names(cursor)
     columns = MESSAGE_COLUMNS
     for optional in (
+        "phone_deleted_at",
         "sender_server",
         "location",
         "forwarding_score",
@@ -633,11 +635,11 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
 
 def _row_to_message(row: tuple) -> Message:
     """Build a Message from a row selected with MESSAGE_COLUMNS (in that order)."""
-    # 21 is the complete projection. 20 is the previous complete one, and
-    # 16/17/18 are the shorter projections still materialised by older callers.
-    if len(row) in (16, 17, 18, 20):
-        row = (*row, *((None,) * (21 - len(row))))
-    elif len(row) != 21:
+    # Legacy projections predate the phone mark at index 11. Preserve their
+    # known widths while padding optional trailing fields as before.
+    if len(row) in (16, 17, 18, 20, 21):
+        row = (*row[:11], None, *row[11:], *((None,) * (21 - len(row))))
+    elif len(row) != 22:
         raise ValueError(f"Unexpected message projection length: {len(row)}")
     (
         timestamp,
@@ -651,6 +653,7 @@ def _row_to_message(row: tuple) -> Message:
         quoted_id,
         filename,
         deleted,
+        phone_deleted,
         view_once,
         target,
         file_length,
@@ -684,6 +687,7 @@ def _row_to_message(row: tuple) -> Message:
         quoted_message_id=quoted_id,
         filename=filename,
         deleted_at=parse_db_time(deleted) if deleted else None,
+        deleted_on_phone_at=parse_db_time(phone_deleted) if phone_deleted else None,
         view_once=bool(view_once),
         target_message_id=target,
         bytes=int(file_length) if file_length is not None else None,
@@ -1398,6 +1402,7 @@ def msg_to_dict(
         "poll_message_id": (_target_id(message) if message.media_type == "poll_vote" else None),
         "quoted_message_id": message.quoted_message_id,
         "deleted_at": message.deleted_at.isoformat() if message.deleted_at else None,
+        "deleted_on_phone_at": message.deleted_on_phone_at.isoformat() if message.deleted_on_phone_at else None,
         "edited_at": message.edited_at.isoformat() if message.edited_at else None,
         "original_content": message.original_content,
         "view_once": message.view_once,

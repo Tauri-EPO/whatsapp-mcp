@@ -40,8 +40,8 @@ def test_legacy_archive_has_unknown_forwarding(paired_dbs):
     assert all(r["forwarding_score"] is None and not r["forwarded"] and not r["frequently_forwarded"] for r in rows)
 
 
-# 21 values is the complete projection, with mentions last. The extra value
-# keeps a refused slice longer than every length the reader accepts.
+# This legacy projection has 21 values, with mentions last. Two extra
+# values keep a refused slice longer than every accepted projection.
 _PROJECTION = (
     "2026-11-01 00:00:00+00:00",
     "5511999999999",
@@ -65,10 +65,11 @@ _PROJECTION = (
     None,
     "100000000000001",
     "extra",
+    "extra",
 )
 
 
-@pytest.mark.parametrize("length", [0, 1, 15, 19, 22])
+@pytest.mark.parametrize("length", [0, 1, 15, 19, 23])
 def test_malformed_projection_is_refused(length):
     with pytest.raises(ValueError):
         whatsapp._row_to_message(_PROJECTION[:length])
