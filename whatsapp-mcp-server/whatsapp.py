@@ -6399,8 +6399,13 @@ def _coverage_removed(
             return result
         identities = _removal_identities(cur, clause=clause, params=params, twins=twins)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
+    # mode=ro protects main; SQLite's connection-local temp database remains
+    # writable and avoids both JSON1 and the variable limit of a large VALUES.
+    cur.execute("CREATE TEMP TABLE IF NOT EXISTS coverage_removal_aliases(jid TEXT PRIMARY KEY, canonical TEXT NOT NULL)")
+    cur.execute("DELETE FROM temp.coverage_removal_aliases")
+    cur.executemany("INSERT INTO temp.coverage_removal_aliases VALUES (?, ?)", identities.canonical.items())
     cur.execute(
-        f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
+        f"""WITH aliases AS (SELECT jid, canonical FROM temp.coverage_removal_aliases),
         scoped AS (SELECT * FROM
         (SELECT r.*, r.message_timestamp AS timestamp, COALESCE(identity.canonical, r.chat_jid) AS canonical
               FROM message_removals r LEFT JOIN aliases identity ON identity.jid=r.chat_jid
@@ -6412,7 +6417,7 @@ def _coverage_removed(
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
         (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
-        (json.dumps(identities.canonical), *params, chat_limit + 1 if chat_limit is not None else -1),
+        (*params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last in cur.fetchall():
         if kind == "chat":

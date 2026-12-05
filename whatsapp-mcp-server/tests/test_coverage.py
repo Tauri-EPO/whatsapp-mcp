@@ -1,6 +1,7 @@
 """coverage(): archive boundaries, per-month counts and sync gaps from messages.db."""
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -712,6 +713,36 @@ def test_removal_identity_groups_all_spellings_once(identity_archive):
     removed = whatsapp.coverage()["removed"]
     assert removed["by_chat"] == {IDENTITY_SPELLINGS[1]: 3} and not removed["truncated"]
     assert next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == IDENTITY_SPELLINGS[1])["removed"] == 3
+
+
+def test_removal_temp_aliases_on_read_only_connection(identity_archive):
+    conn = whatsapp._connect_messages_db()
+    try:
+        conn.execute("CREATE TEMP TABLE probe(value TEXT)")
+        conn.execute("INSERT INTO temp.probe VALUES ('temp only')")
+        assert conn.execute("SELECT value FROM temp.probe").fetchone()[0] == "temp only"
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("CREATE TABLE main.forbidden(value TEXT)")
+    finally:
+        conn.close()
+
+
+def test_removal_coverage_needs_no_json_functions(identity_archive, monkeypatch):
+    statements = []
+    connect = whatsapp._connect_messages_db
+    def guarded():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        def authorize(action, first, second, database, source):
+            if action == sqlite3.SQLITE_FUNCTION and str(second or first).lower().startswith("json_"):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        conn.set_authorizer(authorize)
+        return conn
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", guarded)
+    assert whatsapp.coverage()["removed"]["messages"] == 0
+    whatsapp.coverage(by_chat=True)
+    assert not any("json_" in sql.lower() for sql in statements)
 
 
 def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypatch):
