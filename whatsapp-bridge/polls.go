@@ -387,6 +387,7 @@ func (b *Bridge) initialHistoryVotePass(previous <-chan struct{}, done chan<- st
 		return nil
 	}
 	var pending []*historyVoteWork
+	_, entries := b.Store.undecryptableContext(b.ctx)
 	for _, job := range jobs {
 		if job.client == nil || b.currentClient() != job.client {
 			continue
@@ -405,6 +406,7 @@ func (b *Bridge) initialHistoryVotePass(previous <-chan struct{}, done chan<- st
 				continue
 			}
 			sender := resolveUserJIDContext(b.ctx, job.client, evt.Info.Sender, types.EmptyJID)
+			evt.Info.Timestamp = entries.original(evt.Info.ID, job.chatJID, receiptChatHint(job.chat, evt.Info.Chat), evt.Info.Timestamp)
 			work := &historyVoteWork{client: job.client, event: evt, chatJID: job.chatJID, sender: sender, markers: job.markers,
 				key: historyVoteKey{client: job.client, chat: job.chatJID, poll: evt.Message.GetPollUpdateMessage().GetPollCreationMessageKey().GetID(), voter: sender.User}}
 			b.observeHistoryVote(work, true)
@@ -415,7 +417,9 @@ func (b *Bridge) initialHistoryVotePass(previous <-chan struct{}, done chan<- st
 }
 
 func (store *MessageStore) storePollVoteMessageResult(id, chatJID, sender, content string, ts time.Time, fromMe bool, pollID string, logger waLog.Logger, markers ...historyVoteMarkers) (consumed bool, err error) {
-	err = store.Batch(func(batch *messageBatch) error {
+	ctx, entries := store.undecryptableContext(context.Background())
+	ts = entries.original(id, chatJID, "", ts)
+	err = store.BatchContext(ctx, func(batch *messageBatch) error {
 		ex := extractedMessage{content: content, mediaType: "poll_vote", filename: pollID, hasLength: true}
 		consumed, err = persistMessageResult(batch, id, chatJID, sender, ts, fromMe, ex, false, logger)
 		if err != nil || consumed {

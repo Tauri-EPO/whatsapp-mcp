@@ -504,6 +504,27 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableHistoryVoteTimestamp(t *testing.T) {
+	b := testBridge(t, newTestClientWithSelf(&mockLIDStore{}, selfPhone), newTestMessageStore(t), installRecordingLogger(t))
+	b.UndecryptableDelay = time.Hour
+	b.HistoryVoteRetryDelays = nil
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	original := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("HVOTE1", chat, original)})
+	b.origTimes = newOriginalTimestamps()
+	var decodedAt time.Time
+	b.PollVoteDecrypt = func(_ context.Context, event *events.Message) ([][]byte, error) {
+		decodedAt = event.Info.Timestamp
+		return [][]byte{hashOf("Sushi")}, nil
+	}
+	b.handleHistorySync(historySyncWithPoll(chat, time.Now()))
+	b.historyVotes.Wait()
+	var raw any
+	if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id='HVOTE1'`).Scan(&raw); err != nil || !anchorTime(raw).Equal(original) || !decodedAt.Equal(original) || unreadableCount(t, b.Store) != 0 {
+		t.Fatal(raw, decodedAt, err)
+	}
+}
+
 func TestUndecryptableExpiredInflightJobStaysRemoved(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	b.UndecryptableDelay = -time.Second
