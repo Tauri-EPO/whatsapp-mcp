@@ -484,10 +484,13 @@ def coverage(
 
     removed reports messages, first_removed_at, last_removed_at and by_path for
     local removals with no live row; each by_chat item has a removed count.
+    removed.first_message_time / last_message_time give the removed messages'
+    own time range (unknown times ignored), separate from when deletion ran.
     removed.by_chat identifies even completely emptied chats (largest first,
     at most 50 chat JID/count entries; removed.truncated marks more chats).
-    A gap overlapping removed messages was emptied locally, rather than missing
-    history. Only local_delete removals may return through request_history;
+    A gap may have been emptied locally: compare it with
+    removed.first_message_time..last_message_time, or re-run coverage scoped
+    to the gap. Only local_delete removals may return through request_history;
     chat_delete and delete_for_me mirror deletion already accepted by WhatsApp,
     so the phone no longer has those messages.
 

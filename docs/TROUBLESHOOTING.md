@@ -685,7 +685,9 @@ also want to delete the local message archive.
 ## Messages that used to be in the archive are gone
 
 Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
-A gap overlapping these removals was emptied locally. Only `local_delete`
+A gap may have been emptied locally: compare it with
+`removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
+the gap. A deletion last week may concern much older messages. Only `local_delete`
 removals may return through `request_history` from the phone; `chat_delete`
 and `delete_for_me` mirror deletion WhatsApp already accepted, so the phone
 no longer has them. The audit starts with this bridge

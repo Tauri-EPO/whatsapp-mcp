@@ -6398,6 +6398,8 @@ def _coverage_removed(
         "messages": 0,
         "first_removed_at": None,
         "last_removed_at": None,
+        "first_message_time": None,
+        "last_message_time": None,
         "by_path": dict.fromkeys(("local_delete", "chat_delete", "delete_for_me", "orphan"), 0),
         "by_chat": {},
         "truncated": False,
@@ -6424,12 +6426,12 @@ def _coverage_removed(
                   (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
                    WHERE own.jid=r.chat_jid)))) messages
         WHERE {clause})
-        SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
-        UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
+        SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at), MIN(message_timestamp), MAX(message_timestamp) FROM scoped GROUP BY path
+        UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
         (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
         (*params, chat_limit + 1 if chat_limit is not None else -1),
     )
-    for kind, path, count, first, last in cur.fetchall():
+    for kind, path, count, first, last, first_message, last_message in cur.fetchall():
         if kind == "chat":
             if chat_limit is None or len(result["by_chat"]) < chat_limit:
                 result["by_chat"][path] = count
@@ -6440,6 +6442,10 @@ def _coverage_removed(
         result["by_path"][path] = count
         result["first_removed_at"] = min(result["first_removed_at"] or first, first)
         result["last_removed_at"] = max(result["last_removed_at"] or last, last)
+        if first_message is not None:
+            result["first_message_time"] = min(result["first_message_time"] or first_message, first_message)
+        if last_message is not None:
+            result["last_message_time"] = max(result["last_message_time"] or last_message, last_message)
     return result
 
 
@@ -6988,7 +6994,9 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
             "time, or set TRANSCRIBE_ON_INGEST=1 to walk them in the background."
         )
     explanation = (
-        "Gaps may contain rows removed locally; inspect removed and removed.by_chat for the audit. "
+        "A gap may have been emptied locally: compare it with "
+        "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
+        "Inspect removed.by_chat for the audit. "
         "Only local_delete removals may return through request_history; chat_delete and delete_for_me "
         "mirror deletion WhatsApp already accepted, so the phone no longer has those messages. "
         if removed["messages"]

@@ -499,7 +499,10 @@ local cleanup, even when their chat row no longer exists in the per-chat queue.
 The same chat policy and message-time bounds apply; a row stored again is excluded.
 Restoration under a confirmed phone/LID alias also excludes the tombstone.
 An unknown message time counts without bounds and is excluded by `after`/`before`.
-A gap overlapping removed messages was emptied locally, rather than missing history;
+A gap may have been emptied locally: compare it with
+`removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
+the gap. These are the removed messages' own times (NULLs ignored), distinct
+from `first_removed_at` / `last_removed_at`, which describe when deletion ran.
 Only `local_delete` removals may return through `request_history` from the phone.
 `chat_delete` and `delete_for_me` mirror deletion already accepted by WhatsApp,
 so the phone no longer has those messages. Older bridge databases

@@ -612,6 +612,8 @@ def test_coverage_old_bridge(archive):
         "messages": 0,
         "first_removed_at": None,
         "last_removed_at": None,
+        "first_message_time": None,
+        "last_message_time": None,
         "by_path": {"local_delete": 0, "chat_delete": 0, "delete_for_me": 0, "orphan": 0},
         "by_chat": {},
         "truncated": False,
@@ -859,11 +861,30 @@ def test_removal_unknown_message_time(removals):
 @pytest.mark.parametrize("after", [None, "2026-07-01"])
 def test_removal_hint_names_local_cleanup(removals, after):
     hint = whatsapp.coverage(after=after)["hint"]
-    assert "rows removed locally" in hint and "removed.by_chat" in hint
+    assert "may have been emptied locally" in hint and "removed.by_chat" in hint
+    assert "removed.first_message_time..last_message_time" in hint
     assert "usually means" not in hint
     assert "Only local_delete removals may return" in hint
     assert "phone no longer has those messages" in hint
     assert "downtime or history never synced" in hint
+
+
+def test_removal_message_range_does_not_blame_unrelated_gap(removals):
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'chat_delete', ?)", [
+            ("old", ALICE, "2025-11-01 00:00:00+00:00"),
+            ("unknown", ALICE, None),
+        ])
+    result = whatsapp.coverage()
+    removed = result["removed"]
+    assert removed["first_removed_at"] == "2026-09-01"
+    assert removed["first_message_time"] == removed["last_message_time"] == "2025-11-01 00:00:00+00:00"
+    assert any(gap["from"].startswith("2026-07-22") for gap in result["gaps"])
+    assert "may have been emptied locally" in result["hint"]
+    assert "was emptied locally" not in result["hint"]
+    scoped = whatsapp.coverage(after="2026-07-22", before="2026-08-05")["removed"]
+    assert scoped["messages"] == 0 and scoped["first_message_time"] is None
 
 
 def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
