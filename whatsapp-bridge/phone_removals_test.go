@@ -729,9 +729,12 @@ func TestOwnRemovalAliasesResolvedOncePerChat(t *testing.T) {
 }
 
 func TestPhoneRemovalChatReplayOmitsMessageID(t *testing.T) {
- for _,kind:=range []string{"delete_chat","clear_chat"} {
- log:=&recordingLogger{};b:=testBridge(t,nil,newTestMessageStore(t),log)
- b.recordPhoneRemoval(kind,types.NewJID("222",types.DefaultUserServer),"",true)
- if strings.Contains(log.String(),"message_id=")||!strings.Contains(log.String(),"Phone removal replay:"){t.Fatal(log.String())}
- }
+	for _, kind := range []string{"delete_chat", "clear_chat"} {
+		log := &recordingLogger{}
+		b := testBridge(t, nil, newTestMessageStore(t), log)
+		b.recordPhoneRemoval(kind, types.NewJID("222", types.DefaultUserServer), "", true)
+		if strings.Contains(log.String(), "message_id=") || !strings.Contains(log.String(), "Phone removal replay:") {
+			t.Fatal(log.String())
+		}
+	}
 }

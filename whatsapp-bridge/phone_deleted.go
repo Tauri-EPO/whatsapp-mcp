@@ -16,6 +16,7 @@ import (
 
 const phoneDeletionBatch = 256
 const phoneRemovalAdmission = time.Second
+const phoneRemovalRetention = 24 * time.Hour
 
 type phoneRemovalObservation struct {
 	kind, id, origin       string
@@ -182,8 +183,35 @@ const pendingPhoneRemovalsSchema = `CREATE TABLE IF NOT EXISTS pending_phone_rem
  is_from_me BOOLEAN NOT NULL, bound TIMESTAMP NOT NULL, observed_at TIMESTAMP NOT NULL,
  full_sync BOOLEAN NOT NULL, origin TEXT NOT NULL,
  version INTEGER NOT NULL DEFAULT 1, marked INTEGER NOT NULL DEFAULT 0,
+ completed BOOLEAN NOT NULL DEFAULT 0, expires_at TIMESTAMP,
+ failures INTEGER NOT NULL DEFAULT 0, retry_at TIMESTAMP,
  PRIMARY KEY(kind,chat_jid,message_id,is_from_me)
 );`
+
+// Existing pending rows remain active; their retention starts on completion.
+func ensurePendingPhoneRemovals(db *sql.DB) error {
+	if _, err := db.Exec(pendingPhoneRemovalsSchema); err != nil {
+		return err
+	}
+	for _, c := range []struct{ name, kind string }{
+		{"completed", "BOOLEAN NOT NULL DEFAULT 0"}, {"expires_at", "TIMESTAMP"},
+		{"failures", "INTEGER NOT NULL DEFAULT 0"}, {"retry_at", "TIMESTAMP"},
+	} {
+		if err := ensureColumn(db, "pending_phone_removals", c.name, c.kind); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_phone_removals_ready ON pending_phone_removals(completed,retry_at);
+ CREATE INDEX IF NOT EXISTS idx_phone_removals_expiry ON pending_phone_removals(completed,expires_at);`)
+	return err
+}
+
+func (b *Bridge) phoneRemovalTime() time.Time {
+	if b.phoneRemovalNow != nil {
+		return b.phoneRemovalNow()
+	}
+	return time.Now()
+}
 
 // Admission tolerates transient writer locks within one fixed wall-clock budget.
 // A busy writer/pool may refuse admission; the caller logs that one loss. Once
@@ -211,12 +239,13 @@ func (b *Bridge) enqueuePhoneRemoval(v phoneRemovalObservation) error {
 		bound = v.at
 	}
 	_, err = conn.ExecContext(ctx, `INSERT INTO pending_phone_removals
- (kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin)
- VALUES(?,?,?,?,?,?,?,?)
+ (kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,expires_at)
+ VALUES(?,?,?,?,?,?,?,?,?)
  ON CONFLICT(kind,chat_jid,message_id,is_from_me) DO UPDATE SET
  observed_at=CASE WHEN excluded.bound>bound THEN excluded.observed_at ELSE observed_at END,
  bound=MAX(bound,excluded.bound),full_sync=MIN(full_sync,excluded.full_sync),
- origin=excluded.origin,version=version+1`, v.kind, v.wireChat.String(), v.id, v.own, dbTime(bound), dbTime(v.at), v.fullSync, v.origin)
+ origin=excluded.origin,version=version+1,marked=CASE WHEN completed=1 THEN 0 ELSE marked END,completed=0,
+ expires_at=excluded.expires_at,failures=0,retry_at=NULL`, v.kind, v.wireChat.String(), v.id, v.own, dbTime(bound), dbTime(v.at), v.fullSync, v.origin, dbTime(b.phoneRemovalTime().Add(phoneRemovalRetention)))
 	return err
 }
 
@@ -240,48 +269,150 @@ func (b *Bridge) startPhoneRemovalWorker() {
 	}
 }
 
-// Idle work is signal-driven. Errors retry with the existing lifecycle-aware
-// wait; there is no polling when no pending rows exist.
+// Retained evidence adds no check to message ingestion. Startup and the SDK's
+// offline completion boundary explicitly schedule one idempotent replay.
+func (b *Bridge) replayPhoneRemovals() {
+	b.phoneRemovalReplay.Store(true)
+	b.startPhoneRemovalWorker()
+}
+
+func (b *Bridge) reactivatePhoneRemovals() error {
+	now := dbTime(b.phoneRemovalTime())
+	return b.retryBusy(func() error {
+		tx, err := b.Store.db.BeginTx(b.ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err = tx.ExecContext(b.ctx, "DELETE FROM pending_phone_removals WHERE completed=1 AND expires_at<=?", now); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(b.ctx, `UPDATE pending_phone_removals SET completed=0,marked=0,full_sync=1,version=version+1,failures=0,retry_at=NULL
+ WHERE completed=1 AND expires_at>?`, now); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+// Idle work waits for a signal; scheduled retry work waits for its earliest
+// deadline, and a new observation can wake it sooner.
 func (b *Bridge) phoneRemovalLoop() {
 	defer b.phoneRemovalWait.Done()
+	var retry <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	globalDelay := time.Second
+	pruneExpired := false
 	for {
 		select {
 		case <-b.ctx.Done():
 			return
 		case <-b.phoneRemovalWake:
+		case <-retry:
+			pruneExpired = true
 		}
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+		retry = nil
 		for b.ctx.Err() == nil {
-			worked, err := b.drainPhoneRemoval()
+			var worked bool
+			var err error
+			if pruneExpired {
+				_, err = b.Store.db.ExecContext(b.ctx, "DELETE FROM pending_phone_removals WHERE completed=1 AND expires_at<=?", dbTime(b.phoneRemovalTime()))
+				if err == nil {
+					pruneExpired = false
+				}
+			}
+			if err == nil && b.phoneRemovalReplay.Swap(false) {
+				err = b.reactivatePhoneRemovals()
+				if err != nil {
+					b.phoneRemovalReplay.Store(true)
+				}
+			}
+			if err == nil {
+				worked, err = b.drainPhoneRemoval()
+			}
 			if err != nil {
 				if b.ctx.Err() != nil {
 					return
 				}
 				b.Log.Warnf("Phone removal marking deferred; pending work retained: %v", err)
-				if !b.waitStoreRetry(time.Second) {
+				if !b.waitStoreRetry(globalDelay) {
+					return
+				}
+				globalDelay = min(globalDelay*2, time.Minute)
+				continue
+			}
+			globalDelay = time.Second
+			if worked {
+				continue
+			}
+			var due sql.NullString
+			err = b.Store.db.QueryRowContext(b.ctx, `SELECT MIN(deadline) FROM (
+ SELECT CAST(MIN(retry_at) AS TEXT) deadline FROM pending_phone_removals WHERE completed=0
+ UNION ALL SELECT CAST(MIN(expires_at) AS TEXT) FROM pending_phone_removals WHERE completed=1
+ )`).Scan(&due)
+			if err != nil {
+				if !b.waitStoreRetry(globalDelay) {
 					return
 				}
 				continue
 			}
-			if !worked {
-				break
+			if due.Valid {
+				when, err := parseDBTime(due.String)
+				if err != nil {
+					b.Log.Warnf("Phone removal retry deadline unreadable: %v", err)
+					break
+				}
+				timer = time.NewTimer(max(when.Sub(b.phoneRemovalTime()), time.Millisecond))
+				retry = timer.C
 			}
+			break
 		}
 	}
 }
 
-func (b *Bridge) drainPhoneRemoval() (bool, error) {
+func phoneRemovalBackoff(failures int) time.Duration {
+	return min(time.Second<<min(failures, 6), time.Minute)
+}
+
+func (b *Bridge) deferPhoneRemoval(row, version int64, failures int, cause error) error {
+	due := b.phoneRemovalTime().Add(phoneRemovalBackoff(failures))
+	_, err := b.Store.db.ExecContext(b.ctx, `UPDATE pending_phone_removals SET failures=failures+1,retry_at=? WHERE rowid=? AND version=?`, dbTime(due), row, version)
+	if err == nil {
+		b.Log.Warnf("Phone removal job deferred; retry in %s: %v", phoneRemovalBackoff(failures), cause)
+	}
+	return err
+}
+
+func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 	var v phoneRemovalObservation
 	var chat, at, bound string
 	var version int64
+	var failures int
 	err := b.Store.db.QueryRowContext(b.ctx, `SELECT rowid,kind,chat_jid,message_id,is_from_me,
- CAST(bound AS TEXT),CAST(observed_at AS TEXT),full_sync,origin,version
- FROM pending_phone_removals ORDER BY rowid LIMIT 1`).Scan(&v.pendingRow, &v.kind, &chat, &v.id, &v.own, &bound, &at, &v.fullSync, &v.origin, &version)
+ CAST(bound AS TEXT),CAST(observed_at AS TEXT),full_sync,origin,version,failures
+ FROM pending_phone_removals WHERE completed=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY rowid LIMIT 1`, dbTime(b.phoneRemovalTime())).Scan(&v.pendingRow, &v.kind, &chat, &v.id, &v.own, &bound, &at, &v.fullSync, &v.origin, &version, &failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer func() {
+		if resultErr != nil && b.ctx.Err() == nil {
+			if err := b.deferPhoneRemoval(v.pendingRow, version, failures, resultErr); err == nil {
+				worked, resultErr = true, nil // Other ready jobs can proceed immediately.
+			}
+		}
+	}()
 	v.wireChat, err = types.ParseJID(chat)
 	if err != nil {
 		return false, err
@@ -310,7 +441,8 @@ func (b *Bridge) drainPhoneRemoval() (bool, error) {
 		if err = tx.QueryRowContext(b.ctx, "SELECT marked FROM pending_phone_removals WHERE rowid=?", v.pendingRow).Scan(&marked); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(b.ctx, "DELETE FROM pending_phone_removals WHERE rowid=? AND version=?", v.pendingRow, version)
+		result, err := tx.ExecContext(b.ctx, `UPDATE pending_phone_removals SET completed=1,failures=0,retry_at=NULL,expires_at=COALESCE(expires_at,?)
+ WHERE rowid=? AND version=?`, dbTime(b.phoneRemovalTime().Add(phoneRemovalRetention)), v.pendingRow, version)
 		if err != nil {
 			return err
 		}
@@ -329,9 +461,9 @@ func (b *Bridge) drainPhoneRemoval() (bool, error) {
 	}
 	if completed {
 		if v.fullSync || v.kind == "delete_for_me" {
-			b.Log.Debugf("Phone removal complete: kind=%s chat=%s message_id=%s marked=%d", v.kind, v.chat, v.id, marked)
+			b.Log.Debugf("Phone removal complete: kind=%s chat=%s wire_chat=%s message_id=%s marked=%d", v.kind, v.chat, v.wireChat, v.id, marked)
 		} else {
-			b.Log.Infof("Phone removal complete: kind=%s chat=%s marked=%d", v.kind, v.chat, marked)
+			b.Log.Infof("Phone removal complete: kind=%s chat=%s wire_chat=%s marked=%d", v.kind, v.chat, v.wireChat, marked)
 		}
 		if b.phoneRemovalProcessed != nil {
 			b.phoneRemovalProcessed()

@@ -325,9 +325,11 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string,
 	}
 	v.kind, v.chat, v.id, v.origin = kind, chat, id, origin
 	if v.fullSync {
-		if v.kind=="delete_for_me" {
- b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s",v.kind,v.chat,v.id)
- } else {b.Log.Debugf("Phone removal replay: kind=%s chat=%s",v.kind,v.chat)}
+		if v.kind == "delete_for_me" {
+			b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", v.kind, v.chat, v.id)
+		} else {
+			b.Log.Debugf("Phone removal replay: kind=%s chat=%s", v.kind, v.chat)
+		}
 	} else if kind == "delete_for_me" {
 		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
 	} else {

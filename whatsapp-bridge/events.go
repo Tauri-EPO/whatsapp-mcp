@@ -818,6 +818,9 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			b.Log.Infof("Call terminated: id=%s reason=%q", v.CallID, v.Reason)
 		}
 
+	case *events.OfflineSyncCompleted:
+		b.replayPhoneRemovals()
+
 	case *events.Connected:
 		if b.operatorRetiredClient.Load() == b.currentClient() {
 			return

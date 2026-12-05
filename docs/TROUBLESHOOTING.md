@@ -240,9 +240,10 @@ range. No archive row or cached media is removed by these observations.
 Phone removals are logged and counted immediately when observed. Chat deletion
 and clearing produce a content-free INFO observation; individual delete-for-me
 events remain at DEBUG with the message ID, so bulk deletion does not flood INFO.
-The event handler then attempts one short, non-waiting insert into
-`messages.db.pending_phone_removals`. A busy writer or unavailable connection
-can refuse this admission: one WARN says `mark was not queued` and the store
+The event handler then admits work into `messages.db.pending_phone_removals`,
+waiting up to one second for the pool/write lock, including brief contention
+from the marking worker itself. If the database stays unavailable through that
+budget, admission fails: one WARN says `mark was not queued` and the store
 failure counter increments; the observation remains logged/counted, but its
 marking work was not saved.
 
@@ -250,8 +251,20 @@ Admitted work has no queue-size limit and survives restart or client replacement
 A dedicated worker starts at bridge startup and is woken by new work; peer
 receipts retain their separate worker. Each marking transaction updates at most
 256 rows and its durable count. Failed or cancelled work stays pending and
-resumes; only after the final batch commits is its pending row removed and a
-`Phone removal complete` INFO line reports `marked=<n>` for a chat-level event.
+resumes; only after the final batch commits does `Phone removal complete`
+report `marked=<n>` at INFO for a chat-level event. The completion carries both
+`chat=<resolved JID>` and `wire_chat=<observed JID>`; the observation uses the
+wire identity, so either spelling can be used to correlate the pair.
+A failed job yields to other ready work and retries with exponentially growing
+delays from one second to a one-minute cap, logging at those attempts.
+
+Completed observations remain for 24 hours after local observation, then expire.
+At startup and WhatsApp's offline-sync completion, the worker reapplies unexpired
+observations idempotently. This catches an offline message delivered after its
+removal patch without adding a query to message ingestion. Residual window:
+a message arriving after the last such replay stays unmarked until another
+startup/offline completion within those 24 hours; after expiry there is no retained
+evidence to mark a late arrival. Unfinished work is retained until completion.
 Individual completions and full-sync replays stay at DEBUG. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
@@ -259,7 +272,9 @@ replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
 are ignored. Full-sync replays clear settled expectations for the matching
 own-deletion key, retaining any patch still being sent. They use a silent local
 identity lookup. Echoes of accepted bridge deletions are suppressed one per accepted
-patch, including repeated deletions with the same key. The cache holds at most
+patch, including repeated deletions with the same key. Each distinct chat's
+local aliases are resolved once before sending a delete patch; a lookup failure
+refuses the send with a WARN and a safe-to-retry, nothing-sent response. The cache holds at most
 512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
 expectations each have their own 24-hour deadline, with at most eight per key;
 later sends never extend earlier deadlines. A live echo consumes the oldest

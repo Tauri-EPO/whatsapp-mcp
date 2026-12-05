@@ -312,7 +312,7 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if _, err := db.Exec(messageRemovalsSchema); err != nil {
 		return fmt.Errorf("ensure message_removals: %w", err)
 	}
-	if _, err := db.Exec(pendingPhoneRemovalsSchema); err != nil {
+	if err := ensurePendingPhoneRemovals(db); err != nil {
 		return fmt.Errorf("ensure pending phone removals: %w", err)
 	}
 	if _, err := db.Exec(messageReceiptsSchema); err != nil {

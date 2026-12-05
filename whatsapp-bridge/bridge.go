@@ -31,6 +31,8 @@ import (
 type mediaDownloader func(ctx context.Context, messageID, chatJID string) (bool, string, string, string, error)
 
 type Bridge struct {
+	phoneRemovalReplay       atomic.Bool
+	phoneRemovalNow          func() time.Time // Tests advance retained evidence and retry deadlines without sleeps.
 	phoneRemovalMu           sync.Mutex
 	phoneRemovalWake         chan struct{}
 	phoneRemovalWait         sync.WaitGroup
