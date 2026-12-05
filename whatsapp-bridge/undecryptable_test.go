@@ -349,3 +349,22 @@ func TestUndecryptableMetricFamilyOrdering(t *testing.T) {
 	if firstEnd<0 || secondStart<firstEnd { t.Fatal("metric families interleaved") }
 	if !strings.Contains(text,`result="dropped"} 0`) { t.Fatal("missing zero drop series") }
 }
+
+func TestUndecryptableChatTimeRetryAndDiagnostic(t *testing.T) {
+	ms, lock := lockedProductionStore(t)
+	rec:=installRecordingLogger(t)
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),ms,rec)
+	chat:="5511999999999@s.whatsapp.net"
+	seedChats(t,ms,chat)
+	release:=lock()
+	attempts:=0
+	b.storeRetryWait=func(time.Duration) bool { attempts++; release(); return true }
+	stamp:=time.Now().Truncate(time.Second)
+	b.storeMarkerChatTime(chat,stamp)
+	if attempts!=1 { t.Fatalf("retry waits=%d",attempts) }
+	var raw any
+	if err:=ms.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,chat).Scan(&raw); err!=nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+	if _,err:=ms.db.Exec(`CREATE TRIGGER refuse_marker_time BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT,'controlled marker time failure'); END`); err!=nil { t.Fatal(err) }
+	b.storeMarkerChatTime(chat,stamp.Add(time.Hour))
+	if !strings.Contains(rec.String(),"controlled marker time failure") { t.Fatal("chat-time diagnostic omitted error") }
+}

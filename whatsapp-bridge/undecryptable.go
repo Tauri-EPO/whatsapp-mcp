@@ -81,11 +81,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}) {
 		return
 	}
-	if inserted == 1 {
-	if err := b.Store.StoreChat(chat.String(), "", v.Info.Timestamp); err != nil {
-		b.Log.Warnf("Failed marker chat time update for %s", chat)
-	}
-	}
+	if inserted == 1 { b.storeMarkerChatTime(chat.String(), v.Info.Timestamp) }
 	if v.UnavailableType != "view_once" {
 		b.queueUndecryptableRequest(v.Info, chat.String())
 	}
@@ -225,4 +221,8 @@ func (b *Bridge) markerAlias(chat types.JID, wire types.JID) string {
  if alias := receiptChatHint(chat, wire); alias != "" { return alias }
  alias, err := b.pendingMetadataAlt(b.ctx, chat.String())
  if err != nil { return "" }; return alias
+}
+
+func (b *Bridge) storeMarkerChatTime(chat string, stamp time.Time) {
+ if err := b.retryBusy(func() error { return b.Store.StoreChat(chat, "", stamp) }); err != nil { b.Log.Warnf("Failed marker chat time update for %s: %v",chat,err) }
 }
