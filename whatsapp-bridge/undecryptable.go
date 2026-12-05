@@ -277,6 +277,11 @@ func (b *Bridge) clearUndecryptableMarker(chat, id string, aliases ...string) {
 			b.clearUndecryptableMarker(alias, id)
 		}
 	}
+	// Ordinary control stanzas have no marker. Avoid taking a writer lock (or
+	// spending a second busy retry budget) just to delete a nonexistent row.
+	if !b.isUndecryptable(chat, id) {
+		return
+	}
 	if err := b.retryBusy(func() error {
 		_, err := b.Store.db.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id)
 		return err
