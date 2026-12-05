@@ -479,7 +479,7 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | --- | --- |
 | `first_message_time`, `last_message_time` | The archive's real boundaries. Anything asked about before the first is unanswerable, not empty. With `after`/`before` set they are the window's boundaries instead |
 | `total_messages` | Messages stored |
-| `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), local-only message times (`first_message_time`, `last_message_time`), and `by_path`; scoped by the removed message's own time |
+| `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), message times across every known removal path (`first_message_time`, `last_message_time`), `by_path`, `by_chat` (per conversation `{"messages", "by_path"}`), and `truncated`; scoped by the removed message's own time |
 | `undecryptable` | Retained unreadable deliveries: `messages`, `by_reason`, `first_time` / `last_time` (original send times), `requested`, and `by_chat`; recovered entries and any key stored under a known alias are excluded |
 | `chats_total`, `chats_with_messages`, `chats_without_messages` | Chats the bridge knows vs. chats it has any message for. A large `chats_without_messages` means metadata synced but history did not |
 | `messages_by_month` | `{"2026-06": 1234, …}` — where coverage thins out |

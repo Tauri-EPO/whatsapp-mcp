@@ -1351,3 +1351,53 @@ def test_removal_mixed_paths_share_one_canonical_conversation(identity_archive, 
     assert hidden["messages"] == 0
     assert hidden["by_chat"] == {}
     assert not any(hidden["by_path"].values())
+
+
+@pytest.mark.parametrize("path", ["local_delete", "chat_delete", "delete_for_me", "orphan"])
+def test_removal_hint_omits_unknown_message_time_bounds(removals, path):
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', ?, NULL)",
+            (ALICE, path),
+        )
+    result = whatsapp.coverage()
+    assert result["removed"]["first_message_time"] is None
+    assert result["removed"]["last_message_time"] is None
+    assert "removed.first_message_time" not in result["hint"]
+    assert "removed.last_message_time" not in result["hint"]
+    assert "Inspect removed.by_chat for conversations and their removal paths." in result["hint"]
+    assert "Only local_delete removals may return through request_history." in result["hint"]
+    if path != "local_delete":
+        assert "cannot be refilled" in result["hint"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_removal_breakdown_ties_have_deterministic_order_and_cut(removals, monkeypatch, reverse):
+    # One largest chat and 50 tied chats: the last tied JID must be cut.
+    chats = [f"empty-{i:02}@example.invalid" for i in range(51)]
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', ?, '2026-07-25')",
+            [
+                *[(f"gone-{i}", chat, "chat_delete") for i, chat in reversed(list(enumerate(chats)))],
+                ("extra", chats[-1], "local_delete"),
+            ],
+        )
+    connect = whatsapp._connect_messages_db
+
+    def reader():
+        conn = connect()
+        conn.execute(f"PRAGMA reverse_unordered_selects = {int(reverse)}")
+        return conn
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", reader)
+    removed = whatsapp.coverage()["removed"]
+    assert list(removed["by_chat"]) == [chats[-1], *chats[:49]]
+    assert removed["truncated"] is True
+    assert removed["by_chat"][chats[-1]] == {
+        "messages": 2,
+        "by_path": {"local_delete": 1, "chat_delete": 1},
+    }
+    assert all(chat["messages"] == 1 for chat in list(removed["by_chat"].values())[1:])

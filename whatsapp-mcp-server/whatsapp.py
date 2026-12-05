@@ -6514,12 +6514,9 @@ def _coverage_removed(
     )
     for kind, path, count, first, last, first_message, last_message in cur.fetchall():
         if kind == "chat":
-            if path in result["by_chat"] or chat_limit is None or len(result["by_chat"]) < chat_limit:
-                chat = result["by_chat"].setdefault(path, {"messages": 0, "by_path": {}})
-                chat["messages"] += count
-                chat["by_path"][first] = count
-            else:
-                result["truncated"] = True
+            chat = result["by_chat"].setdefault(path, {"messages": 0, "by_path": {}})
+            chat["messages"] += count
+            chat["by_path"][first] = count
             continue
         result["messages"] += count
         result["by_path"][path] = count
@@ -6529,6 +6526,11 @@ def _coverage_removed(
             result["first_message_time"] = min(result["first_message_time"] or first_message, first_message)
         if path in ("local_delete", "chat_delete", "delete_for_me", "orphan") and last_message is not None:
             result["last_message_time"] = max(result["last_message_time"] or last_message, last_message)
+    # The UNION may return chat/path rows in any order. Rank complete chat
+    # totals explicitly before deciding which extra conversation to discard.
+    chats = sorted(result["by_chat"].items(), key=lambda item: (-item[1]["messages"], item[0]))
+    result["truncated"] = chat_limit is not None and len(chats) > chat_limit
+    result["by_chat"] = dict(chats[:chat_limit])
     return result
 
 
@@ -7224,9 +7226,12 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
         )
     explanation = ""
     if any(removed["by_path"][path] for path in ("local_delete", "chat_delete", "delete_for_me", "orphan")):
+        if removed["first_message_time"] is not None and removed["last_message_time"] is not None:
+            explanation += (
+                "A gap may have been emptied locally: compare it with "
+                "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
+            )
         explanation += (
-            "A gap may have been emptied locally: compare it with "
-            "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
             "Inspect removed.by_chat for conversations and their removal paths. "
             "Only local_delete removals may return through request_history. "
         )
