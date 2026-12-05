@@ -24,11 +24,14 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 	if b.mediaStorage().Backend() != "local" {
 		return
 	}
-	fail := func() {
+	fail := func(detail string, args ...any) {
 		counts.Failures++
-		b.Log.Warnf("LID media relocation incomplete: failures=%d; retry at next startup", counts.Failures)
+		b.Log.Debugf("LID media relocation: "+detail, args...)
 	}
 	defer func() {
+		if counts.Failures > 0 {
+			b.Log.Warnf("LID media relocation: failures=%d, those files stay where they are", counts.Failures)
+		}
 		if counts.Directories > 0 {
 			b.Log.Infof("LID media relocation: directories=%d moved=%d kept_duplicate=%d left=%d", counts.Directories, counts.Moved, counts.KeptDuplicate, counts.Left)
 		}
@@ -43,14 +46,14 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 		if strings.HasSuffix(entry.Name(), "@lid") {
 			counts.Directories++
 			if checkMediaPathComponents(entry.Name(), "probe") != nil || !entry.IsDir() {
-				fail()
+				fail("unsafe directory %q", entry.Name())
 				return nil
 			}
 			candidates = append(candidates, entry.Name())
 		}
 		return nil
 	}); err != nil {
-		fail()
+		fail("listing store: %v", err)
 		return
 	}
 	if counts.Directories == 0 {
@@ -61,7 +64,7 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 	}
 	ledger, current, err := b.mediaRelocationMappings(ctx)
 	if err != nil {
-		fail()
+		fail("reading mappings: %v", err)
 		if ledger == nil {
 			return
 		}
@@ -80,17 +83,17 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 	}
 	for _, lid := range candidates {
 		if ctx.Err() != nil {
-			fail()
+			fail("interrupted: %v", ctx.Err())
 			break
 		}
 		b.Log.Debugf("LID media relocation directory: %s", lid)
 		if checkMediaPathComponents(lid, "probe") != nil {
-			fail()
+			fail("unsafe directory %q", lid)
 			continue
 		}
 		source, err := openChatMediaDir(b.StoreRoot, lid)
 		if err != nil {
-			fail()
+			fail("opening directory %q: %v", lid, err)
 			continue
 		}
 		phone := ledger[lid]
@@ -103,7 +106,7 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 		expected, err := b.mediaRelocationNames(ctx, lid, phone)
 		if err != nil {
 			_ = source.Close()
-			fail()
+			fail("reading media rows for %q: %v", lid, err)
 			continue
 		}
 		// Close the listing before renames: removing entries while paging a
@@ -119,27 +122,27 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 		})
 		if err != nil {
 			_ = source.Close()
-			fail()
+			fail("listing directory %q: %v", lid, err)
 			continue
 		}
 		for _, name := range names {
 			if ctx.Err() != nil {
-				fail()
+				fail("interrupted: %v", ctx.Err())
 				break
 			}
 			dest := expected[name]
 			if _, err := statCachedMedia(source, name); err != nil {
 				counts.Left++
-				fail()
+				fail("source %q: %v", path.Join(lid, name), err)
 				continue
 			}
 			if err := b.StoreRoot.Mkdir(dest, storeDirMode); err != nil && !errors.Is(err, fs.ErrExist) {
-				fail()
+				fail("creating destination %q: %v", dest, err)
 				continue
 			}
 			target, err := openChatMediaDir(b.StoreRoot, dest)
 			if err != nil {
-				fail()
+				fail("opening destination %q: %v", dest, err)
 				continue
 			}
 			_, err = target.Lstat(name)
@@ -149,14 +152,14 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 				continue
 			}
 			if !errors.Is(err, fs.ErrNotExist) {
-				fail()
+				fail("destination %q: %v", path.Join(dest, name), err)
 				continue
 			}
 			// The instance lock and startup ordering exclude other bridge cache
 			// writers between the absence check and rename. Both parents were checked
 			// through the root; no existing destination is replaced.
 			if err := rename(path.Join(lid, name), path.Join(dest, name)); err != nil {
-				fail()
+				fail("moving %q to %q: %v", path.Join(lid, name), path.Join(dest, name), err)
 				continue
 			}
 			counts.Moved++

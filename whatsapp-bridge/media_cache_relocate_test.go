@@ -451,6 +451,23 @@ func TestRelocateLIDMediaFinishesListingBeforeRenames(t *testing.T) {
 	}
 }
 
+func TestRelocateLIDMediaWarnsOnceWithFailureTotal(t *testing.T) {
+	b, log, row, _ := relocationFixture(t)
+	for _, id := range []string{"SECOND", "THIRD"} {
+		if err := b.Store.StoreMessage(storedMessage{ID: id, ChatJID: relocatePhone, MediaType: "image", Timestamp: row.Timestamp}); err != nil {
+			t.Fatal(err)
+		}
+		relocationWrite(t, b, relocateLID, mediaFileName("image", row.Timestamp, id, ""), id)
+	}
+	counts := b.relocateLIDMediaUsing(t.Context(), func(string, string) error { return errors.New("fixture failure") }, nil)
+	output := log.String()
+	if counts.Failures != 3 || counts.Moved != 0 || strings.Count(output, "[WARN]") != 1 ||
+		!strings.Contains(output, "[WARN] LID media relocation: failures=3, those files stay where they are") ||
+		strings.Contains(output, "retry at next startup") || strings.Count(output, "[DEBUG] LID media relocation: moving") != 3 {
+		t.Fatal(counts, output)
+	}
+}
+
 type relocationRemoteStorage struct{ mediaStorage }
 
 func (relocationRemoteStorage) Backend() string { return "s3" }

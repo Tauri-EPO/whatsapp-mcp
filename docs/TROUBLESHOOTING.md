@@ -101,9 +101,10 @@ A file stays in the LID directory when its row is retained there (including a
 same-ID twin), its mapping is guarded without a recorded pair, it has no exact
 phone-row match, or the destination name already exists. Orphans, profile photos,
 unfinished `.part` files and unknown names stay in place. Symlinked directories
-and non-regular files are refused. A WARN reports failure counts; startup
-continues. Each rename is independent, existing destination files are never
-overwritten, and a later startup resumes interrupted work. Empty source
+and non-regular files are refused. One WARN reports the total failure count
+(`LID media relocation: failures=N, those files stay where they are`); DEBUG
+has per-file details. Startup continues. Each rename is independent, existing
+destination files are never overwritten, and a later startup resumes interrupted work. Empty source
 directories are removed. No manual moves are needed; ordinary download, purge,
 retention, quota, usage and inventory then use their existing own-directory rule.
 S3 skips this pass: objects are keyed by content hash and their message
