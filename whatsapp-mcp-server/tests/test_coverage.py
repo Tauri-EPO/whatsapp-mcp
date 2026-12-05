@@ -640,9 +640,12 @@ def test_removal_breakdown_keeps_emptied_chats_and_policy(removals, monkeypatch)
     with removals.messages() as conn:
         conn.execute("DELETE FROM messages WHERE chat_jid=?", (ALICE,))
         conn.execute("DELETE FROM chats WHERE jid=?", (ALICE,))
-    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == 1
+    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == {
+        "messages": 2,
+        "by_path": {"local_delete": 1, "delete_for_me": 1},
+    }
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
-    assert whatsapp.coverage()["removed"]["by_chat"] == {}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {BOB: {"messages": 1, "by_path": {"chat_delete": 1}}}
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -729,7 +732,9 @@ def test_removal_identity_survives_evicted_name_cache(identity_archive, monkeypa
             "INSERT INTO message_removals VALUES ('other', ?, '2026-09-01', 'local_delete', '2026-07-25')",
             (IDENTITY_SPELLINGS[2],),
         )
-    assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 2}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {
+        IDENTITY_SPELLINGS[1]: {"messages": 2, "by_path": {"local_delete": 2}}
+    }
 
 
 @pytest.mark.parametrize("removed_chat", IDENTITY_SPELLINGS)
@@ -739,7 +744,9 @@ def test_removal_identity_grouping_matrix(identity_archive, removed_chat):
             "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')",
             (removed_chat,),
         )
-    assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {
+        IDENTITY_SPELLINGS[1]: {"messages": 1, "by_path": {"local_delete": 1}}
+    }
 
 
 @pytest.mark.parametrize("allowed", IDENTITY_SPELLINGS)
@@ -750,7 +757,7 @@ def test_removal_canonical_key_stays_allowed_without_listing(identity_archive, m
             "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (allowed,)
         )
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([allowed]))
-    assert whatsapp.coverage()["removed"]["by_chat"] == {allowed: 1}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {allowed: {"messages": 1, "by_path": {"local_delete": 1}}}
 
 
 @pytest.mark.parametrize("observed", IDENTITY_SPELLINGS)
@@ -760,7 +767,7 @@ def test_removal_canonical_key_was_observed_without_listing(identity_archive, ob
         conn.execute(
             "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (observed,)
         )
-    assert whatsapp.coverage()["removed"]["by_chat"] == {observed: 1}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {observed: {"messages": 1, "by_path": {"local_delete": 1}}}
 
 
 def test_removal_identity_groups_all_spellings_once(identity_archive):
@@ -770,7 +777,10 @@ def test_removal_identity_groups_all_spellings_once(identity_archive):
             [(f"gone-{i}", jid) for i, jid in enumerate(IDENTITY_SPELLINGS)],
         )
     removed = whatsapp.coverage()["removed"]
-    assert removed["by_chat"] == {IDENTITY_SPELLINGS[1]: 3} and not removed["truncated"]
+    assert (
+        removed["by_chat"] == {IDENTITY_SPELLINGS[1]: {"messages": 3, "by_path": {"local_delete": 3}}}
+        and not removed["truncated"]
+    )
     assert (
         next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == IDENTITY_SPELLINGS[1])[
             "removed"
@@ -792,7 +802,10 @@ def test_removal_limit_counts_people_not_spellings(identity_archive, others):
     removed = whatsapp.coverage()["removed"]
     assert len(removed["by_chat"]) == 50
     assert removed["truncated"] == (others == 50)
-    assert next(iter(removed["by_chat"].items())) == (IDENTITY_SPELLINGS[1], 3)
+    assert next(iter(removed["by_chat"].items())) == (
+        IDENTITY_SPELLINGS[1],
+        {"messages": 3, "by_path": {"local_delete": 3}},
+    )
 
 
 def test_removal_temp_aliases_on_read_only_connection(identity_archive):
@@ -892,11 +905,10 @@ def test_removal_page_does_not_duplicate_split_twins(removals, monkeypatch, capp
     assert all(row["removed"] == 0 for row in rows if row["chat_jid"] in lids)
 
 
-def test_removal_unknown_message_time(removals):
+@pytest.mark.parametrize("path", ["local_delete", "chat_delete", "delete_for_me", "orphan"])
+def test_removal_unknown_message_time(removals, path):
     with removals.messages() as conn:
-        conn.execute(
-            "INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', 'local_delete', NULL)", (ALICE,)
-        )
+        conn.execute("INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', ?, NULL)", (ALICE, path))
     result = whatsapp.coverage()["removed"]
     assert result["messages"] == 3 and result["last_removed_at"] == "2026-09-04"
     assert whatsapp.coverage(after="2026-07-01")["removed"]["messages"] == 2
@@ -994,15 +1006,17 @@ def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
         reader.close()
 
 
-def test_removal_breakdown_is_bounded_and_largest_first(removals):
+@pytest.mark.parametrize("path", ["local_delete", "chat_delete", "delete_for_me", "orphan"])
+def test_removal_breakdown_is_bounded_and_largest_first(removals, path):
     with removals.messages() as conn:
         conn.executemany(
-            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
-            [(f"extra-{i}-{n}", f"empty-{i}@example.invalid") for i in range(51) for n in range(i % 4 + 1)],
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', ?, '2026-07-25')",
+            [(f"extra-{i}-{n}", f"empty-{i}@example.invalid", path) for i in range(51) for n in range(i % 4 + 1)],
         )
     result = whatsapp.coverage()["removed"]
     assert len(result["by_chat"]) == 50 and result["truncated"]
-    assert list(result["by_chat"].values()) == sorted(result["by_chat"].values(), reverse=True)
+    counts = [chat["messages"] for chat in result["by_chat"].values()]
+    assert counts == sorted(counts, reverse=True)
 
 
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
@@ -1028,7 +1042,7 @@ def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["chat_delete", "delete_for_me", "orphan"])
-def test_removal_erasure_paths_do_not_reexpose_emptied_chat(removals, path):
+def test_removal_erasure_paths_name_emptied_chat(removals, path):
     with removals.messages() as conn:
         conn.execute("DELETE FROM messages WHERE chat_jid=?", (BOB,))
         conn.execute("DELETE FROM chats WHERE jid=?", (BOB,))
@@ -1037,16 +1051,19 @@ def test_removal_erasure_paths_do_not_reexpose_emptied_chat(removals, path):
     removed = whatsapp.coverage()["removed"]
     assert removed["messages"] == 2
     assert removed["by_path"][path] == 1
-    assert removed["by_chat"] == {ALICE: 1}
+    assert removed["by_chat"] == {
+        ALICE: {"messages": 1, "by_path": {"local_delete": 1}},
+        BOB: {"messages": 1, "by_path": {path: 1}},
+    }
     assert removed["first_message_time"].startswith("2026-07-25")
-    assert removed["last_message_time"].startswith("2026-07-25")
+    assert removed["last_message_time"].startswith("2026-08-10")
     erased = whatsapp.coverage(chat_jid=BOB)
     assert erased["removed"]["messages"] == 1
-    assert erased["removed"]["by_chat"] == {}
-    assert erased["removed"]["first_message_time"] is None
-    assert erased["removed"]["last_message_time"] is None
+    assert erased["removed"]["by_chat"] == {BOB: {"messages": 1, "by_path": {path: 1}}}
+    assert erased["removed"]["first_message_time"].startswith("2026-08-10")
+    assert erased["removed"]["last_message_time"].startswith("2026-08-10")
     assert BOB not in erased["hint"]
-    assert "may have been emptied locally" not in erased["hint"]
+    assert "removed.by_chat" in erased["hint"]
     assert "1 messages were deleted on WhatsApp" in erased["hint"]
 
 
@@ -1131,10 +1148,9 @@ def test_removal_counts_one_message_across_twin_copies(identity_archive, phone_p
     assert removed["last_removed_at"] == "2026-09-02"
     assert sum(row["removed"] for row in whatsapp.coverage(by_chat=True)["items"]) == 1
     assert whatsapp.coverage(chat_jid=ALICE)["removed"]["messages"] == 1
-    if winner == "local_delete":
-        assert sum(removed["by_chat"].values()) == 1
-    else:
-        assert removed["by_chat"] == {}
+    assert sum(chat["messages"] for chat in removed["by_chat"].values()) == 1
+    assert next(iter(removed["by_chat"].values()))["by_path"] == {winner: 1}
+    if winner != "local_delete":
         assert "1 messages were deleted on WhatsApp" in result["hint"]
         assert "2 messages were deleted on WhatsApp" not in result["hint"]
 
@@ -1192,7 +1208,7 @@ def test_removal_restoration_after_ledgered_lid_migration(identity_archive):
         conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (ALICE,))
     removed = whatsapp.coverage()["removed"]
     assert removed["messages"] == removed["by_path"]["local_delete"] == 1
-    assert sum(removed["by_chat"].values()) == 1
+    assert sum(chat["messages"] for chat in removed["by_chat"].values()) == 1
     with identity_archive.messages() as conn:
         assert conn.execute("SELECT COUNT(*) FROM message_removals WHERE chat_jid=?", (lid,)).fetchone()[0] == 2
 
@@ -1261,11 +1277,12 @@ def test_removal_unknown_path_makes_no_recovery_claim(identity_archive, known):
         assert removed["first_message_time"] is None
         assert "cannot be refilled" not in result["hint"]
         assert "removals may return" not in result["hint"]
-    elif known == "local_delete":
-        assert sum(removed["by_chat"].values()) == 1
     else:
-        assert removed["by_chat"] == {}
-        assert "1 messages were deleted on WhatsApp" in result["hint"]
+        assert sum(chat["messages"] for chat in removed["by_chat"].values()) == 1
+        assert next(iter(removed["by_chat"].values()))["by_path"] == {known: 1}
+        assert removed["first_message_time"] == removed["last_message_time"] == "2026-07-25"
+        if known != "local_delete":
+            assert "1 messages were deleted on WhatsApp" in result["hint"]
 
 
 @pytest.mark.parametrize("pinned_phone", IDENTITY_SPELLINGS[:2])
@@ -1288,7 +1305,7 @@ def test_removal_identity_prefers_pinned_ledger_after_remap(identity_archive, pi
         )
     result = whatsapp.coverage()["removed"]
     assert result["messages"] == 1
-    assert result["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
+    assert result["by_chat"] == {IDENTITY_SPELLINGS[1]: {"messages": 1, "by_path": {"local_delete": 1}}}
     assert whatsapp.coverage(chat_jid=ALICE)["removed"]["messages"] == 1
     assert whatsapp.coverage(chat_jid=BOB)["removed"]["messages"] == 0
     reader = whatsapp._connect_messages_db()
@@ -1301,3 +1318,86 @@ def test_removal_identity_prefers_pinned_ledger_after_remap(identity_archive, pi
         assert sum(sql.startswith("SELECT lid_jid, phone_jid FROM lid_chat_migrations") for sql in traces) == 1
     finally:
         reader.close()
+
+
+@pytest.mark.parametrize("erased_path", ["chat_delete", "delete_for_me", "orphan"])
+def test_removal_mixed_paths_share_one_canonical_conversation(identity_archive, monkeypatch, erased_path):
+    with identity_archive.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-02', ?, ?)",
+            [
+                ("local", IDENTITY_SPELLINGS[0], "local_delete", "2026-07-25"),
+                ("erased", IDENTITY_SPELLINGS[1], erased_path, "2026-08-10"),
+                ("erased", IDENTITY_SPELLINGS[2], erased_path, "2026-08-10"),
+            ],
+        )
+    removed = whatsapp.coverage()["removed"]
+    assert removed["by_chat"] == {
+        IDENTITY_SPELLINGS[1]: {"messages": 2, "by_path": {"local_delete": 1, erased_path: 1}}
+    }
+    assert removed["first_message_time"] == "2026-07-25"
+    assert removed["last_message_time"] == "2026-08-10"
+    items = []
+    cursor = None
+    while True:
+        page = whatsapp.coverage(by_chat=True, limit=1, cursor=cursor)
+        items.extend(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert sum(item["removed"] for item in items) == removed["messages"] == 2
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
+    hidden = whatsapp.coverage()["removed"]
+    assert hidden["messages"] == 0
+    assert hidden["by_chat"] == {}
+    assert not any(hidden["by_path"].values())
+
+
+@pytest.mark.parametrize("path", ["local_delete", "chat_delete", "delete_for_me", "orphan"])
+def test_removal_hint_omits_unknown_message_time_bounds(removals, path):
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', ?, NULL)",
+            (ALICE, path),
+        )
+    result = whatsapp.coverage()
+    assert result["removed"]["first_message_time"] is None
+    assert result["removed"]["last_message_time"] is None
+    assert "removed.first_message_time" not in result["hint"]
+    assert "removed.last_message_time" not in result["hint"]
+    assert "Inspect removed.by_chat for conversations and their removal paths." in result["hint"]
+    assert "Only local_delete removals may return through request_history." in result["hint"]
+    if path != "local_delete":
+        assert "cannot be refilled" in result["hint"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_removal_breakdown_ties_have_deterministic_order_and_cut(removals, monkeypatch, reverse):
+    # One largest chat and 50 tied chats: the last tied JID must be cut.
+    chats = [f"empty-{i:02}@example.invalid" for i in range(51)]
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', ?, '2026-07-25')",
+            [
+                *[(f"gone-{i}", chat, "chat_delete") for i, chat in reversed(list(enumerate(chats)))],
+                ("extra", chats[-1], "local_delete"),
+            ],
+        )
+    connect = whatsapp._connect_messages_db
+
+    def reader():
+        conn = connect()
+        conn.execute(f"PRAGMA reverse_unordered_selects = {int(reverse)}")
+        return conn
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", reader)
+    removed = whatsapp.coverage()["removed"]
+    assert list(removed["by_chat"]) == [chats[-1], *chats[:49]]
+    assert removed["truncated"] is True
+    assert removed["by_chat"][chats[-1]] == {
+        "messages": 2,
+        "by_path": {"local_delete": 1, "chat_delete": 1},
+    }
+    assert all(chat["messages"] == 1 for chat in list(removed["by_chat"].values())[1:])

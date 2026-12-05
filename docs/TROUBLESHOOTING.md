@@ -1009,7 +1009,7 @@ promptly when an unreadable delivery appears.
 Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
 A gap may have been emptied locally: compare it with
 `removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
-the gap. This range covers only `local_delete` removals. A deletion last week may concern much older messages. Only `local_delete`
+the gap. This range covers every known removal path (unknown times ignored). A deletion last week may concern much older messages. Only `local_delete`
 removals may return through `request_history` from the phone; `chat_delete`
 and `delete_for_me` mirror deletion WhatsApp already accepted, so the phone
 no longer has them. The audit starts with this bridge
@@ -1042,9 +1042,13 @@ SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
 Intentionally, `chat_delete`, `delete_for_me` and their orphan tombstones retain
 chat JIDs and message times in the operator audit, including after the chat row
 is gone. The table, exports and per-chat INFO lines retain this content-free
-evidence. Agent-facing coverage counts every path but its aggregate
-`removed.by_chat` and message-time range expose only recoverable `local_delete`
-removals. Erasure paths appear as counts only; an existing per-chat queue item
+evidence. Agent-facing coverage names conversations for every known path:
+`removed.by_chat` maps each canonical conversation JID to
+`{"messages": n, "by_path": {path: count}}` (zero paths omitted), including emptied
+chats. It keeps the 50 largest conversations with `removed.truncated` for overflow,
+honours the chat allow-list, and includes every known path in the message-time
+range. Unknown paths contribute counts under their own `removed.by_path` name
+only, without chat names or a recovery claim. An existing per-chat queue item
 still reports its own removal count. Coverage counts one message ID per canonical
 conversation, even if both twin spellings left tombstones; erasure takes
 precedence. A later accepted chat deletion relabels previous local-only audit

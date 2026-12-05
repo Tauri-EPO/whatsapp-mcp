@@ -6455,7 +6455,7 @@ def _coverage_removed(
         clause += " AND " + _chat_jid_clause("messages.chat_jid", all_aliases)
         params = (*params, *all_aliases)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
-    chat_filter = "" if raw_chat_groups else "WHERE path = 'local_delete'"
+    chat_filter = "" if raw_chat_groups else "WHERE path IN ('local_delete', 'chat_delete', 'delete_for_me', 'orphan')"
     # mode=ro protects main; SQLite's connection-local temp database remains
     # writable and avoids both JSON1 and the variable limit of a large VALUES.
     cur.execute(
@@ -6506,27 +6506,36 @@ def _coverage_removed(
           UNION ALL
           SELECT path, chat_jid, canonical, first_copy_removed_at, last_copy_removed_at,
                  first_copy_message_time, last_copy_message_time FROM ranked WHERE copy_rank=1),
-        scoped AS (SELECT * FROM combined WHERE {winner_filter})
+        scoped AS (SELECT * FROM combined WHERE {winner_filter}),
+        chat_paths AS (SELECT {group_key} AS chat_jid, path, COUNT(*) AS n
+          FROM scoped {chat_filter} GROUP BY {group_key}, path),
+        top_chats AS (SELECT chat_jid, SUM(n) AS n FROM chat_paths
+          GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT ?)
         SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(first_copy_message_time), MAX(last_copy_message_time) FROM scoped GROUP BY path
-        UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
-        (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
+        UNION ALL SELECT 'chat', p.chat_jid, p.n, p.path, NULL, NULL, NULL FROM
+        (SELECT p.* FROM chat_paths p JOIN top_chats t ON t.chat_jid=p.chat_jid
+          ORDER BY t.n DESC, p.chat_jid, p.path) p""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
         (*params, *winner_params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last, first_message, last_message in cur.fetchall():
         if kind == "chat":
-            if chat_limit is None or len(result["by_chat"]) < chat_limit:
-                result["by_chat"][path] = count
-            else:
-                result["truncated"] = True
+            chat = result["by_chat"].setdefault(path, {"messages": 0, "by_path": {}})
+            chat["messages"] += count
+            chat["by_path"][first] = count
             continue
         result["messages"] += count
         result["by_path"][path] = count
         result["first_removed_at"] = min(result["first_removed_at"] or first, first)
         result["last_removed_at"] = max(result["last_removed_at"] or last, last)
-        if path == "local_delete" and first_message is not None:
+        if path in ("local_delete", "chat_delete", "delete_for_me", "orphan") and first_message is not None:
             result["first_message_time"] = min(result["first_message_time"] or first_message, first_message)
-        if path == "local_delete" and last_message is not None:
+        if path in ("local_delete", "chat_delete", "delete_for_me", "orphan") and last_message is not None:
             result["last_message_time"] = max(result["last_message_time"] or last_message, last_message)
+    # The UNION may return chat/path rows in any order. Rank complete chat
+    # totals explicitly before deciding which extra conversation to discard.
+    chats = sorted(result["by_chat"].items(), key=lambda item: (-item[1]["messages"], item[0]))
+    result["truncated"] = chat_limit is not None and len(chats) > chat_limit
+    result["by_chat"] = dict(chats[:chat_limit])
     return result
 
 
@@ -6719,7 +6728,7 @@ def _coverage_by_chat(
         (twin.jid if (twin := merged[jid]) else jid) for jid, name, *_ in rows if _is_placeholder_name(name)
     ]
     names = _contact_names(placeholders) if placeholders else {}
-    removal_counts: dict[str, int] = {}
+    removal_counts: dict[str, Any] = {}
     aliases_by_jid: dict[str, list[str]] = {}
     if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
         page_members = []
@@ -6762,7 +6771,7 @@ def _coverage_by_chat(
             "stub_only": depth_of == 1,
         }
         # The page's listing rows passed policy before their aliases expanded.
-        item["removed"] = sum(removal_counts.get(alias, 0) for alias in aliases_by_jid.get(jid, []))
+        item["removed"] = sum(removal_counts.get(alias, {}).get("messages", 0) for alias in aliases_by_jid.get(jid, []))
         item["undecryptable"] = unreadable_counts.get(jid, 0)
         if twin is not None:
             item["aliases"] = list(twin.aliases)
@@ -7221,11 +7230,14 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
             "time, or set TRANSCRIBE_ON_INGEST=1 to walk them in the background."
         )
     explanation = ""
-    if removed["by_path"]["local_delete"]:
+    if any(removed["by_path"][path] for path in ("local_delete", "chat_delete", "delete_for_me", "orphan")):
+        if removed["first_message_time"] is not None and removed["last_message_time"] is not None:
+            explanation += (
+                "A gap may have been emptied locally: compare it with "
+                "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
+            )
         explanation += (
-            "A gap may have been emptied locally: compare it with "
-            "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
-            "Inspect removed.by_chat for local_delete removals. "
+            "Inspect removed.by_chat for conversations and their removal paths. "
             "Only local_delete removals may return through request_history. "
         )
     erased = sum(removed["by_path"][path] for path in ("chat_delete", "delete_for_me", "orphan"))

@@ -479,7 +479,7 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | --- | --- |
 | `first_message_time`, `last_message_time` | The archive's real boundaries. Anything asked about before the first is unanswerable, not empty. With `after`/`before` set they are the window's boundaries instead |
 | `total_messages` | Messages stored |
-| `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), local-only message times (`first_message_time`, `last_message_time`), and `by_path`; scoped by the removed message's own time |
+| `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), message times across every known removal path (`first_message_time`, `last_message_time`), `by_path`, `by_chat` (per conversation `{"messages", "by_path"}`), and `truncated`; scoped by the removed message's own time |
 | `undecryptable` | Retained unreadable deliveries: `messages`, `by_reason`, `first_time` / `last_time` (original send times), `requested`, and `by_chat`; recovered entries and any key stored under a known alias are excluded |
 | `chats_total`, `chats_with_messages`, `chats_without_messages` | Chats the bridge knows vs. chats it has any message for. A large `chats_without_messages` means metadata synced but history did not |
 | `messages_by_month` | `{"2026-06": 1234, …}` — where coverage thins out |
@@ -515,22 +515,23 @@ remain counts under their own `by_path` name, without a recovery claim or
 chat identities. An accepted `delete_chat` relabels earlier local-only tombstones
 through its anchor (unknown message times included); `delete_messages_for_me`
 relabels earlier copies of its listed IDs across the operation's aliases.
-`removed.by_chat` maps only `local_delete` conversation JIDs to local-only counts, combining phone,
+`removed.by_chat` maps conversation JIDs to `{"messages": n, "by_path": {path: count}}`
+for every known removal path (zero paths omitted), combining phone,
 LID and ninth-digit spellings before ranking people, largest first, capped at 50 with
 `removed.truncated` for overflow. This includes chats completely emptied by
-local-only deletion, even when their chat row no longer exists in the per-chat queue.
+deletion, even when their chat row no longer exists in the per-chat queue.
 The same chat policy and message-time bounds apply; a row stored again is excluded.
 Restoration under a confirmed phone/LID alias also excludes the tombstone.
 An unknown message time counts without bounds and is excluded by `after`/`before`.
 A gap may have been emptied locally: compare it with
 `removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
-the gap. These are only `local_delete` messages' own times (NULLs ignored), distinct
+the gap. These are original message times across all known paths (NULLs ignored), distinct
 from `first_removed_at` / `last_removed_at`, which describe when deletion ran.
 Only `local_delete` removals may return through `request_history` from the phone.
 `chat_delete` and `delete_for_me` mirror deletion already accepted by WhatsApp,
 so the phone no longer has those messages. Erasure paths (including their orphan
-rows) contribute counts, deletion times and `by_path`, but do not expose chat
-identities or message times in this aggregate. An existing per-chat queue item
+rows) expose conversation identities and message times as well as counts, deletion
+times and `by_path`, never content, sender or media. An existing per-chat queue item
 still counts all its removals. Older bridge databases
 without this audit table report zero removals.
 
@@ -1450,8 +1451,8 @@ Annotated `destructiveHint`. Hidden and refused in read-only mode.
 
 A content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 ### `block_contact`
 
@@ -1582,8 +1583,8 @@ FTS index follows); downloaded media is left in `store/`. Respects
 
 For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 ### `delete_messages_for_me`
 
@@ -1614,8 +1615,8 @@ Error semantics follow `archive_chat`. The MCP call waits up to 60 s. Annotated
 
 A content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 whatsmeow has no builder for this patch: the bridge sends index
 `[deleteMessageForMe, chat, id, fromMe, "0"]`, version 3, with
