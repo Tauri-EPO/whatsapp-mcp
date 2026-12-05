@@ -31,6 +31,13 @@ const logLevelEnv = "WHATSAPP_LOG_LEVEL"
 
 var bridgeLog waLog.Logger = waLog.Noop
 
+func bridgeDebugEnabled() bool {
+	logger, ok := bridgeLog.(interface{ DebugEnabled() bool })
+	return ok && logger.DebugEnabled()
+}
+
+func (l *textLogger) DebugEnabled() bool { return l.min <= levelRank["DEBUG"] }
+
 // resolveLogLevel maps WHATSAPP_LOG_LEVEL to a waLog level (default INFO).
 func resolveLogLevel(value string) string {
 	switch strings.ToUpper(strings.TrimSpace(value)) {

@@ -45,12 +45,13 @@ type revokeFunc func(ctx context.Context, chat types.JID, id types.MessageID) er
 // DeleteMessageRow removes a message from the local archive. Returns
 // sql.ErrNoRows when nothing matched.
 func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
-	return store.Batch(func(batch *messageBatch) error {
-		res, err := batch.tx.Exec(`DELETE FROM messages WHERE id = ? AND chat_jid = ?`, messageID, chatJID)
+	audit := &removalAudit{}
+	err := store.Batch(func(batch *messageBatch) error {
+		n, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "local_delete", []string{chatJID}, "id = ? AND chat_jid = ?", messageID, chatJID)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n == 0 {
 			return sql.ErrNoRows
 		}
 		for _, table := range []string{"pending_receipts", "receipt_nonoriginals"} {
@@ -60,6 +61,10 @@ func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		store.publishRemovals(audit, "local_delete")
+	}
+	return err
 }
 
 func writeDeleteResponse(w http.ResponseWriter, status int, resp DeleteMessageResponse) {

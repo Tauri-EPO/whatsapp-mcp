@@ -75,6 +75,7 @@ func (l *jsonLogger) Warnf(msg string, args ...any)  { l.log("WARN", msg, args..
 func (l *jsonLogger) Errorf(msg string, args ...any) { l.log("ERROR", msg, args...) }
 func (l *jsonLogger) Infof(msg string, args ...any)  { l.log("INFO", msg, args...) }
 func (l *jsonLogger) Debugf(msg string, args ...any) { l.log("DEBUG", msg, args...) }
+func (l *jsonLogger) DebugEnabled() bool             { return l.min <= levelRank["DEBUG"] }
 func (l *jsonLogger) Sub(module string) waLog.Logger {
 	return &jsonLogger{module: l.module + "/" + module, min: l.min, out: l.out, mu: l.mu, now: l.now}
 }

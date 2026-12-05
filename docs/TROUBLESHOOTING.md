@@ -805,3 +805,82 @@ cd whatsapp-bridge
 
 Do not remove `whatsapp-bridge/store/messages.db` for this recovery unless you
 also want to delete the local message archive.
+
+## Messages that used to be in the archive are gone
+
+Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
+A gap may have been emptied locally: compare it with
+`removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
+the gap. This range covers only `local_delete` removals. A deletion last week may concern much older messages. Only `local_delete`
+removals may return through `request_history` from the phone; `chat_delete`
+and `delete_for_me` mirror deletion WhatsApp already accepted, so the phone
+no longer has them. The audit starts with this bridge
+version and cannot explain earlier removals or a swapped database file.
+
+`whatsapp_bridge_messages_removed_total{path="local_delete"}` counts committed
+removals since process startup. All four path labels appear, including zeroes.
+One INFO line per affected chat per operation reports `Message removal: path=… chat=… count=… orphan=…`;
+IDs appear only at DEBUG, capped at the first 20 per chat plus a remaining count.
+
+| Path | Meaning |
+|---|---|
+| `local_delete` | `/api/delete` with `for_everyone=false`, local archive only |
+| `chat_delete` | Local cleanup after an accepted `/api/chat/delete` |
+| `delete_for_me` | Local cleanup after an accepted `/api/delete-for-me` |
+| `orphan` | Reaction or poll-vote pointer whose target was removed |
+
+The bridge-owned `message_removals` table holds IDs, chat JIDs, times and the
+removal path only: no content, sender or media. It is included in operator
+exports and snapshots. Repeating a removal replaces that key's earlier audit;
+restoring the message retains its audit but coverage excludes live keys.
+
+The table is not pruned automatically. Each key retains one row: roughly the
+UTF-8 byte lengths of its message ID and chat JID, two 25-byte timestamps when
+known, a path of up to 13 bytes, plus SQLite record/page and index overhead.
+The primary-key index and one chat/time index repeat key data, so budget a
+few hundred bytes per typical row; actual size depends on key lengths and
+SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
+
+Intentionally, `chat_delete`, `delete_for_me` and their orphan tombstones retain
+chat JIDs and message times in the operator audit, including after the chat row
+is gone. The table, exports and per-chat INFO lines retain this content-free
+evidence. Agent-facing coverage counts every path but its aggregate
+`removed.by_chat` and message-time range expose only recoverable `local_delete`
+removals. Erasure paths appear as counts only; an existing per-chat queue item
+still reports its own removal count. Coverage counts one message ID per canonical
+conversation, even if both twin spellings left tombstones; erasure takes
+precedence. A later accepted chat deletion relabels previous local-only audit
+entries through its anchor (unknown times included), and delete-for-me relabels
+its listed IDs across aliases, so those entries stop advertising recoverable
+history. Counters and audit lines still describe the physical rows removed by
+each operation.
+
+The table is not pruned automatically; single-copy messages are aggregated without
+window ranking, and only duplicate twin copies need de-duplication.
+An operator may trim old audit evidence manually with the bridge stopped,
+after taking a backup. This permanently loses the ability to explain those
+removals; choose the retention date deliberately:
+
+
+```sh
+sqlite3 store/messages.db "DELETE FROM message_removals WHERE removed_at < '2026-01-01 00:00:00+00:00';"
+```
+
+Deleting rows frees pages for reuse; it does not necessarily shrink the file.
+
+Read absent keys without modifying the database:
+
+```sh
+sqlite3 -readonly store/messages.db "SELECT r.id, r.chat_jid, r.message_timestamp, r.removed_at, r.path FROM message_removals r WHERE r.chat_jid='5511999999999@s.whatsapp.net' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=r.id AND m.chat_jid=r.chat_jid) ORDER BY r.removed_at;"
+```
+
+This query checks one stored spelling only. Repeat it for the confirmed `@lid`
+and the other Brazilian ninth-digit spelling when present;
+`coverage(chat_jid=...)` resolves those spellings for you and recognizes a live
+row restored under an alias. For a LID recorded in `lid_chat_migrations`,
+coverage prefers its pinned phone over a later changed live mapping, including
+both Brazilian ninth-digit spellings; it keeps the reassigned phone separate.
+
+Revoke keeps the live row with `deleted_at`; disappearing-message settings do
+not run a row-deletion timer. Legacy LID migration moves rows to the phone chat
+and does not tombstone them. Media retention deletes cached bytes, not messages.
