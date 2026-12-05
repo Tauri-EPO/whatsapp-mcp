@@ -468,7 +468,6 @@ A gap overlapping removed messages was emptied locally, rather than missing hist
 `request_history` may bring those messages back from the phone. Older bridge databases
 without this audit table report zero removals.
 
-
 What the archive actually contains, and the periods it is missing. Read-only,
 computed from `messages.db` alone, so it answers while the bridge is down.
 

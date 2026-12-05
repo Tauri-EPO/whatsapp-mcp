@@ -681,7 +681,8 @@ cd whatsapp-bridge
 
 Do not remove `whatsapp-bridge/store/messages.db` for this recovery unless you
 also want to delete the local message archive.
-# Messages that used to be in the archive are gone
+
+## Messages that used to be in the archive are gone
 
 Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
 A gap overlapping these removals was emptied locally; `request_history` may
