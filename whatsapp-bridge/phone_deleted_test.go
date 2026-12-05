@@ -517,10 +517,10 @@ func TestPhoneDeletedZeroAnchor(t *testing.T) {
 	at := time.Now()
 	for _, seconds := range []int64{0, -1} {
 		r := &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: &seconds}
-		if got := phoneRemovalBound(r, at, false); !got.Equal(at) {
+		if got := phoneRemovalBound(r, at, at, false); !got.Equal(at) {
 			t.Fatal(got)
 		}
-		if got := phoneRemovalBound(r, at, true); !got.IsZero() {
+		if got := phoneRemovalBound(r, at, at, true); !got.IsZero() {
 			t.Fatal(got)
 		}
 	}
@@ -547,6 +547,29 @@ func TestPhoneDeletedForMeWithoutSenderMap(t *testing.T) {
 				t.Fatal(count, err)
 			}
 		})
+	}
+}
+
+func TestPhoneDeletedFutureAnchorlessEventStopsAtAdmission(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	now := time.Now().Truncate(time.Second)
+	b.phoneRemovalNow = func() time.Time { return now }
+	chat := types.NewJID("222", types.DefaultUserServer)
+	if err := ms.StoreChat(chat.String(), "Alice", now); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprint(i), ChatJID: chat.String(), Timestamp: now.Add(time.Duration(i) * time.Second), Content: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := phoneDeletionCompletion(b)
+	b.handleEvent(&events.ClearChat{JID: chat, Timestamp: now.Add(time.Hour)}, nil)
+	<-done
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
+		t.Fatal(marked, err)
 	}
 }
 

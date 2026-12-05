@@ -229,8 +229,9 @@ expose `deleted_on_phone_at` (ISO time or null), independently of a revoke's
 copy preserves the mark. This bookkeeping also runs in read-only mode.
 
 Chat deletion and clearing mark messages up to the action's last-message
-anchor, inclusively. A live event without an anchor uses the event time; a
-full-sync chat replay without an anchor marks nothing. Individual deletions
+anchor, inclusively. A live event without a positive anchor uses the earlier of
+the event time and local admission time, so an ahead-of-time phone clock cannot
+mark later messages. A full-sync chat replay without an anchor marks nothing. Individual deletions
 match the message ID, chat aliases and direction. Sender metadata cannot
 veto that owner-authorized key when its namespace is unresolved or absent.
 The bridge does not track stars, so it cannot distinguish starred messages
