@@ -683,6 +683,19 @@ def test_removal_hint_names_local_cleanup(removals, after):
     assert "usually means" not in hint
 
 
+def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
+    statements = []
+    connect = whatsapp._connect_messages_db
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
+    assert len(whatsapp.coverage(by_chat=True)["items"]) > 1
+    assert sum("sqlite_master" in sql and "name='message_removals'" in sql for sql in statements) == 1
+    assert sum("FROM message_removals" in sql for sql in statements) == 2  # identity scan and grouped page query
+
+
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
     import chat_policy
     from tests.conftest import BOB_LID

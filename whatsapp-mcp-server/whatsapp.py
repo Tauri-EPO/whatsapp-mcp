@@ -6308,7 +6308,10 @@ def _removal_aliases(cur: sqlite3.Cursor, extra: Sequence[str] = ()) -> dict[str
     return aliases
 
 
-def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -> dict[str, Any]:
+def _coverage_removed(
+    cur: sqlite3.Cursor, clause: str, params: Sequence[Any], *,
+    aliases: dict[str, str] | None = None, chat_limit: int | None = 50,
+) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
     result: dict[str, Any] = {
         "messages": 0,
@@ -6318,9 +6321,10 @@ def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -
         "by_chat": {},
         "truncated": False,
     }
-    if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
-        return result
-    aliases = _removal_aliases(cur)
+    if aliases is None:
+        if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
+            return result
+        aliases = _removal_aliases(cur)
     cur.execute(
         f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
         scoped AS (SELECT * FROM
@@ -6332,12 +6336,12 @@ def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -
         WHERE {clause})
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
-        (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT 51)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
-        (json.dumps(aliases), *params),
+        (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
+        (json.dumps(aliases), *params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last in cur.fetchall():
         if kind == "chat":
-            if len(result["by_chat"]) < 50:
+            if chat_limit is None or len(result["by_chat"]) < chat_limit:
                 result["by_chat"][path] = count
             else:
                 result["truncated"] = True
@@ -6437,6 +6441,20 @@ def _coverage_by_chat(
         (twin.jid if (twin := merged[jid]) else jid) for jid, name, *_ in rows if _is_placeholder_name(name)
     ]
     names = _contact_names(placeholders) if placeholders else {}
+    removal_counts: dict[str, int] = {}
+    aliases_by_jid: dict[str, list[str]] = {}
+    if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
+        identities = _removal_aliases(cur, [jid for jid, *_ in rows])
+        for jid, *_ in rows:
+            twin = merged[jid]
+            members = twin.aliases if twin else [jid]
+            canonical = {identities.get(member, member) for member in members}
+            aliases_by_jid[jid] = [alias for alias, owner in identities.items() if owner in canonical]
+        page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
+        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases)])
+        removal_counts = _coverage_removed(
+            cur, removal_where, [*window_params, *page_aliases], aliases=identities, chat_limit=None,
+        )["by_chat"]
     items = []
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
         twin = merged[jid]
@@ -6454,18 +6472,8 @@ def _coverage_by_chat(
             "messages": int(stored or 0),
             "stub_only": depth_of == 1,
         }
-        aliases = list(twin.aliases) if twin is not None else [jid]
-        counterparts = _cached_lid_counterparts([member.split("@", 1)[0] for member in aliases])
-        for member in list(aliases):
-            user, _, server = member.partition("@")
-            if user in counterparts and server in ("lid", "s.whatsapp.net"):
-                other = f"{counterparts[user]}@{'s.whatsapp.net' if server == 'lid' else 'lid'}"
-                if other not in aliases:
-                    aliases.append(other)
-        # The listing row has already passed the chat policy. Its confirmed
-        # aliases describe that same conversation, rather than separate grants.
-        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", aliases)])
-        item["removed"] = _coverage_removed(cur, removal_where, [*window_params, *aliases])["messages"]
+        # The page's listing rows passed policy before their aliases expanded.
+        item["removed"] = sum(removal_counts.get(alias, 0) for alias in aliases_by_jid.get(jid, []))
         if twin is not None:
             item["aliases"] = list(twin.aliases)
         items.append(item)
