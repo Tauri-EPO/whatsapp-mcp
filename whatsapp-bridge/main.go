@@ -314,7 +314,8 @@ func runBridgeWithClientFactory(cfg bridgeConfig, factory runtimeClientFactory) 
 	reconnectChan := make(chan bool, 1)
 	bridge.bindRuntimeClient()
 	if !bridge.installClient(client, client.Store.ID != nil, reconnectChan) {
-		os.Exit(1)
+		bridge.Shutdown(shutdownTimeout)
+		return 1
 	}
 	bridge.startPhoneRemovalWorker()
 	defer func() { bridge.Disconnect() }()
