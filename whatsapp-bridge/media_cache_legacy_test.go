@@ -376,6 +376,21 @@ func TestMigratedCacheRetainedTwinKeepsDirectoryOwnership(t *testing.T) {
 	if entry, err := storage.Lookup(t.Context(), row); err != nil || entry == nil {
 		t.Fatal("retained LID row lost its cached bytes", entry, err)
 	}
+	// Offline migration shares a wide snapshot across its workers: reading
+	// remains permissive while removal is guarded, with no per-file SQL.
+	snapshot, err := b.Store.mediaCacheLegacy(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage = localMediaStorage{root: b.StoreRoot, legacy: snapshot, store: &MessageStore{}}
+	row.ChatJID = phoneCacheChat
+	if entry, err := storage.Lookup(t.Context(), row); err != nil || entry == nil {
+		t.Fatal("wide snapshot prevented a read of shared bytes", entry, err)
+	}
+	results, err = storage.Delete(t.Context(), []mediaRow{row}, false)
+	if err != nil || results[0].Purged || !fileExists(file) {
+		t.Fatal("preloaded snapshot did not preserve the retained twin", results, err)
+	}
 }
 
 func TestMigratedCacheLedgerPhoneAlternate(t *testing.T) {

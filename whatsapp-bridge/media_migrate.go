@@ -111,11 +111,11 @@ func migrateMedia(ctx context.Context, store *MessageStore, root *os.Root, s3 *s
 		ctx = context.WithValue(ctx, mediaReadOnlyKey{}, true)
 	}
 	result := mediaMigrationResult{DryRun: dry, SkipReasons: map[string]int{}}
-	legacy, err := store.mediaCacheLegacy(ctx, false)
+	legacy, err := store.mediaCacheLegacy(ctx, true)
 	if err != nil {
 		return result, err
 	}
-	local := localMediaStorage{root: root, store: store, legacy: legacy}
+	local := localMediaStorage{root: root, legacy: legacy}
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	mapped := map[string]bool{}

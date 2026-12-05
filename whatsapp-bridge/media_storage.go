@@ -119,6 +119,11 @@ type localMediaStorage struct {
 
 func (s localMediaStorage) cacheLegacy(ctx context.Context, wide bool) (*mediaCacheLegacy, error) {
 	if s.legacy != nil && (!wide || s.legacy.wide) {
+		if !wide && s.legacy.wide {
+			read := *s.legacy
+			read.wide = false // reads may share bytes retained by a LID twin
+			return &read, nil
+		}
 		return s.legacy, nil
 	}
 	return s.store.mediaCacheLegacy(ctx, wide)

@@ -279,10 +279,13 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 		return ctx, func() {}, accountingError(err)
 	}
 	if used >= quota || incoming > quota-used || b.mediaQuotaNeedsLowWater.Load() {
-		legacy, err := b.Store.mediaCacheLegacy(accountingCtx, true)
-		if err != nil {
-			release()
-			return ctx, func() {}, accountingError(err)
+		var legacy *mediaCacheLegacy
+		if len(candidates) > 0 {
+			legacy, err = b.Store.mediaCacheLegacy(accountingCtx, true)
+			if err != nil {
+				release()
+				return ctx, func() {}, accountingError(err)
+			}
 		}
 		low := mediaQuotaLowWater(quota, target)
 		sort.Slice(candidates, func(i, j int) bool {
