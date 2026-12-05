@@ -104,6 +104,10 @@ others. Its rows remain readable using the LID chat JID.
 Brazilian mobile spellings with or without the ninth digit denote the same
 number: they do not trigger this guard, and the recorded pair adopts the
 current spelling without changing its original migration timestamp.
+The guard cannot verify migrations performed by older releases: records are
+written only when this code migrates a LID chat. Earlier migrated pairs have
+no record and are not protected; the first migration after upgrade records
+the mapping available at that time. The table is not seeded from old data.
 Startup also preserves that LID's sender identity and namespace in every chat,
 including groups; it excludes guarded senders before building the rewrite map.
 If only sender rows remain, `Skipping LID sender ...: mapping changed` reports
