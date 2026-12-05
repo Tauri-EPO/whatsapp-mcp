@@ -195,3 +195,15 @@ func TestUndecryptableReactionAndHistoryRetryTwins(t *testing.T) {
 		if err:=b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
 	}
 }
+
+func TestUndecryptableBatchFastPathAndNewMarker(t *testing.T) {
+	ms:=newTestMessageStore(t);chat:="5511999999999@s.whatsapp.net";seedChats(t,ms,chat);stamp:=time.Now().Truncate(time.Second)
+	if err:=ms.Batch(func(batch *messageBatch)error {
+		for _,id:=range []string{"first","second"}{if err:=batch.StoreMessage(storedMessage{ID:id,ChatJID:chat,Content:"text",Timestamp:stamp});err!=nil{return err}}
+		if !batch.markersChecked || batch.markersActive {t.Fatal("normal batch did not cache marker absence")}
+		if err:=batch.StoreMessage(storedMessage{ID:"new-marker",ChatJID:chat,MediaType:"undecryptable",Timestamp:stamp});err!=nil{return err}
+		if !batch.markersActive{t.Fatal("same-batch marker not detected")}
+		return batch.StoreMessage(storedMessage{ID:"new-marker",ChatJID:chat,Content:"real",Timestamp:stamp.Add(time.Hour)})
+	});err!=nil{t.Fatal(err)}
+	var raw any;if err:=ms.db.QueryRow(`SELECT timestamp FROM messages WHERE id='new-marker'`).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
+}

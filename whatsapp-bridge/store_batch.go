@@ -164,6 +164,8 @@ type messageBatch struct {
 	receiptsActive   bool
 	metadataPrepared map[pendingOriginalKey]bool
 	historyReplay    bool
+	markersChecked bool
+	markersActive bool
 }
 
 type pendingOriginalKey struct {
@@ -245,7 +247,7 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 	}
 	message.HistoryReplay = b.historyReplay
 	return b.write(func() error {
-		stamp,err:=markerTimestamp(b.tx,message.ChatJID,message.ID,message.Timestamp,message.PendingChatAlias)
+		stamp,err:=b.markerTime(message.ChatJID,message.ID,message.Timestamp,message.PendingChatAlias)
  if err!=nil{return err};message.Timestamp=stamp
 		key := pendingOriginalKey{id: message.ID, own: message.IsFromMe}
 		if prepared := message.PendingPreparation; prepared != nil && !b.metadataPrepared[key] {
@@ -265,7 +267,8 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if err != nil {
 			return err
 		}
-		if message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
+		if message.MediaType=="undecryptable" {b.markersActive=true}
+		if b.markersActive && message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
 			// A twin marker is diagnostic state, not a removed archive message.
 			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil {
 				return err
@@ -296,8 +299,17 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		if b.receiptsActive {
 			return consumePendingReceipts(b.tx, message, now)
 		}
-		return nil // a bulk import without pending metadata does no per-row side-table SQL
+		return nil // Without pending metadata or markers, only the row upsert runs per message.
 	})
+}
+
+func (b *messageBatch) markerTime(chat,id string,incoming time.Time,aliases ...string)(time.Time,error) {
+	if !b.markersChecked {
+		if err:=b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE media_type='undecryptable')`).Scan(&b.markersActive);err!=nil{return incoming,err}
+		b.markersChecked=true
+	}
+	if !b.markersActive{return incoming,nil}
+	return markerTimestamp(b.tx,chat,id,incoming,aliases...)
 }
 
 // A phone replay can normalize a formerly unmapped LID to the phone chat.

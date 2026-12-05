@@ -302,7 +302,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					}
 					msgTimestamp := time.Unix(int64(ts), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
 					var markerErr error
- msgTimestamp,markerErr = markerTimestamp(batch.tx, chatJID, msgID, msgTimestamp, ready.chatAlias)
+ msgTimestamp,markerErr = batch.markerTime(chatJID, msgID, msgTimestamp, ready.chatAlias)
  if markerErr!=nil{return markerErr}
 					if msgTimestamp.Unix() != int64(ts) && ex.mediaType != "document" && ex.mediaType != "" { //nolint:gosec // WhatsApp seconds-since-epoch fit int64
 						_, ex.filename, _, _, _, _, _ = extractMediaInfo(ex.inner, msgTimestamp, msgID)
