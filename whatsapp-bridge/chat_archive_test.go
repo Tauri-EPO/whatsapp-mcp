@@ -360,7 +360,7 @@ func TestArchiveParticipantCancellation(t *testing.T) {
 }
 
 func TestArchiveDefiniteRejections(t *testing.T) {
-	for _, failure := range []error{whatsmeow.ErrAppStateUpdate, whatsmeow.ErrNotConnected,
+	for _, failure := range []error{whatsmeow.ErrAppStateUpdate,
 		errors.New("no app state keys found, creating app state keys is not yet supported")} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			store := newTestMessageStore(t)

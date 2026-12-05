@@ -227,7 +227,7 @@ func appStateDefinitelyNotApplied(err error) bool {
 	}
 	var notSent appStateNotSentError
 	if errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
-		errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
+		errors.Is(err, whatsmeow.ErrClientIsNil) ||
 		errors.Is(err, sqlstore.ErrInvalidLength) ||
 		err.Error() == "no app state keys found, creating app state keys is not yet supported" {
 		return true

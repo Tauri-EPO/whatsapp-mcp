@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,16 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
+
+func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
+	b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
+	chat:=types.NewJID("222",types.DefaultUserServer);before:=time.Now()
+	b.SendAppState=func(context.Context,appstate.PatchInfo)error{return whatsmeow.ErrNotConnected}
+	err:=b.sendRemovalAppState(context.Background(),appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}})
+	rec:=httptest.NewRecorder();writeAppStateResult(rec,err,map[string]any{},"Chat delete")
+	if rec.Code!=502 || !strings.Contains(rec.Body.String(),"outcome is unknown") || strings.Contains(rec.Body.String(),"safe to retry") {t.Fatal(rec.Code,rec.Body.String())}
+	if !b.removalEcho(phoneRemovalKey{"delete_chat",chat.String(),""},before.Add(30*time.Minute)) {t.Fatal("uncertain disconnect discarded echo key")}
+}
 
 func TestPhoneRemovalsObserveOnly(t *testing.T) {
 	for _, kind := range []string{"delete_for_me", "delete_chat", "clear_chat"} {
@@ -148,12 +159,12 @@ func TestPhoneRemovalUnknownOutcomeKeepsEchoKey(t *testing.T) {
 }
 
 func TestAppStateDefiniteRejections(t *testing.T) {
-	for _, err := range []error{whatsmeow.ErrAppStateUpdate, whatsmeow.ErrNotConnected, whatsmeow.ErrClientIsNil, appStateNotSentError{context.Canceled}, fmt.Errorf("no app state keys found, creating app state keys is not yet supported")} {
+	for _, err := range []error{whatsmeow.ErrAppStateUpdate, whatsmeow.ErrClientIsNil, appStateNotSentError{context.Canceled}, fmt.Errorf("no app state keys found, creating app state keys is not yet supported")} {
 		if !appStateDefinitelyNotApplied(err) {
 			t.Fatal("rejection not recognized", err)
 		}
 	}
-	for _, err := range []error{nil, context.DeadlineExceeded, fmt.Errorf("failed to fetch app state after sending update: %w", whatsmeow.ErrNotConnected)} {
+	for _, err := range []error{nil, context.DeadlineExceeded, whatsmeow.ErrNotConnected, fmt.Errorf("failed to fetch app state after sending update: %w", whatsmeow.ErrNotConnected)} {
 		if appStateDefinitelyNotApplied(err) {
 			t.Fatal("possible application treated as rejection", err)
 		}
