@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -230,6 +231,7 @@ type undecryptableRequests struct {
 	refilled                  time.Time
 }
 type undecryptableRequest struct {
+	client                         *whatsmeow.Client
 	info                           types.MessageInfo
 	chat                           string
 	ready, expires, queued, sentAt time.Time
@@ -246,6 +248,12 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 	b.enqueueUndecryptable(info, chat, true)
 }
 func (b *Bridge) enqueueUndecryptable(info types.MessageInfo, chat string, countDrop bool) {
+	b.enqueueUndecryptableForClient(info, chat, countDrop, b.currentClient())
+}
+func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat string, countDrop bool, client *whatsmeow.Client) {
+	if b.operatorLogout.Load() || b.currentClient() != client || b.operatorRetiredClient.Load() == client {
+		return
+	}
 	canonical, err := types.ParseJID(chat)
 	if err != nil || !undecryptableConversation(canonical) || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) {
 		return
@@ -277,7 +285,10 @@ func (b *Bridge) enqueueUndecryptable(info types.MessageInfo, chat string, count
 		delay = 30 * time.Second
 	}
 	b.startUndecryptableWorkerLocked()
-	r.jobs[key] = undecryptableRequest{info: info, chat: chat, ready: now.Add(delay), queued: now, expires: now.Add(4 * time.Hour)}
+	if b.currentClient() != client || b.operatorLogout.Load() {
+		return
+	}
+	r.jobs[key] = undecryptableRequest{client: client, info: info, chat: chat, ready: now.Add(delay), queued: now, expires: now.Add(4 * time.Hour)}
 	select {
 	case r.wake <- struct{}{}:
 	default:
@@ -387,6 +398,12 @@ func (b *Bridge) undecryptablePolicyAllowed() bool {
 	return snapshot.policy.allowsTool("request_history")
 }
 func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
+	if job.client == nil {
+		job.client = b.currentClient()
+	}
+	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
+		return true
+	}
 	if !job.sentAt.IsZero() {
 		return b.recordUndecryptableRequest(job)
 	}
@@ -457,10 +474,18 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
 	defer cancel()
+	b.clientGate.RLock()
+	defer b.clientGate.RUnlock()
+	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
+		return true
+	}
+	if !b.undecryptableReady() {
+		return false
+	}
 	send := b.UnavailableRequest
 	if send == nil {
 		send = func(ctx context.Context, info types.MessageInfo) error {
-			client := b.currentClient()
+			client := job.client
 			_, err := client.SendPeerMessage(ctx, client.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID))
 			return err
 		}
@@ -507,6 +532,7 @@ func (b *Bridge) restoreUndecryptableRequests() {
 	}
 }
 func (b *Bridge) loadUndecryptableEntries() {
+	client := b.currentClient()
 	const page = 256
 	for offset := 0; b.ctx.Err() == nil; offset += page {
 		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-24*time.Hour)), page, offset)
@@ -549,10 +575,27 @@ func (b *Bridge) loadUndecryptableEntries() {
 			if full {
 				return
 			}
-			b.enqueueUndecryptable(entry.info, entry.chat, false)
+			b.enqueueUndecryptableForClient(entry.info, entry.chat, false, client)
 		}
 		if read < page {
 			return
 		}
 	}
+}
+
+func (b *Bridge) resetUndecryptableRequests() {
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	clear(r.jobs)
+	r.restore = false
+	r.refilled = time.Time{}
+	r.mu.Unlock()
+}
+func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
+	b.resetUndecryptableRequests()
+	if b.Store == nil {
+		return nil
+	}
+	_, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages`)
+	return err
 }

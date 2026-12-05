@@ -196,6 +196,9 @@ func (b *Bridge) drainOperatorClients(ctx context.Context) bool {
 }
 
 func (b *Bridge) wipeOperatorSession(ctx context.Context) error {
+	if err := b.clearUndecryptableAccount(ctx); err != nil {
+		return err
+	}
 	if b.wipeSession != nil {
 		return b.wipeSession(ctx)
 	}

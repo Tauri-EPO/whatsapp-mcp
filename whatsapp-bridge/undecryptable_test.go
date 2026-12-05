@@ -530,6 +530,91 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableRequestUsesLogoutGate(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("gated", chat, time.Now())
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	ready, sent, done := make(chan struct{}, 1), make(chan struct{}, 1), make(chan bool, 1)
+	b.sessionReady = func() bool {
+		select {
+		case ready <- struct{}{}:
+		default:
+		}
+		return true
+	}
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { sent <- struct{}{}; return nil }
+	b.clientGate.Lock()
+	go func() {
+		job := undecryptableRequest{client: b.currentClient(), info: info, chat: chat.String()}
+		done <- b.requestUndecryptable(&job)
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		b.clientGate.Unlock()
+		t.Fatal("request did not reach readiness gate")
+	}
+	b.operatorLogout.Store(true)
+	select {
+	case <-sent:
+		b.clientGate.Unlock()
+		t.Fatal("request escaped logout gate")
+	default:
+	}
+	b.clientGate.Unlock()
+	select {
+	case settled := <-done:
+		if !settled {
+			t.Fatal("retired request retained")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not stop")
+	}
+	select {
+	case <-sent:
+		t.Fatal("request sent after logout")
+	default:
+	}
+}
+
+func TestUndecryptableAccountChangeDropsRecovery(t *testing.T) {
+	for _, mode := range []string{"replace", "logged-out", "operator-wipe"} {
+		t.Run(mode, func(t *testing.T) {
+			first := newTestClientWithSelf(&mockLIDStore{}, types.NewJID("5511999999999", types.DefaultUserServer))
+			b := testBridge(t, first, newTestMessageStore(t), installRecordingLogger(t))
+			b.UndecryptableDelay = time.Hour
+			info := unreadableInfo("old-account", types.NewJID("123456789", types.HiddenUserServer), time.Now())
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			oldJob := undecryptableRequest{client: first, info: info, chat: info.Chat.String()}
+			switch mode {
+			case "logged-out":
+				b.handleEvent(&events.LoggedOut{}, nil)
+			case "operator-wipe":
+				b.wipeSession = func(context.Context) error { return nil }
+				if err := b.wipeOperatorSession(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			second := newTestClientWithSelf(&mockLIDStore{}, types.NewJID("5511888888888", types.DefaultUserServer))
+			b.installClient(second, true, make(chan bool, 1))
+			b.sessionReady = func() bool { return true }
+			b.UnavailableRequest = func(context.Context, types.MessageInfo) error {
+				t.Error("new account asked about old message")
+				return nil
+			}
+			b.loadUndecryptableEntries()
+			r := &b.undecryptableRequests
+			r.mu.Lock()
+			queued := len(r.jobs)
+			r.mu.Unlock()
+			if queued != 0 || unreadableCount(t, b.Store) != 0 || !b.requestUndecryptable(&oldJob) {
+				t.Fatal("account evidence survived", queued)
+			}
+		})
+	}
+}
+
 func TestUndecryptableHistoryVoteTimestamp(t *testing.T) {
 	b := testBridge(t, newTestClientWithSelf(&mockLIDStore{}, selfPhone), newTestMessageStore(t), installRecordingLogger(t))
 	b.UndecryptableDelay = time.Hour
