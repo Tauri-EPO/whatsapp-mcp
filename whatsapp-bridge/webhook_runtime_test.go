@@ -31,6 +31,12 @@ import (
 
 const fakeWebhookSecret = "0123456789abcdef-Fake-Webhook-Secret"
 
+// webhookSettle is the ceiling of every "wait until the worker got there"
+// loop in this file. Each loop leaves as soon as its condition holds, so the
+// value only matters when a test is broken; one second was reached by a
+// cancelled round trip under the race detector on a loaded runner (#909).
+const webhookSettle = 30 * time.Second
+
 func TestRuntimeWebhookConfigurationLog(t *testing.T) {
 	b, server, destination, _, logger := runtimeWebhookFixture(t, nil)
 	globalLogger := installRecordingLogger(t)
@@ -335,7 +341,7 @@ func TestRuntimeWebhookConnectionSharesQueueAndDebounce(t *testing.T) {
 	rw.mu.Unlock()
 	g.delivery <- struct{}{}
 	rw.enqueue(runtimeWebhookEvent{Event: "message.received"}, true)
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for len(g.queue) != 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -612,7 +618,7 @@ func TestRuntimeWebhookRetriesDisableHealthAndReenable(t *testing.T) {
 			t.Fatal("retry changed event identity")
 		}
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for b.RuntimeWebhook.snapshot().Enabled && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -637,7 +643,7 @@ func TestRuntimeWebhookRetriesDisableHealthAndReenable(t *testing.T) {
 	_ = receiveWebhook(t, receipts)
 	b.RuntimeWebhook.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	_ = receiveWebhook(t, receipts)
-	deadline = time.Now().Add(time.Second)
+	deadline = time.Now().Add(webhookSettle)
 	for b.RuntimeWebhook.snapshot().LastSuccess == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -865,7 +871,7 @@ func TestRuntimeWebhookQueueBoundAndDeleteCancels(t *testing.T) {
 	g.delivery <- struct{}{}
 	event := runtimeWebhookEvent{Event: "message.received", Type: "text", Timestamp: time.Now()}
 	rw.enqueue(event, true)
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for len(g.queue) != 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -972,7 +978,7 @@ func TestRuntimeWebhookAttemptAndAgeCaps(t *testing.T) {
 					_ = receiveWebhook(t, receipts)
 				}
 			}
-			deadline := time.Now().Add(time.Second)
+			deadline := time.Now().Add(webhookSettle)
 			for b.RuntimeWebhook.snapshot().Dropped == 0 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
@@ -1244,7 +1250,7 @@ func TestRuntimeWebhookReviewRestartTolerance(t *testing.T) {
 	status.Store(204)
 	b.RuntimeWebhook.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	_ = receiveWebhook(t, receipts)
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for b.RuntimeWebhook.snapshot().LastSuccess == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -1604,7 +1610,7 @@ func TestRuntimeWebhookRound2FailureBeforeBackoffExpiry(t *testing.T) {
 	for n := uint64(1); n <= 2; n++ {
 		rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 		_ = receiveWebhook(t, receipts)
-		deadline := time.Now().Add(time.Second)
+		deadline := time.Now().Add(webhookSettle)
 		for rw.dropped.Load() < n && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
@@ -1670,7 +1676,7 @@ func TestRuntimeWebhookRound2PolicyAndDropLogRate(t *testing.T) {
 				rw.mu.Unlock()
 			} else {
 				rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
-				deadline := time.Now().Add(time.Second)
+				deadline := time.Now().Add(webhookSettle)
 				for len(g.queue) != 0 && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
@@ -1713,7 +1719,7 @@ func TestRuntimeWebhookRound2PolicyAndDropLogRate(t *testing.T) {
 			}
 			rw.remove()
 			if !disabled {
-				deadline := time.Now().Add(time.Second)
+				deadline := time.Now().Add(webhookSettle)
 				for rw.dropped.Load() < 358 && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
@@ -1743,7 +1749,7 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 					t.Fatalf("delete=%d", code)
 				}
 			}
-			deadline := time.Now().Add(time.Second)
+			deadline := time.Now().Add(webhookSettle)
 			for rw.dropped.Load() < 11 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
@@ -1788,7 +1794,7 @@ func TestRuntimeWebhookRound2RetiredWorkerOwnsLogger(t *testing.T) {
 	// The retired worker resumes after cleanup changes the sanctioned global.
 	nextLogger := installRecordingLogger(t)
 	close(release)
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for !strings.Contains(logger.String(), "configuration_changed") && !strings.Contains(nextLogger.String(), "configuration_changed") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
