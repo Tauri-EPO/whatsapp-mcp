@@ -259,12 +259,7 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 		at               time.Time
 	}
 	var candidates []candidate
-	legacy, err := b.Store.mediaCacheLegacy(accountingCtx, true)
-	if err != nil {
-		release()
-		return ctx, func() {}, accountingError(err)
-	}
-	err = legacy.each(accountingCtx, b.StoreRoot, func(chat string, file *cachedMedia) {
+	err = eachCachedMediaContext(accountingCtx, b.StoreRoot, func(chat string, file *cachedMedia) {
 		if active[path.Join(chat, file.name)] {
 			return
 		}
@@ -284,6 +279,11 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 		return ctx, func() {}, accountingError(err)
 	}
 	if used >= quota || incoming > quota-used || b.mediaQuotaNeedsLowWater.Load() {
+		legacy, err := b.Store.mediaCacheLegacy(accountingCtx, true)
+		if err != nil {
+			release()
+			return ctx, func() {}, accountingError(err)
+		}
 		low := mediaQuotaLowWater(quota, target)
 		sort.Slice(candidates, func(i, j int) bool {
 			if candidates[i].at.Equal(candidates[j].at) {
@@ -299,7 +299,7 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 			if used <= low && incoming <= quota-used {
 				break
 			}
-			found, err := legacy.find(b.StoreRoot, file.chat, []string{file.name})
+			found, err := legacy.find(b.StoreRoot, legacy.owner(file.chat, file.name), []string{file.name})
 			if err != nil || found == nil {
 				continue
 			}

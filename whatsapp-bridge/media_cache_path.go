@@ -269,12 +269,16 @@ func eachMediaDirEntry(ctx context.Context, root *os.Root, fn func(fs.DirEntry) 
 }
 
 func eachCachedMediaContext(ctx context.Context, root *os.Root, fn func(chat string, file *cachedMedia)) error {
+	return eachCachedMediaWithOpener(ctx, root, openChatMediaDir, fn)
+}
+
+func eachCachedMediaWithOpener(ctx context.Context, root *os.Root, openDir func(*os.Root, string) (*os.Root, error), fn func(string, *cachedMedia)) error {
 	return eachMediaDirEntry(ctx, root, func(entry fs.DirEntry) error {
 		chat := entry.Name()
 		if !isChatDir(entry) || checkMediaPathComponents(chat, "probe") != nil {
 			return nil
 		}
-		dir, err := openChatMediaDir(root, chat)
+		dir, err := openDir(root, chat)
 		if err != nil {
 			return nil
 		}

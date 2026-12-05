@@ -189,23 +189,47 @@ func (l *mediaCacheLegacy) find(root *os.Root, chat string, names []string) (*ca
 	return nil, refused
 }
 
-// Walk physical directories once; attribute mixed files by their archived row,
-// and expose one preferred copy (phone first) to accounting and eviction.
+// Per-chat attribution walks physical directories once, borrowing the walk's
+// pinned file handle. Other directories are opened only to check duplicates,
+// once per operation. Instance totals use the physical walk directly.
 func (l *mediaCacheLegacy) each(ctx context.Context, root *os.Root, fn func(string, *cachedMedia)) error {
-	return eachCachedMediaContext(ctx, root, func(chat string, file *cachedMedia) {
+	return l.eachWithOpener(ctx, root, openChatMediaDir, fn)
+}
+
+func (l *mediaCacheLegacy) eachWithOpener(ctx context.Context, root *os.Root, openDir func(*os.Root, string) (*os.Root, error), fn func(string, *cachedMedia)) error {
+	probes := map[string]*os.Root{}
+	defer func() {
+		for _, dir := range probes {
+			if dir != nil {
+				_ = dir.Close()
+			}
+		}
+	}()
+	return eachCachedMediaWithOpener(ctx, root, openDir, func(chat string, file *cachedMedia) {
 		owner := l.owner(chat, file.name)
-		if l == nil || (owner == chat && len(l.dirs[chat]) == 0) {
+		if owner == chat {
 			fn(owner, file)
 			return
 		}
-		found, _ := l.find(root, owner, []string{file.name})
-		if found == nil {
-			return
+		for _, earlier := range append([]string{owner}, l.dirs[owner]...) {
+			if earlier == chat {
+				break
+			}
+			if l.owner(earlier, file.name) != owner {
+				continue
+			}
+			dir, tried := probes[earlier]
+			if !tried {
+				dir, _ = openDir(root, earlier)
+				probes[earlier] = dir
+			}
+			if dir != nil {
+				if _, err := statCachedMedia(dir, file.name); err == nil {
+					return
+				}
+			}
 		}
-		defer found.Close()
-		if found.chat == chat {
-			fn(owner, found)
-		}
+		fn(owner, file)
 	})
 }
 

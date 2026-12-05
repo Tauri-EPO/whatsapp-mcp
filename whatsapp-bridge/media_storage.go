@@ -212,11 +212,7 @@ func (s localMediaStorage) Delete(ctx context.Context, rows []mediaRow, dry bool
 
 func (s localMediaStorage) Usage(ctx context.Context) (mediaCacheUsage, error) {
 	var usage mediaCacheUsage
-	legacy, err := s.cacheLegacy(ctx, true)
-	if err != nil {
-		return usage, err
-	}
-	err = legacy.each(ctx, s.root, func(chat string, file *cachedMedia) {
+	err := eachCachedMediaContext(ctx, s.root, func(chat string, file *cachedMedia) {
 		usage.Bytes += file.info.Size()
 		usage.Files++
 		if chat == "status@broadcast" {

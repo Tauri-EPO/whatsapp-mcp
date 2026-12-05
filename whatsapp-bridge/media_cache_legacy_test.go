@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -136,9 +138,13 @@ func TestMigratedCachePurgeAndDuplicates(t *testing.T) {
 				usage, err := b.mediaStorage().Usage(t.Context())
 				wantBytes := int64(len("legacy bytes"))
 				if duplicate {
-					wantBytes = 5
+					wantBytes += 5
 				}
-				if err != nil || usage.Files != 1 || usage.Bytes != wantBytes {
+				wantFiles := 1
+				if duplicate {
+					wantFiles++
+				}
+				if err != nil || usage.Files != wantFiles || usage.Bytes != wantBytes {
 					t.Fatal(usage, err)
 				}
 				entry, err := b.mediaStorage().Lookup(t.Context(), row)
@@ -155,6 +161,61 @@ func TestMigratedCachePurgeAndDuplicates(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type countedCacheReader struct {
+	*sql.DB
+	queries int
+}
+
+func (r *countedCacheReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.queries++
+	return r.DB.QueryContext(ctx, query, args...)
+}
+
+func TestLegacyCacheAccountingWalkBounded(t *testing.T) {
+	b, _, _ := migratedCacheFixture(t)
+	for i := range 50 {
+		name := mediaFileName("image", time.Now(), fmt.Sprintf("FILE%d", i), "")
+		if _, err := writeMediaFile(b.StoreRoot, filepath.Join(legacyCacheChat, name), func(f *os.File) error { _, err := f.Write([]byte("x")); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader := &countedCacheReader{DB: b.Store.db}
+	legacy, err := readMediaCacheLegacy(t.Context(), reader, true)
+	if err != nil || reader.queries != 2 {
+		t.Fatal("ownership must be one ledger and one batch query", reader.queries, err)
+	}
+	for _, attributed := range []bool{false, true} {
+		opens := map[string]int{}
+		openDir := func(root *os.Root, chat string) (*os.Root, error) {
+			opens[chat]++
+			return openChatMediaDir(root, chat)
+		}
+		files := 0
+		callback := func(_ string, _ *cachedMedia) { files++ }
+		if attributed {
+			err = legacy.eachWithOpener(t.Context(), b.StoreRoot, openDir, callback)
+		} else {
+			err = eachCachedMediaWithOpener(t.Context(), b.StoreRoot, openDir, callback)
+		}
+		if err != nil || files != 51 || opens[legacyCacheChat] != 1 || opens[phoneCacheChat] > 1 || reader.queries != 2 {
+			t.Fatal(attributed, files, opens, reader.queries, err)
+		}
+	}
+	// A nil database would panic if either physical totals or an ordinary
+	// quota admission attempted any ledger/ownership SQL.
+	b.Store = &MessageStore{}
+	usage, err := b.mediaStorage().Usage(t.Context())
+	if err != nil || usage.Files != 51 || usage.Bytes != 62 {
+		t.Fatal(usage, err)
+	}
+	b.MediaQuotaBytes = 10000
+	_, release, err := b.acquireMediaQuota(t.Context(), 1)
+	release()
+	if err != nil {
+		t.Fatal("plain quota admission consulted the database", err)
 	}
 }
 
