@@ -237,7 +237,10 @@ func (b *Bridge) downloadMediaAttempt(ctx context.Context, messageID, chatJID st
 		if err := checkCachedMediaLimit(ctx, root, cached); err != nil {
 			return false, "", "", "", err
 		}
-		absPath = storePath(filepath.FromSlash(cached))
+		absPath, err = filepath.Abs(storePath(filepath.FromSlash(cached)))
+		if err != nil {
+			return false, "", "", "", fmt.Errorf("failed to get absolute path: %v", err)
+		}
 		b.Log.Debugf("📁 File already exists: %s", absPath)
 		return true, mediaType, filepath.Base(absPath), absPath, nil
 	}

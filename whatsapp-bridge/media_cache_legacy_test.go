@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow"
 )
 
 const legacyCacheChat = "111@lid"
@@ -80,6 +82,40 @@ func TestMigratedCacheDownloadAndRead(t *testing.T) {
 	}
 	if original, err := os.ReadFile(file); err != nil || string(original) != "legacy bytes" { //nolint:gosec // file is created by migratedCacheFixture inside this test's temporary store.
 		t.Fatal("new write changed the legacy file", string(original), err)
+	}
+}
+
+func TestMigratedCacheRelativeStoreDownloadPath(t *testing.T) {
+	b, row, legacy := migratedCacheFixture(t)
+	root := storeDir()
+	t.Chdir(filepath.Dir(root))
+	t.Setenv(storeDirEnv, filepath.Base(root))
+	if err := b.StoreRoot.Remove(filepath.Join(legacyCacheChat, filepath.Base(legacy))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Store.db.Exec(`UPDATE messages SET direct_path='/fake',media_key=x'01',file_sha256=x'02',file_enc_sha256=x'03',file_length=12 WHERE id=?`, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	b.Client = newTestClient(&mockLIDStore{})
+	transfers := 0
+	b.mediaTransfer = func(ctx context.Context, _ whatsmeow.DownloadableMessage, rel string) (int64, error) {
+		transfers++
+		return writeMediaDownload(ctx, b.StoreRoot, rel, func(_ context.Context, f whatsmeow.File) error { _, err := f.Write([]byte("legacy bytes")); return err })
+	}
+	want := filepath.Join(root, phoneCacheChat, filepath.Base(legacy))
+	for attempt := range 3 {
+		if attempt == 2 {
+			if err := b.StoreRoot.Rename(filepath.Join(phoneCacheChat, filepath.Base(legacy)), filepath.Join(legacyCacheChat, filepath.Base(legacy))); err != nil {
+				t.Fatal(err)
+			}
+			want = legacy
+		}
+		rec := httptest.NewRecorder()
+		b.handleDownload()(rec, downloadRequest("", `{"message_id":"CACHED","chat_jid":"222@s.whatsapp.net"}`))
+		var response DownloadMediaResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != 200 || response.Path != want || !filepath.IsAbs(response.Path) || transfers != 1 {
+			t.Fatal(attempt, rec.Code, rec.Body.String(), transfers, err)
+		}
 	}
 }
 
@@ -213,6 +249,7 @@ func TestMigratedCacheRetainedTwinKeepsDirectoryOwnership(t *testing.T) {
 	if code != 200 || result.PurgedFiles != 0 || !fileExists(file) {
 		t.Fatal("criteria purge crossed into a retained LID twin", code, result)
 	}
+
 }
 
 func TestMigratedCacheLedgerPhoneAlternate(t *testing.T) {
