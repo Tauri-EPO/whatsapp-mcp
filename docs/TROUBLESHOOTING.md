@@ -723,7 +723,13 @@ is gone. The table, exports and per-chat INFO lines retain this content-free
 evidence. Agent-facing coverage counts every path but its aggregate
 `removed.by_chat` and message-time range expose only recoverable `local_delete`
 removals. Erasure paths appear as counts only; an existing per-chat queue item
-still reports its own removal count.
+still reports its own removal count. Coverage counts one message ID per canonical
+conversation, even if both twin spellings left tombstones; erasure takes
+precedence. A later accepted chat deletion relabels previous local-only audit
+entries through its anchor (unknown times included), and delete-for-me relabels
+its listed IDs across aliases, so those entries stop advertising recoverable
+history. Counters and audit lines still describe the physical rows removed by
+each operation.
 
 An operator may trim old audit evidence manually with the bridge stopped,
 after taking a backup. This permanently loses the ability to explain those

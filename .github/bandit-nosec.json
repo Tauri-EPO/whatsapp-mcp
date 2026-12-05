@@ -500,7 +500,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_removed",
-    "fingerprint": "a4a2a7c4f3564fb66e401883af5ea83ddfaa775afb6dd74ea7f030ffcd9b8372",
+    "fingerprint": "fe987b3374f1ee29d7762ac1132430b9efd88da9a8c9509e64cc4048cab69f8a",
     "reason": "coverage supplies internal scope predicates and fixed grouping columns; all values are bound"
   },
   {

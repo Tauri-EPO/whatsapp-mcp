@@ -492,6 +492,11 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 `removed` reports locally removed messages still absent from the archive: `messages`,
 `first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,
 `delete_for_me`, `orphan`). Each `by_chat` item also has a `removed` count.
+These counts include each distinct message ID per canonical conversation once,
+even if both phone and LID copies left tombstones; an erasure path wins over
+`local_delete`. An accepted `delete_chat` relabels earlier local-only tombstones
+through its anchor (unknown message times included); `delete_messages_for_me`
+relabels earlier copies of its listed IDs across the operation's aliases.
 `removed.by_chat` maps only `local_delete` conversation JIDs to local-only counts, combining phone,
 LID and ninth-digit spellings before ranking people, largest first, capped at 50 with
 `removed.truncated` for overflow. This includes chats completely emptied by

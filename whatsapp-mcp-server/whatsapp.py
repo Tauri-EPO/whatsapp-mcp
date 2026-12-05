@@ -6445,15 +6445,24 @@ def _coverage_removed(
     cur.connection.commit()
     cur.execute(
         f"""WITH aliases AS (SELECT jid, canonical FROM temp.coverage_removal_aliases),
-        scoped AS (SELECT * FROM
+        scoped_rows AS (SELECT * FROM
         (SELECT r.*, r.message_timestamp AS timestamp, COALESCE(identity.canonical, r.chat_jid) AS canonical
               FROM message_removals r LEFT JOIN aliases identity ON identity.jid=r.chat_jid
               WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND
                 (live.chat_jid=r.chat_jid OR live.chat_jid IN
                   (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
                    WHERE own.jid=r.chat_jid)))) messages
-        WHERE {clause})
-        SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at), MIN(message_timestamp), MAX(message_timestamp) FROM scoped GROUP BY path
+        WHERE {clause}),
+        ranked AS (SELECT *,
+            MIN(removed_at) OVER (PARTITION BY id, canonical) AS first_copy_removed_at,
+            MAX(removed_at) OVER (PARTITION BY id, canonical) AS last_copy_removed_at,
+            ROW_NUMBER() OVER (
+            PARTITION BY id, canonical ORDER BY
+              CASE path WHEN 'chat_delete' THEN 0 WHEN 'delete_for_me' THEN 1
+                        WHEN 'orphan' THEN 2 ELSE 3 END,
+              removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows),
+        scoped AS (SELECT * FROM ranked WHERE copy_rank=1)
+        SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(message_timestamp), MAX(message_timestamp) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
         (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
         (*params, chat_limit + 1 if chat_limit is not None else -1),

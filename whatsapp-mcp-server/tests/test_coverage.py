@@ -1105,3 +1105,35 @@ def test_removal_restoration_uses_canonical_temp_index(identity_archive):
         assert not conn.in_transaction
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(
+    "phone_path,lid_path,winner",
+    [
+        ("delete_for_me", "delete_for_me", "delete_for_me"),
+        ("local_delete", "delete_for_me", "delete_for_me"),
+        ("delete_for_me", "local_delete", "delete_for_me"),
+        ("orphan", "delete_for_me", "delete_for_me"),
+        ("chat_delete", "delete_for_me", "chat_delete"),
+        ("local_delete", "local_delete", "local_delete"),
+    ],
+)
+def test_removal_counts_one_message_across_twin_copies(identity_archive, phone_path, lid_path, winner):
+    with identity_archive.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES ('same-id', ?, ?, ?, '2026-07-25')",
+            [(IDENTITY_SPELLINGS[0], "2026-09-01", phone_path), (IDENTITY_SPELLINGS[2], "2026-09-02", lid_path)],
+        )
+    result = whatsapp.coverage()
+    removed = result["removed"]
+    assert removed["messages"] == sum(removed["by_path"].values()) == removed["by_path"][winner] == 1
+    assert removed["first_removed_at"] == "2026-09-01"
+    assert removed["last_removed_at"] == "2026-09-02"
+    assert sum(row["removed"] for row in whatsapp.coverage(by_chat=True)["items"]) == 1
+    assert whatsapp.coverage(chat_jid=ALICE)["removed"]["messages"] == 1
+    if winner == "local_delete":
+        assert sum(removed["by_chat"].values()) == 1
+    else:
+        assert removed["by_chat"] == {}
+        assert "1 messages were deleted on WhatsApp" in result["hint"]
+        assert "2 messages were deleted on WhatsApp" not in result["hint"]
