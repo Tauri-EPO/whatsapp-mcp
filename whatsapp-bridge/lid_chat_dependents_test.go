@@ -256,7 +256,7 @@ func TestLIDDependentRecoveryQueryPlans(t *testing.T) {
 		}
 		plan := strings.Join(details, "\n")
 		t.Log(plan)
-		if strings.Contains(plan, "SCAN lm") || strings.Contains(plan, "SCAN cm") || strings.Contains(plan, "SCAN vm") || strings.Contains(plan, "SCAN known") || strings.Contains(plan, "SCAN author") || !strings.Contains(plan, "SEARCH") {
+		if strings.Contains(plan, "SCAN lm") || strings.Contains(plan, "SCAN cm") || strings.Contains(plan, "SCAN vm") || strings.Contains(plan, "SCAN known") || strings.Contains(plan, "SCAN author") || strings.Contains(plan, "SCAN migrated") || strings.Contains(plan, "SCAN number") || !strings.Contains(plan, "SEARCH") {
 			t.Fatal("map-driven recovery", plan)
 		}
 	}

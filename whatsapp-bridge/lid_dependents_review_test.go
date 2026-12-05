@@ -144,6 +144,72 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDGroupVoteUsesMigratedPointerWithoutPhoneCollision(t *testing.T) {
+	for _, ownPhonePointer := range []bool{false, true} {
+		for _, knownPhone := range []bool{false, true} {
+			for _, sourceNewer := range []bool{false, true} {
+				t.Run(fmt.Sprint(ownPhonePointer, knownPhone, sourceNewer), func(t *testing.T) {
+					ms := newTestMessageStore(t)
+					path := lidCollisionMapping(t)
+					const group = "120363000000000001@g.us"
+					const voter = "123456789012345"
+					changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES (?,'444')`, voter)
+					if knownPhone {
+						changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES ('333',?)`, voter)
+					}
+					if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, group); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := ms.db.Exec(`INSERT INTO polls VALUES ('POLL',?,'question','["A","B"]',1,NULL)`, group); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('MIGRATED',?,'poll_vote','444','s.whatsapp.net','POLL')`, group); err != nil {
+						t.Fatal(err)
+					}
+					if ownPhonePointer {
+						if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,sender,sender_server,target_message_id) VALUES ('PHONE',?,'poll_vote',?,'s.whatsapp.net','POLL')`, group, voter); err != nil {
+							t.Fatal(err)
+						}
+					}
+					now := time.Now().Truncate(time.Second)
+					source, phone := now, now.Add(time.Hour)
+					if sourceNewer {
+						source, phone = phone, source
+					}
+					if err := ms.StorePollVote("POLL", group, voter, []string{"A"}, source); err != nil {
+						t.Fatal(err)
+					}
+					if err := ms.StorePollVote("POLL", group, "444", []string{"B"}, phone); err != nil {
+						t.Fatal(err)
+					}
+					for range 2 {
+						if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					result, err := ms.PollResults("POLL", group)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ownPhonePointer || knownPhone {
+						if result.TotalVoters != 2 || len(result.Votes) != 2 {
+							t.Fatal("phone identity collapsed", result)
+						}
+					} else {
+						want := "B"
+						if sourceNewer {
+							want = "A"
+						}
+						if result.TotalVoters != 1 || len(result.Votes) != 1 || result.Votes[0].Voter != "444" || result.Votes[0].Selected[0] != want {
+							t.Fatal("upgraded voter not merged", result)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestLIDGuardHelperRejectsChangedOwnBinding(t *testing.T) {
 	ms := newTestMessageStore(t)
 	if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net',?)`, dbTime(time.Now())); err != nil {

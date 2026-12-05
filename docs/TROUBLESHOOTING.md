@@ -102,7 +102,10 @@ Older leftover receipt keys expire normally; leftover send-budget keys still
 participate in the existing twin lookup.
 Bare vote identities are rewritten only with a matching LID-authored poll-vote
 pointer, or when the voter is the peer's own LID user in the legacy direct chat
-being rekeyed; explicit `@lid` voters already name their namespace. Known phone users
+being rekeyed; explicit `@lid` voters already name their namespace. A pointer
+already rewritten to the mapped phone author is additional evidence only when
+no phone-namespace pointer for that poll/chat is authored by the bare voter
+itself. Known phone users
 are never rewritten. A bare legacy voter without namespace evidence is left
 alone, because undecodable votes need not have a pointer message.
 After committing dependent changes, `LID dependent migration complete` reports

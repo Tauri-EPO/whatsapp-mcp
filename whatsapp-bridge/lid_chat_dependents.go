@@ -7,8 +7,8 @@ import (
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
-const lidPollVoterIndex = `CREATE INDEX IF NOT EXISTS idx_messages_lid_poll_voter
- ON messages(chat_jid,sender,target_message_id) WHERE media_type='poll_vote' AND sender_server='lid'`
+const lidPollVoterIndex = `CREATE INDEX IF NOT EXISTS idx_messages_poll_voter
+ ON messages(chat_jid,target_message_id,sender,sender_server) WHERE media_type='poll_vote'`
 
 // Recover polls only with evidence in the destination archive, including rows
 // stranded by older migrations. CROSS JOIN keeps the small dependent table on
@@ -37,7 +37,13 @@ const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,sel
  AND (v.voter LIKE '%%@lid' OR (v.chat_jid=vm.lid||'@lid' AND v.voter=vm.lid)
  OR EXISTS(SELECT 1 FROM messages author
  WHERE author.chat_jid=v.chat_jid AND author.media_type='poll_vote'
- AND author.sender=v.voter AND author.sender_server='lid' AND author.target_message_id=v.poll_message_id))
+ AND author.sender=v.voter AND author.sender_server='lid' AND author.target_message_id=v.poll_message_id)
+ OR (v.voter=vm.lid AND EXISTS(SELECT 1 FROM messages migrated
+ WHERE migrated.chat_jid=v.chat_jid AND migrated.media_type='poll_vote' AND migrated.target_message_id=v.poll_message_id
+ AND migrated.sender=vm.pn AND migrated.sender_server='s.whatsapp.net')
+ AND NOT EXISTS(SELECT 1 FROM messages number
+ WHERE number.chat_jid=v.chat_jid AND number.media_type='poll_vote' AND number.target_message_id=v.poll_message_id
+ AND number.sender=v.voter AND number.sender_server='s.whatsapp.net')))
  THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at,
  v.chat_jid AS original_chat,v.voter AS original_voter
  FROM poll_votes v
@@ -82,6 +88,8 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	// explicit LIDs, or bare voters backed by a matching LID-authored pointer.
 	// A direct chat's own LID user is also namespace evidence when rekeying
 	// that chat, even if an undecodable vote never had a pointer message.
+	// A mapped phone author's pointer can prove an earlier sender rewrite,
+	// unless the bare voter also has a phone-namespace pointer for that poll.
 	// A known phone user always stays in its own namespace.
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_votes AS ` + fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, alias, alias, alias, guardedLIDChatsSQL)); err != nil {
 		return counts, err
