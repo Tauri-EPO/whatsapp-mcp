@@ -99,6 +99,22 @@ func changeLIDMap(t *testing.T,path,statement string) {
 	if _,err:=db.Exec(statement);err!=nil {t.Fatal(err)}
 }
 
+func TestLIDCollisionRetainsEditStateAndFTS(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+	if _,err:=ensureMessagesFTS(ms.db);err!=nil {t.Fatal(err)}
+	for _,stmt:=range []string{
+		`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`,
+		`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,original_content,mentions) VALUES ('EDIT','111@lid','222','s.whatsapp.net','newword','2026-03-01 10:00:00+00:00',0,2000,'oldword','[]'),('EDIT','222@s.whatsapp.net','222','s.whatsapp.net','','2026-03-01 10:00:00+00:00',0,0,NULL,NULL)`,
+	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	older:=incomingEdit("EDIT","olderword",1000).EditedMessage.Message.ProtocolMessage
+	if err:=ms.ApplyMessageEdit("222@s.whatsapp.net","222@s.whatsapp.net",false,older,time.Now());err!=nil {t.Fatal(err)}
+	var content,original string;var stamp int64
+	if err:=ms.db.QueryRow(`SELECT content,original_content,message_edit_timestamp FROM messages WHERE id='EDIT'`).Scan(&content,&original,&stamp);err!=nil || content!="newword" || original!="oldword" || stamp!=2000 {t.Fatalf("lost edit state: %q %q %d %v",content,original,stamp,err)}
+	var found int
+	if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'oldword'`).Scan(&found);err!=nil || found!=1 {t.Fatalf("pre-edit FTS lost: %d %v",found,err)}
+}
+
 func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)

@@ -404,6 +404,8 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 		collisions += n
 		result, err := tx.Exec(`UPDATE messages AS d SET
 content=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(s.content,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.content ELSE d.content END,
+message_edit_timestamp=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(s.content,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
+original_content=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(s.content,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.original_content ELSE d.original_content END,
 quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
 mentions=CASE WHEN COALESCE(d.mentions,'')='' AND COALESCE(s.mentions,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.mentions ELSE d.mentions END,
 sender_server=CASE WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
