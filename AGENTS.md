@@ -82,6 +82,7 @@ whatsapp-mcp/
 │   ├── connection_problem.go   # classified connection failures, persisted ban expiry and dial blocking
 │   ├── connection_events.go    # opt-in safe connection webhooks with debounced disconnection
 │   ├── events.go               # whatsmeow event dispatch, handleMessage, calls, reconnect loop
+│   ├── phone_removals.go       # phone deletion observations: logs and counters, archive rows retained
 │   ├── message_receipts.go     # peer delivery/read/played receipts for archived own messages
 │   ├── group_create.go         # allow-listed group/community creation and subgroup reads
 │   ├── business.go             # bounded cached business identity/profile lookup
@@ -137,6 +138,7 @@ whatsapp-mcp/
 │   ├── chat_delete.go          # /api/chat/delete: deleteChat patch on the shared anchor, then local rows and media up to it
 │   ├── block.go                # /api/block, /api/blocklist: UpdateBlocklist / GetBlocklist, user JIDs only
 │   ├── store.go                # MessageStore: schema, migrations, message/chat/call queries
+│   ├── lid_chat_migration.go   # legacy LID chat merge and persisted mapping guard
 │   ├── umask_unix.go           # startup-only POSIX owner-only creation mask
 │   ├── umask_other.go          # creation-mask no-op on non-POSIX systems
 │   ├── store_dir.go            # storeDir/storePath: WHATSAPP_STORE_DIR resolution; DSN options, connection-pool bounds (boundPool) and openMessagesDB, the one messages.db writer handle
@@ -246,7 +248,7 @@ bridge writes bounded batches with `dbTime`; MCP reads it without network calls.
 Deleting an original removes its receipts through a schema trigger keyed by
 both chat and message ID, including bounded chat cleanup and single-row deletes.
 
-Three SQLite databases in the store directory: `whatsapp.db` (whatsmeow: session, contacts, LID map — opaque) and `messages.db` (ours: `chats`, `messages`, `pending_edits`, `pending_receipts`, `receipt_nonoriginals`, `message_receipts`, `calls`, `polls`, `poll_votes`, `group_members`, `labels`, `chat_labels`, `messages_fts`, `schema_migrations` (bridge-owned, one row per applied one-off migration)) are written by the bridge and only read by the MCP server; `notes.db` (`media_notes`, keyed by content hash, plus per-message `media_refusals` (dated cache-identity refusals), `notes_meta` (the transcript index version and `ingest_sent_since`, the instant sent audio started counting for the ingest worker) and the `transcripts_fts` index over the stored transcripts) is created lazily and owned by the MCP server, and the bridge never writes its rows or schema. SQLite readers may create/update owner-only `-wal`/`-shm` coordination sidecars (0600, same uid), and large export queries may spill temporary SQLite files. The single exception for operator export/snapshot (#659/#660) opens an existing `notes.db` strictly read-only (`file:` URI `mode=ro`, never `immutable`), on its own short-lived handle with `boundPool`, to stream notes or `VACUUM INTO` a separate copy; a missing file is expected because creation is lazy — the "never create FTS from Python" rule is about `messages.db` only.
+Three SQLite databases in the store directory: `whatsapp.db` (whatsmeow: session, contacts, LID map — opaque) and `messages.db` (ours: `chats`, `messages`, `lid_chat_migrations`, `pending_edits`, `pending_receipts`, `receipt_nonoriginals`, `message_receipts`, `calls`, `polls`, `poll_votes`, `group_members`, `labels`, `chat_labels`, `messages_fts`, `schema_migrations` (bridge-owned, one row per applied one-off migration)) are written by the bridge and only read by the MCP server; `notes.db` (`media_notes`, keyed by content hash, plus per-message `media_refusals` (dated cache-identity refusals), `notes_meta` (the transcript index version and `ingest_sent_since`, the instant sent audio started counting for the ingest worker) and the `transcripts_fts` index over the stored transcripts) is created lazily and owned by the MCP server, and the bridge never writes its rows or schema. SQLite readers may create/update owner-only `-wal`/`-shm` coordination sidecars (0600, same uid), and large export queries may spill temporary SQLite files. The single exception for operator export/snapshot (#659/#660) opens an existing `notes.db` strictly read-only (`file:` URI `mode=ro`, never `immutable`), on its own short-lived handle with `boundPool`, to stream notes or `VACUUM INTO` a separate copy; a missing file is expected because creation is lazy — the "never create FTS from Python" rule is about `messages.db` only.
 
 Compose topology: the `mcp` container joins the bridge's network namespace (`network_mode: service:bridge`), so the bridge keeps its loopback bind and loopback-only Host allow-list; the MCP port is published on the bridge service. An alternative topology is issue #58.
 
