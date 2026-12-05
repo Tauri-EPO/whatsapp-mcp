@@ -68,6 +68,24 @@ def test_configured_store_root_alias_keeps_legacy_files_readable(migrated_cache,
     assert media_read.cached_path(ALICE, "MOVED") == str(cached)
 
 
+def test_bridge_parent_alias_is_readable_after_download(migrated_cache, monkeypatch):
+    paired, cached = migrated_cache
+    alias = paired.messages_db.parent.parent / "bridge-parent"
+    try:
+        alias.symlink_to(paired.messages_db.parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink fixture unsupported")
+    bridge_path = alias / LID / NAME
+    monkeypatch.setattr(whatsapp, "download_media", lambda *_: str(bridge_path))
+    assert media_read.download_path(ALICE, "MOVED") == str(cached)
+    target = cached.with_name("target.jpg")
+    cached.rename(target)
+    cached.symlink_to(target)
+    with pytest.raises(ToolError) as exc:
+        media_read.download_path(ALICE, "MOVED")
+    assert exc.value.code == "denied"
+
+
 def test_filename_consumers_open_the_actual_legacy_file(migrated_cache):
     paired, cached = migrated_cache
     cached.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(16))
