@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.19.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.18.1...v2.19.0) (2026-12-05)
+
+
+### Features
+
+* coverage names every conversation with removed messages ([#907](https://github.com/Tauri-EPO/whatsapp-mcp/issues/907)) ([2d0102e](https://github.com/Tauri-EPO/whatsapp-mcp/commit/2d0102eca09fcf62dac8c0533d455004b889958a)), closes [#905](https://github.com/Tauri-EPO/whatsapp-mcp/issues/905)
+
+
+### Bug fixes
+
+* an undecryptable delivery leaves a trace, a log line and a metric ([#897](https://github.com/Tauri-EPO/whatsapp-mcp/issues/897)) ([047695f](https://github.com/Tauri-EPO/whatsapp-mcp/commit/047695f75f6d8fdd4d8d366b0f715170e55878a8)), closes [#888](https://github.com/Tauri-EPO/whatsapp-mcp/issues/888)
+* cached media of a migrated LID chat moves to the phone chat's directory at startup ([#904](https://github.com/Tauri-EPO/whatsapp-mcp/issues/904)) ([92456b6](https://github.com/Tauri-EPO/whatsapp-mcp/commit/92456b6e0a9743c329ab8f6e326eae429f297170)), closes [#899](https://github.com/Tauri-EPO/whatsapp-mcp/issues/899)
+* LID chat migration merges colliding rows and refuses a changed mapping ([#895](https://github.com/Tauri-EPO/whatsapp-mcp/issues/895)) ([53c03a9](https://github.com/Tauri-EPO/whatsapp-mcp/commit/53c03a9dcb3b4272dec5f96bd52ec90141376167)), closes [#888](https://github.com/Tauri-EPO/whatsapp-mcp/issues/888)
+* LID chat migration moves polls and votes with their messages and guards a reassigned number ([#903](https://github.com/Tauri-EPO/whatsapp-mcp/issues/903)) ([57bbb96](https://github.com/Tauri-EPO/whatsapp-mcp/commit/57bbb96d1f32966b1c0a2bbd7487d659448a3775)), closes [#899](https://github.com/Tauri-EPO/whatsapp-mcp/issues/899)
+* local message removals leave an audit trail ([#896](https://github.com/Tauri-EPO/whatsapp-mcp/issues/896)) ([02c32a3](https://github.com/Tauri-EPO/whatsapp-mcp/commit/02c32a3346e620ffaeba502fc1947d85849717ba)), closes [#888](https://github.com/Tauri-EPO/whatsapp-mcp/issues/888)
+
 ## [2.18.1](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.18.0...v2.18.1) (2026-12-05)
 
 
