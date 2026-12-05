@@ -530,6 +530,22 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableCancellationIsQuiet(t *testing.T) {
+	b, rec := unreadableBridge(t, &mockLIDStore{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, entries := b.Store.undecryptableContext(ctx)
+	entries.original(undecryptableMessageKey{id: "cancelled", chat: "5511999999999@s.whatsapp.net"}, time.Now())
+	b.Store.undecryptableWarning("presence read", "", "", context.DeadlineExceeded)
+	if strings.Contains(rec.String(), "[WARN]") {
+		t.Fatal(rec.String())
+	}
+	b.Store.undecryptableWarning("presence read", "", "", errors.New("database unavailable"))
+	if !strings.Contains(rec.String(), "Undecryptable presence read failed: database unavailable") || strings.Contains(rec.String(), "for  in") {
+		t.Fatal(rec.String())
+	}
+}
+
 func TestUndecryptableCleanupRetriesAfterCancellation(t *testing.T) {
 	ms, lock := lockedProductionStore(t)
 	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))

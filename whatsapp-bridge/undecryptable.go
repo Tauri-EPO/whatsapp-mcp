@@ -84,11 +84,21 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}
 }
 func (s *MessageStore) undecryptableWarning(action, id, chat string, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
 	logger := s.undecryptableLog
 	if logger == nil {
 		logger = bridgeLog
 	}
-	logger.Warnf("Undecryptable %s failed for %s in %s: %v", action, id, chat, err)
+	identity := ""
+	if id != "" {
+		identity += " id=" + id
+	}
+	if chat != "" {
+		identity += " chat=" + chat
+	}
+	logger.Warnf("Undecryptable %s failed%s: %v", action, identity, err)
 }
 
 // The reader is prepared before Begin and shared by timestamp recovery and
