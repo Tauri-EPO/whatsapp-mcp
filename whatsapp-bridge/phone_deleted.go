@@ -26,7 +26,7 @@ type phoneRemovalObservation struct {
 // A range contains anchors, not every removed ID. The SDK encodes these
 // timestamps with Unix(), while the action/event timestamp is decoded to Time.
 func phoneRemovalBound(r *waSyncAction.SyncActionMessageRange, at time.Time, replay bool) time.Time {
-	if r != nil && r.LastMessageTimestamp != nil && r.GetLastMessageTimestamp() >= 0 {
+	if r != nil && r.LastMessageTimestamp != nil && r.GetLastMessageTimestamp() > 0 {
 		return time.Unix(r.GetLastMessageTimestamp(), 0)
 	}
 	if !replay {

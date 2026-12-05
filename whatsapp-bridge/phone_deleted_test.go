@@ -502,3 +502,12 @@ func TestPhoneDeletedOwnGroupSender(t *testing.T) {
 		})
 	}
 }
+
+func TestPhoneDeletedZeroAnchor(t *testing.T) {
+ at:=time.Now()
+ for _,seconds:=range []int64{0,-1} {
+ r:=&waSyncAction.SyncActionMessageRange{LastMessageTimestamp:&seconds}
+ if got:=phoneRemovalBound(r,at,false);!got.Equal(at) {t.Fatal(got)}
+ if got:=phoneRemovalBound(r,at,true);!got.IsZero() {t.Fatal(got)}
+ }
+}
