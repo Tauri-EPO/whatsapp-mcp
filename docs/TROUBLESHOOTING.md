@@ -776,6 +776,7 @@ from `list_messages`.
 | `sender`, `sender_server`, `is_from_me` | Sender identity and direction |
 | `wire_chat`, `wire_sender` | Original wire JIDs used for live and restored requests |
 | `timestamp` | Original send time, retained on repeated failures |
+| `observed_at` | First observed failure time, retained on repeated failures |
 | `reason` | The failure category used by the metric below |
 | `rerequest` | Whether phone recovery is eligible (zero for view-once) |
 | `requested_at` | NULL until the bridge successfully sends its request |
@@ -806,10 +807,12 @@ under both the deployment and runtime tool policies, checked at admission and
 execution. Whatsmeow's own request for an `<unavailable>` stanza is outside
 the bridge's control, including in a read-only deployment.
 
-One worker retries pending jobs oldest first for up to four hours, with a
+One worker retries pending jobs oldest first for up to four hours from the
+first observed failure (not the original send time), with a
 20/hour token bucket and burst five. Authenticated startup and reconnect load
-eligible, unrequested entries from the last four hours, oldest first up to 256
-pending slots; overflow stays in the table for a later restore. A successful
+eligible, unrequested entries observed in the last four hours, oldest first up to 256
+pending slots; restored jobs keep their remaining lifetime and overflow stays
+in the table for a later restore. A successful
 request sets `requested_at`, preventing another request after a restart.
 Jobs belong to the client/account that received the delivery. Logout clears
 the queue and its durable entries; starting an unpaired client or replacing

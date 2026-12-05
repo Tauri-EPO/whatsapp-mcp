@@ -498,7 +498,7 @@ func TestUndecryptableLimitsExpiryAndRestore(t *testing.T) {
 	if remaining != 0 || b.metrics.undecryptableRequests[4].Load() != 1 {
 		t.Fatal("expiry", remaining)
 	}
-	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET timestamp=? WHERE requested_at IS NULL`, dbTime(time.Now().Add(-undecryptableRequestLifetime-time.Hour))); err != nil {
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET observed_at=? WHERE requested_at IS NULL`, dbTime(time.Now().Add(-undecryptableRequestLifetime-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	b.loadUndecryptableEntries()
@@ -514,7 +514,7 @@ func TestUndecryptableAuthenticatedRestoreWorker(t *testing.T) {
 	ms := newTestMessageStore(t)
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now()
-	if _, err := ms.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES('before-connect',?,?,?,0,?,'decrypt_failed',1,?,?)`, chat.String(), chat.User, chat.Server, dbTime(stamp), chat.String(), chat.String()); err != nil {
+	if _, err := ms.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender,observed_at) VALUES('before-connect',?,?,?,0,?,'decrypt_failed',1,?,?,?)`, chat.String(), chat.User, chat.Server, dbTime(stamp), chat.String(), chat.String(), dbTime(stamp)); err != nil {
 		t.Fatal(err)
 	}
 	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))
@@ -527,6 +527,42 @@ func TestUndecryptableAuthenticatedRestoreWorker(t *testing.T) {
 	case <-sent:
 	case <-time.After(5 * time.Second):
 		t.Fatal("restored worker did not send")
+	}
+}
+
+func TestUndecryptableObservedLifetimeSurvivesRestart(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("offline-backlog", chat, time.Now().Add(-6*time.Hour))
+	firstObserved := time.Now().Add(-3*time.Hour - 50*time.Minute).Truncate(time.Second)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET observed_at=? WHERE id=?`, dbTime(firstObserved), info.ID); err != nil {
+		t.Fatal(err)
+	}
+	b.resetUndecryptableRequests()
+	// A repeated failure must preserve the first observed time, including for
+	// an entry whose send time is too old to have passed the previous filter.
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	for range 2 {
+		b.resetUndecryptableRequests()
+		b.loadUndecryptableEntries()
+		b.undecryptableRequests.mu.Lock()
+		job, found := b.undecryptableRequests.jobs[chat.String()+"\x00"+info.ID]
+		b.undecryptableRequests.mu.Unlock()
+		if !found || !job.expires.Equal(firstObserved.Add(undecryptableRequestLifetime)) || !job.queued.Equal(firstObserved) {
+			t.Fatal("restart lost or renewed pending lifetime", found, job)
+		}
+	}
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET observed_at=? WHERE id=?`, dbTime(time.Now().Add(-undecryptableRequestLifetime-time.Minute)), info.ID); err != nil {
+		t.Fatal(err)
+	}
+	b.resetUndecryptableRequests()
+	b.loadUndecryptableEntries()
+	b.undecryptableRequests.mu.Lock()
+	remaining := len(b.undecryptableRequests.jobs)
+	b.undecryptableRequests.mu.Unlock()
+	if remaining != 0 {
+		t.Fatal("expired observation restored", remaining)
 	}
 }
 
@@ -569,7 +605,7 @@ func TestUndecryptableRestoreOldestCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range undecryptableRequestCapacity + 1 {
-		if _, err := tx.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,0,?,'decrypt_failed',1,?,?)`, fmt.Sprintf("restore-%03d", i), chat.String(), chat.User, dbTime(stamp.Add(time.Duration(i)*time.Second)), chat.String(), chat.String()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender,observed_at) VALUES(?,?,?,0,?,'decrypt_failed',1,?,?,?)`, fmt.Sprintf("restore-%03d", i), chat.String(), chat.User, dbTime(stamp.Add(time.Duration(i)*time.Second)), chat.String(), chat.String(), dbTime(stamp.Add(time.Duration(i)*time.Second))); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
@@ -640,7 +676,7 @@ func TestUndecryptablePolicyCountsEntryOnceAcrossRestore(t *testing.T) {
 		b.loadUndecryptableEntries()
 	}
 	b.ReadOnly.enabled = false
-	b.enqueueUndecryptable(info, chat.String(), true)
+	b.enqueueUndecryptableForClient(info, chat.String(), true, b.currentClient(), time.Now())
 	b.ReadOnly.enabled = true
 	job := undecryptableRequest{info: info, chat: chat.String()}
 	b.requestUndecryptable(&job)
@@ -664,7 +700,7 @@ func TestUndecryptableFailedAccountCleanupBlocksRestore(t *testing.T) {
 	calls := 0
 	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
 	b.loadUndecryptableEntries()
-	b.enqueueUndecryptable(info, chat.String(), true)
+	b.enqueueUndecryptableForClient(info, chat.String(), true, b.currentClient(), time.Now())
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	queued := len(r.jobs)
@@ -694,7 +730,7 @@ func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
 	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("point", chat, stamp)})
-	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest) VALUES('unrelated',?,'','not-a-bool',?,'decrypt_failed',0)`, chat.String(), dbTime(stamp)); err != nil {
+	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,observed_at) VALUES('unrelated',?,'','not-a-bool',?,'decrypt_failed',0,?)`, chat.String(), dbTime(stamp), dbTime(stamp)); err != nil {
 		t.Fatal(err)
 	}
 	b.origTimes = newOriginalTimestamps()
@@ -709,8 +745,8 @@ func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
 func seedUndecryptableLimit(t *testing.T, b *Bridge, count int, stamp time.Time) {
 	t.Helper()
 	if _, err := b.Store.db.Exec(`WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x+1<?)
- INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest)
- SELECT 'keep-' || x,'5511999999999@s.whatsapp.net','5511999999999','s.whatsapp.net',0,?,'decrypt_failed',0 FROM n`, count, dbTime(stamp)); err != nil {
+ INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,observed_at)
+ SELECT 'keep-' || x,'5511999999999@s.whatsapp.net','5511999999999','s.whatsapp.net',0,?,'decrypt_failed',0,? FROM n`, count, dbTime(stamp), dbTime(stamp)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -727,7 +763,7 @@ func TestUndecryptableRetentionAndInsertLimit(t *testing.T) {
 			}
 			seedUndecryptableLimit(t, b, count, stamp.Add(-time.Hour))
 			if startup {
-				if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest) VALUES('ancient',?,'',0,?,'decrypt_failed',0)`, chat.String(), dbTime(stamp.Add(-undecryptableRetention-time.Hour))); err != nil {
+				if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,observed_at) VALUES('ancient',?,'',0,?,'decrypt_failed',0,?)`, chat.String(), dbTime(stamp.Add(-undecryptableRetention-time.Hour)), dbTime(stamp)); err != nil {
 					t.Fatal(err)
 				}
 				if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
@@ -973,8 +1009,8 @@ func TestUndecryptableBatchCacheFallsBackAboveCap(t *testing.T) {
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
 	if _, err := b.Store.db.Exec(`WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<?)
- INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest)
- SELECT 'cache-' || x,?,?,?,0,?,'decrypt_failed',0 FROM n`, undecryptableEntryCacheLimit, chat.String(), chat.User, chat.Server, dbTime(stamp)); err != nil {
+ INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,observed_at)
+ SELECT 'cache-' || x,?,?,?,0,?,'decrypt_failed',0,? FROM n`, undecryptableEntryCacheLimit, chat.String(), chat.User, chat.Server, dbTime(stamp), dbTime(stamp)); err != nil {
 		t.Fatal(err)
 	}
 	_, entries := b.Store.undecryptableContext(context.Background())
