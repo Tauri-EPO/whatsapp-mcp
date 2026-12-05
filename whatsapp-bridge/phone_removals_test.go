@@ -60,3 +60,14 @@ func TestPhoneRemovalsObserveOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	for _, event := range []any{&events.ClearChat{}, &events.DeleteChat{}, &events.DeleteForMe{}} {
+		b.handleEvent(event, nil)
+	}
+	if log.String() != "" || b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneDeleteChat.Load()+b.metrics.phoneClearChat.Load() != 0 {
+		t.Fatal("empty chat produced an observation", log.String())
+	}
+}
