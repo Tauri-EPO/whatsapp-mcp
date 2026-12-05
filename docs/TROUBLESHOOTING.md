@@ -101,15 +101,7 @@ others. Its rows remain readable using the LID chat JID.
 Startup also preserves that LID's sender identity and namespace in every chat,
 including groups; it excludes guarded senders before building the rewrite map.
 Pending chat keys use the same guard, and pending sender/recipient identities
-are carried unchanged. Verified chat migrations rekey polls, votes, calls,
-receipt nonoriginals and send-contact keys in the same transaction. Leftovers
-from older migrations move only if the destination phone chat already exists;
-these rows never create chats or guard records. Existing phone keys win
-collisions, except votes follow the live store rule: the newest voted_at wins
-(a same-time incoming vote can replace the stored one). Chat-label associations
-stay in their source namespace; readers select the newest action across twins,
-including removal tombstones and LID-only views. Historical send-budget totals
-are unchanged. Check the contact's number change and the session's mapping
+are carried unchanged. Check the contact's number change and the session's mapping
 before deciding whether archive rows should be reassigned. The warning repeats
 once per startup per guarded chat.
 If the operator confirms the new mapping is correct and wants the retained
