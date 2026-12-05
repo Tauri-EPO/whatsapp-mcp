@@ -216,13 +216,18 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 // deleteMessageKeys removes the listed (id, chat) rows inside tx.
 func deleteMessageKeys(ctx context.Context, tx *sql.Tx, rows []mediaRow, audit *removalAudit, path string) (int64, error) {
 	var removed int64
-	for _, row := range rows {
-		n, err := recordMessageRemoval(ctx, tx, audit, path, "id = ? AND chat_jid = ?", row.ID, row.ChatJID)
-		if err != nil {
-			return 0, err
-		}
-		removed += n
-	}
+ const chunkSize = 200 // 400 values stay below even SQLite older than 3.32.
+ for start := 0; start < len(rows); start += chunkSize {
+  chunk := rows[start:min(start+chunkSize, len(rows))]
+  values := make([]string, 0, len(chunk))
+  args := make([]any, 0, 2*len(chunk))
+  for _, row := range chunk { values = append(values, "(?,?)"); args = append(args, row.ID, row.ChatJID) }
+  predicate := `(id, chat_jid) IN (VALUES `+strings.Join(values, ",")+`)`
+  n, err := recordMessageRemoval(ctx, tx, audit, path, predicate, args...)
+  if err != nil { return 0, err }
+  removed += n
+ }
+
 	return removed, nil
 }
 

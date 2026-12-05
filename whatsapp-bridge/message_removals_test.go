@@ -113,6 +113,39 @@ func TestRemovalSummariesPerChat(t *testing.T) {
 	}
 }
 
+func TestLargeRemovalCleanupBudget(t *testing.T) {
+ for _, path := range []string{"chat_delete", "delete_for_me"} {
+  t.Run(path, func(t *testing.T) {
+   store := newTestMessageStore(t)
+   installRecordingLogger(t)
+   const chat = "5511999999999@s.whatsapp.net"
+   at := time.Now()
+   if err := store.StoreChat(chat, "Alice", at); err != nil { t.Fatal(err) }
+   keys := make([]mediaRow, 0, 4000)
+   var media []mediaRow
+   if err := store.Batch(func(batch *messageBatch) error {
+    for i := range 4000 {
+     id := fmt.Sprintf("row-%04d", i)
+     kind := ""; if i < 3000 { kind = "image" }
+     if err := batch.StoreMessage(storedMessage{ID:id, ChatJID:chat, Sender:"5511999999999", Timestamp:at, MediaType:kind, FileLength:0}); err != nil { return err }
+     key := mediaRow{ID:id, ChatJID:chat}; keys = append(keys, key)
+     if kind != "" { media = append(media, key) }
+    }
+    return nil
+   }); err != nil { t.Fatal(err) }
+   ctx, cancel := context.WithTimeout(context.Background(), chatDeleteCleanupBudget)
+   defer cancel()
+   started := time.Now()
+   var n int64; var err error
+   if path == "chat_delete" { n, err = store.deleteChatRows(ctx, []string{chat}, at.Add(time.Second), media) } else { n, err = store.deleteMessageRows(ctx, keys) }
+   if err != nil || n != 4000 { t.Fatalf("removed=%d error=%v", n, err) }
+   if elapsed := time.Since(started); elapsed >= chatDeleteCleanupBudget/2 { t.Fatalf("cleanup used %v of %v budget", elapsed, chatDeleteCleanupBudget) }
+   var tombstones int
+   if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&tombstones); err != nil || tombstones != 4000 { t.Fatalf("audit rows=%d error=%v", tombstones, err) }
+  })
+ }
+}
+
 func TestMessageRemovalUnknownTimestamp(t *testing.T) {
 	for _, path := range []string{"local_delete", "delete_for_me"} {
 		t.Run(path, func(t *testing.T) {

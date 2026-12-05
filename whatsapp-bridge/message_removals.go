@@ -43,36 +43,44 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 		return 0, fmt.Errorf("unknown removal path %q", path)
 	}
 
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...) //nolint:gosec // Same internal predicate as DELETE; values bound.
-	if err != nil {
-		return 0, err
-	}
-	rows, err := tx.QueryContext(ctx, `DELETE FROM messages WHERE `+predicate+` RETURNING chat_jid, id`, args...) //nolint:gosec // Internal predicates only; values bound.
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	if audit.chats == nil {
-		audit.chats = make(map[string]*removalChatAudit)
-	}
-	var n int64
-	for rows.Next() {
-		var chat, id string
-		if err := rows.Scan(&chat, &id); err != nil {
-			return 0, err
-		}
-		summary := audit.chats[chat]
-		if summary == nil {
-			summary = &removalChatAudit{}
-			audit.chats[chat] = summary
-		}
-		summary.counts[index]++
-		if len(summary.ids) < 20 {
-			summary.ids = append(summary.ids, id)
-		}
-		n++
-	}
-	return n, rows.Err()
+ // Drain both bounded metadata cursors before writing on this transaction.
+ rows, err := tx.QueryContext(ctx, `SELECT chat_jid, COUNT(*) FROM messages WHERE `+predicate+` GROUP BY chat_jid`, args...) //nolint:gosec // Internal predicates only; values bound.
+ if err != nil { return 0, err }
+ counts := map[string]int64{}
+ var expected int64
+ for rows.Next() {
+  var chat string; var n int64
+  if err := rows.Scan(&chat, &n); err != nil { _ = rows.Close(); return 0, err }
+  counts[chat] = n; expected += n
+ }
+ err = rows.Err(); _ = rows.Close(); if err != nil { return 0, err }
+ if expected == 0 { return 0, nil }
+ // The SDK logger interface exposes no enabled-level probe. Collect at most
+ // 20 IDs for the whole selection, independent of the number of deleted rows.
+ rows, err = tx.QueryContext(ctx, `SELECT chat_jid, id FROM messages WHERE `+predicate+` LIMIT 20`, args...) //nolint:gosec // Internal predicates only; values bound.
+ if err != nil { return 0, err }
+ ids := map[string][]string{}
+ for rows.Next() {
+  var chat, id string
+  if err := rows.Scan(&chat, &id); err != nil { _ = rows.Close(); return 0, err }
+  ids[chat] = append(ids[chat], id)
+ }
+ err = rows.Err(); _ = rows.Close(); if err != nil { return 0, err }
+ _, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...) //nolint:gosec // Same internal predicate as DELETE; values bound.
+ if err != nil { return 0, err }
+ result, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...) //nolint:gosec // Internal predicates only; values bound.
+ if err != nil { return 0, err }
+ n, err := result.RowsAffected(); if err != nil { return 0, err }
+ if n != expected { return 0, fmt.Errorf("removal count changed within transaction: got %d want %d", n, expected) }
+ if audit.chats == nil { audit.chats = make(map[string]*removalChatAudit) }
+ for chat, count := range counts {
+  summary := audit.chats[chat]
+  if summary == nil { summary = &removalChatAudit{}; audit.chats[chat] = summary }
+  summary.counts[index] += count
+  remaining := 20-len(summary.ids)
+  summary.ids = append(summary.ids, ids[chat][:min(remaining, len(ids[chat]))]...)
+ }
+ return n, nil
 }
 
 func (store *MessageStore) publishRemovals(audit *removalAudit, path string) {
