@@ -6524,6 +6524,86 @@ def _coverage_removed(
     return result
 
 
+def _coverage_undecryptable(
+    cur: sqlite3.Cursor,
+    clause: str,
+    params: Sequence[Any],
+    *,
+    twins: ChatTwins,
+    chat_jids: Sequence[str] | None,
+) -> dict[str, Any]:
+    """Retained unreadable deliveries, using the removal identity graph."""
+    result: dict[str, Any] = {
+        "messages": 0,
+        "by_reason": dict.fromkeys(
+            ("unavailable", "unavailable_view_once", "decrypt_failed", "decrypt_failed_hidden"), 0
+        ),
+        "first_time": None,
+        "last_time": None,
+        "requested": 0,
+        "by_chat": {},
+    }
+    cur.execute(
+        "CREATE TEMP TABLE coverage_undecryptable_entries "
+        "(id TEXT, chat_jid TEXT, timestamp TEXT, reason TEXT, requested INTEGER, owner TEXT)"
+    )
+    if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='undecryptable_messages'").fetchone():
+        return result
+    seeds = [
+        row[0]
+        for row in cur.execute(
+            f"SELECT DISTINCT chat_jid FROM undecryptable_messages messages WHERE recovered_at IS NULL AND {clause}",  # nosec B608 # fixed coverage time and policy predicates; scope values are bound
+            tuple(params),
+        )
+    ]
+    identities = _removal_identities(cur, [*seeds, *(chat_jids or ())], twins=twins)
+    if chat_jids:
+        wanted = {identities.canonical[jid] for jid in chat_jids}
+        admitted = sorted(jid for jid, canonical in identities.canonical.items() if canonical in wanted)
+        clause += " AND " + _chat_jid_clause("messages.chat_jid", admitted)
+        params = (*params, *admitted)
+    cur.execute("CREATE TEMP TABLE coverage_undecryptable_aliases (jid TEXT PRIMARY KEY, canonical TEXT, owner TEXT)")
+    cur.execute("CREATE INDEX temp.coverage_undecryptable_canonical ON coverage_undecryptable_aliases(canonical)")
+    cur.executemany(
+        "INSERT INTO temp.coverage_undecryptable_aliases VALUES (?, ?, ?)",
+        (
+            (jid, canonical, identities.owners.get(canonical, canonical))
+            for jid, canonical in identities.canonical.items()
+        ),
+    )
+    cur.connection.commit()  # TEMP only; do not pin a main-database read snapshot.
+    cur.execute(
+        f"""INSERT INTO temp.coverage_undecryptable_entries
+        WITH scoped AS (
+          SELECT * FROM (SELECT u.*, a.canonical, a.owner
+            FROM undecryptable_messages u JOIN temp.coverage_undecryptable_aliases a ON a.jid=u.chat_jid
+            WHERE u.recovered_at IS NULL AND NOT EXISTS (
+              SELECT 1 FROM messages live WHERE live.id=u.id AND live.chat_jid IN (
+                SELECT other.jid FROM temp.coverage_undecryptable_aliases other WHERE other.canonical=a.canonical)
+            )) messages WHERE {clause}),
+        ranked AS (SELECT *, MIN(timestamp) OVER (PARTITION BY id,canonical) AS first_time,
+          MAX(requested_at IS NOT NULL) OVER (PARTITION BY id,canonical) AS asked,
+          ROW_NUMBER() OVER (PARTITION BY id,canonical ORDER BY timestamp,chat_jid) AS rank
+          FROM scoped)
+        SELECT id,canonical,first_time,reason,asked,owner FROM ranked WHERE rank=1""",  # nosec B608 # fixed scope SQL; all time, policy and resolved alias values are bound
+        tuple(params),
+    )
+    cur.connection.commit()
+    for reason, count, first, last, requested in cur.execute(
+        "SELECT reason,COUNT(*),MIN(timestamp),MAX(timestamp),SUM(requested) "
+        "FROM temp.coverage_undecryptable_entries GROUP BY reason"
+    ).fetchall():
+        result["messages"] += count
+        result["by_reason"][reason] = count
+        result["requested"] += requested
+        result["first_time"] = min(result["first_time"] or first, first)
+        result["last_time"] = max(result["last_time"] or last, last)
+    result["by_chat"] = dict(
+        cur.execute("SELECT chat_jid,COUNT(*) FROM temp.coverage_undecryptable_entries GROUP BY chat_jid").fetchall()
+    )
+    return result
+
+
 def _coverage_fingerprint(scope: dict[str, Any]) -> str:
     """Digest of the scope, carried in the by_chat cursor.
 
@@ -6571,7 +6651,21 @@ def _coverage_by_chat(
             raise ToolError("invalid_argument", "cursor is not valid; pass next_cursor from the previous page")
         offset = raw_offset
 
-    cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_where}", tuple(chat_params))  # nosec B608 # coverage builds fixed scope/policy clauses; chat_params binds their values
+    # A failed delivery deliberately creates no chats row. Include retained
+    # evidence-only conversations in this queue without changing list_chats.
+    chat_source = """(SELECT jid,name FROM chats UNION ALL
+        SELECT owner,owner FROM temp.coverage_undecryptable_entries u
+        WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.jid=u.owner) GROUP BY owner)"""
+    if scope["chat_jid"]:
+        requested_chats = _chat_jid_clause("chats.jid", scope["chat_jid"])
+        # The ledger may know an alias the current SDK mapping no longer has.
+        # Its evidence owner already passed this call's scope and policy.
+        chat_where = chat_where.replace(
+            requested_chats,
+            f"({requested_chats} OR chats.jid IN (SELECT owner FROM temp.coverage_undecryptable_entries))",  # nosec B608 # internal placeholder-only chat predicate and fixed TEMP owner query; requested chat values remain bound
+            1,
+        )
+    cur.execute(f"SELECT COUNT(*) FROM {chat_source} chats WHERE {chat_where}", tuple(chat_params))  # nosec B608 # fixed chat source and coverage scope/policy clauses; chat_params binds their values
     chats_total = int(cur.fetchone()[0] or 0)
 
     # The queue ranks on what each chat is missing *overall*, never on the
@@ -6596,7 +6690,7 @@ def _coverage_by_chat(
                    COUNT(messages.id) AS stored,
                    {depth} AS depth,
                    {overall_first} AS overall_first
-              FROM chats {twin_join} LEFT JOIN messages ON {join_on}
+              FROM {chat_source} chats {twin_join} LEFT JOIN messages ON {join_on}
              WHERE {chat_where}
              GROUP BY chats.jid, chats.name
              ORDER BY depth, overall_first DESC, chats.jid
@@ -6635,6 +6729,9 @@ def _coverage_by_chat(
             chat_jids=page_members,
         )["by_chat"]
     items = []
+    unreadable_counts = dict(
+        cur.execute("SELECT owner,COUNT(*) FROM temp.coverage_undecryptable_entries GROUP BY owner").fetchall()
+    )
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
         twin = merged[jid]
         listed_jid = twin.jid if twin else jid
@@ -6653,6 +6750,7 @@ def _coverage_by_chat(
         }
         # The page's listing rows passed policy before their aliases expanded.
         item["removed"] = sum(removal_counts.get(alias, 0) for alias in aliases_by_jid.get(jid, []))
+        item["undecryptable"] = unreadable_counts.get(jid, 0)
         if twin is not None:
             item["aliases"] = list(twin.aliases)
         items.append(item)
@@ -6930,8 +7028,17 @@ def coverage(
             chat_clause = f"{chat_clause} AND {hidden_clause}"
             chat_params = [*chat_params, *hidden_params]
 
+        diagnostic_policy, diagnostic_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        undecryptable = _coverage_undecryptable(
+            cur,
+            " AND ".join([*window, diagnostic_policy]),
+            [*window_params, *diagnostic_params],
+            twins=twins,
+            chat_jids=scope["chat_jid"],
+        )
+
         if by_chat:
-            return _coverage_by_chat(
+            page = _coverage_by_chat(
                 cur,
                 scope,
                 window,
@@ -6942,6 +7049,9 @@ def coverage(
                 limit=limit,
                 twins=twins,
             )
+            page["undecryptable"] = undecryptable
+            page["hint"] += _undecryptable_hint(undecryptable)
+            return page
 
         cur.execute(
             f"SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM messages WHERE {msg_clause}",  # nosec B608 # fixed time/chat/policy clauses; msg_params binds all scope values
@@ -7023,6 +7133,17 @@ def coverage(
         except sqlite3.OperationalError as exc:  # SQLite without window functions
             logger.warning("coverage: gap scan unavailable (%s)", exc)
             gaps = []
+        cur.execute("CREATE TEMP TABLE coverage_gap_bounds (n INTEGER, start TEXT, end TEXT)")
+        cur.executemany(
+            "INSERT INTO temp.coverage_gap_bounds VALUES (?, ?, ?)",
+            ((i, gap["from"], gap["to"]) for i, gap in enumerate(gaps)),
+        )
+        for i, count in cur.execute(
+            "SELECT g.n,COUNT(u.id) FROM temp.coverage_gap_bounds g "
+            "LEFT JOIN temp.coverage_undecryptable_entries u ON u.timestamp>g.start AND u.timestamp<g.end "
+            "GROUP BY g.n"
+        ).fetchall():
+            gaps[i]["undecryptable"] = count
     except sqlite3.Error as e:
         logger.error("Database error in coverage: %s", e)
         raise ToolError("internal", f"database error: {e}") from e
@@ -7035,6 +7156,7 @@ def coverage(
         "last_message_time": last_time,
         "total_messages": int(total_messages or 0),
         "removed": removed,
+        "undecryptable": undecryptable,
         "chats_total": chats_total,
         "chats_with_messages": chats_total - chats_without_messages,
         "chats_without_messages": chats_without_messages,
@@ -7045,8 +7167,17 @@ def coverage(
         "gaps_truncated": len(gaps) >= max_gaps,
         "scope": scope,
         "allow_list_applied": CHAT_POLICY.restricted,
-        "hint": _coverage_hint(scope, audio, removed),
+        "hint": _coverage_hint(scope, audio, removed) + _undecryptable_hint(undecryptable),
     }
+
+
+def _undecryptable_hint(counts: dict[str, Any]) -> str:
+    if not counts["messages"]:
+        return ""
+    return (
+        f" {counts['messages']} messages reached the account and could not be decrypted here; "
+        f"the phone was asked for {counts['requested']} of them; one that comes back later is stored at its original time."
+    )
 
 
 def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[str, Any]) -> str:

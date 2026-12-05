@@ -482,6 +482,17 @@ def coverage(
     and hold chats with metadata but no messages at all. Those holes are
     invisible in list_messages, which simply returns nothing.
 
+    undecryptable reports retained unreadable deliveries: messages, by_reason,
+    first_time / last_time (original send times), requested and by_chat.
+    Recovered entries and keys stored under any known alias are excluded;
+    phone/LID and ninth-digit copies count once per conversation and message ID.
+    Each gap and each by_chat item has an undecryptable count. A gap with such
+    deliveries is not silence: the phone may still have them, but request_history
+    is not guaranteed to recover them. A later readable copy is stored at its
+    original time. Counts cover retained evidence only (90 days / newest 10,000),
+    and are zero on an older bridge without the table. All scope and chat policy
+    rules apply; a conversation with only evidence appears in the by_chat queue.
+
     removed reports messages, first_removed_at, last_removed_at and by_path for
     local removals with no live row; each by_chat item has a removed count.
     Counts deduplicate message IDs within a canonical conversation across aliases;
@@ -946,7 +957,8 @@ def list_messages(
 ) -> dict[str, Any]:
     """Get WhatsApp messages matching specified criteria with optional context.
 
-    Use coverage to diagnose rows removed from the local archive.
+    Use coverage to diagnose rows removed from the local archive and deliveries
+    this device could not decrypt; unreadable deliveries are not message rows.
 
     Returns {"items": [...], "next_cursor": str|null, "has_more": bool}. To page,
     pass next_cursor back as `cursor` (same filters and sort_by); stop when

@@ -770,6 +770,17 @@ or message row. They do not affect `list_chats`, unread counts, read receipts,
 forwarding, text search or media tools. Until recovered, the delivery is absent
 from `list_messages`.
 
+Run `coverage` for the same chat and period and inspect `undecryptable`:
+`messages` counts unreadable deliveries still unresolved, `by_reason` separates
+failure kinds, `first_time` / `last_time` describe their original send times,
+and `requested` counts entries the bridge asked the phone about. Each gap and
+per-chat queue item also carries an `undecryptable` count. A gap containing such
+deliveries is not silence. Phone/LID twins and ninth-digit spellings count once;
+recovered entries or keys already stored under an alias do not count. The same
+time bounds and chat policy apply. Older bridges without this table report zeros.
+These counts describe only retained evidence (90 days / newest 10,000 entries),
+not every historical decryption failure; the counters below track events separately.
+
 | Entry field | Meaning |
 | --- | --- |
 | `id`, `chat_jid` | Message identity and canonical conversation JID |
