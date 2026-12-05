@@ -108,19 +108,23 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 
+	if err:=prepareLIDChatDependents(tx,alias);err!=nil {return fmt.Errorf("prepare LID dependent mappings: %w",err)}
+
 	var mappedChats int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_to_phone;").Scan(&mappedChats); err != nil {
 		return fmt.Errorf("failed to count mapped LID chats: %w", err)
 	}
 
 	if mappedChats == 0 {
+		if err:=migrateLIDChatDependents(tx);err!=nil {return fmt.Errorf("migrate LID leftovers: %w",err)}
+		if _,err:=tx.Exec("DROP TABLE tmp_lid_dependent_map");err!=nil {return err}
 		if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 			return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
 		}
 		if err := commit(); err != nil {
 			return fmt.Errorf("failed to commit no-op LID chat migration: %w", err)
 		}
-		logger.Infof("LID chat migration: nothing to migrate")
+		logger.Infof("LID chat migration: no legacy chats to migrate; dependent leftovers checked")
 		return nil
 	}
 
@@ -351,6 +355,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 
+	if _,err:=tx.Exec("DROP TABLE tmp_lid_dependent_map");err!=nil {return err}
+
 	if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 		return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
 	}
@@ -469,26 +475,55 @@ const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,
 // table has already excluded every guarded chat. Historical send quota totals
 // are accounting records and remain unchanged when send_contacts deduplicates.
 func migrateLIDChatDependents(tx *sql.Tx) error {
+ var count int
+ if err:=tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_dependent_map").Scan(&count);err!=nil {return err}
+ if count==0 {return nil}
 	for _, statement := range []string{
 		`INSERT OR IGNORE INTO polls (message_id,chat_jid,question,options_json,selectable_count,created_at)
-		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM polls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM polls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 		`INSERT OR IGNORE INTO poll_votes (poll_message_id,chat_jid,voter,selected_json,voted_at)
-		 SELECT source.poll_message_id,map.phone_jid,source.voter,source.selected_json,source.voted_at FROM poll_votes source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM poll_votes WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		 SELECT source.poll_message_id,map.phone_jid,source.voter,source.selected_json,source.voted_at FROM poll_votes source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM poll_votes WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 		`INSERT OR IGNORE INTO calls (call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
-		 SELECT source.call_id,map.phone_jid,source.from_jid,source.timestamp,source.is_from_me,source.call_type,source.is_group,source.result,source.duration_sec,source.ended_at,source.reason FROM calls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM calls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		 SELECT source.call_id,map.phone_jid,source.from_jid,source.timestamp,source.is_from_me,source.call_type,source.is_group,source.result,source.duration_sec,source.ended_at,source.reason FROM calls source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM calls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 		`INSERT OR IGNORE INTO receipt_nonoriginals (chat_jid,message_id,expires_ms)
-		 SELECT map.phone_jid,source.message_id,source.expires_ms FROM receipt_nonoriginals source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM receipt_nonoriginals WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		 SELECT map.phone_jid,source.message_id,source.expires_ms FROM receipt_nonoriginals source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM receipt_nonoriginals WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 		`INSERT OR IGNORE INTO send_contacts (chat_jid)
-		 SELECT map.phone_jid FROM send_contacts source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		 SELECT map.phone_jid FROM send_contacts source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_dependent_map)`,
 	} {
 		if _, err := tx.Exec(statement); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Scan each dependent table once for leftovers. CROSS JOIN fixes the join order:
+// candidates drive indexed LID-map and existing-destination lookups, never the
+// other way around. No destination chat or migration guard record is created.
+const lidDependentChatsSQL = `SELECT chat_jid FROM polls WHERE chat_jid LIKE '%@lid'
+ UNION SELECT chat_jid FROM poll_votes WHERE chat_jid LIKE '%@lid'
+ UNION SELECT chat_jid FROM calls WHERE chat_jid LIKE '%@lid'
+ UNION SELECT chat_jid FROM receipt_nonoriginals WHERE chat_jid LIKE '%@lid'
+ UNION SELECT chat_jid FROM send_contacts WHERE chat_jid LIKE '%@lid'`
+
+func lidDependentMappingsSQL(alias string) string {
+ return `WITH dependent_chats AS (`+lidDependentChatsSQL+`)
+ SELECT source.chat_jid,lm.pn||'@s.whatsapp.net' FROM dependent_chats source
+ CROSS JOIN `+alias+`.whatsmeow_lid_map lm CROSS JOIN chats dest
+ WHERE lm.lid=substr(source.chat_jid,1,length(source.chat_jid)-4)
+ AND lm.lid!='' AND lm.pn!='' AND dest.jid=lm.pn||'@s.whatsapp.net'
+ AND NOT EXISTS (SELECT 1 FROM lid_chat_migrations old
+ WHERE old.lid_jid=source.chat_jid AND old.phone_jid!=lm.pn||'@s.whatsapp.net')`
+}
+
+func prepareLIDChatDependents(tx *sql.Tx, alias string) error {
+ if _,err:=tx.Exec(`CREATE TEMP TABLE tmp_lid_dependent_map(lid_jid TEXT PRIMARY KEY,phone_jid TEXT NOT NULL);
+ INSERT INTO tmp_lid_dependent_map SELECT lid_jid,phone_jid FROM tmp_lid_to_phone`);err!=nil {return err}
+ _,err:=tx.Exec(`INSERT OR IGNORE INTO tmp_lid_dependent_map `+lidDependentMappingsSQL(alias))
+ return err
 }

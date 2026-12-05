@@ -171,7 +171,8 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 func TestLIDChatDependentTables(t *testing.T) {
 	for _, guarded := range []bool{false, true} {
 		for _, withMessages := range []bool{false, true} {
-			t.Run(fmt.Sprintf("guarded=%v/messages=%v", guarded, withMessages), func(t *testing.T) {
+		for _,existingDest:=range []bool{false,true} {
+			t.Run(fmt.Sprintf("guarded=%v/messages=%v/destination=%v", guarded, withMessages, existingDest), func(t *testing.T) {
 				ms := newTestMessageStore(t)
 				path := lidCollisionMapping(t)
 				now := time.Now()
@@ -181,6 +182,8 @@ func TestLIDChatDependentTables(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				canMove:=!guarded && (withMessages || existingDest)
+				if existingDest {if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')`);err!=nil {t.Fatal(err)}}
 				if withMessages {
 					if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid')`); err != nil {
 						t.Fatal(err)
@@ -233,7 +236,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 				}
 				if !withMessages {
  var chats, pairs int
- if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats);err!=nil || chats!=0 {t.Fatal("phantom chat",chats,err)}
+ if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&chats);err!=nil || chats!=map[bool]int{false:0,true:1}[existingDest] {t.Fatal("phantom chat",chats,err)}
  if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM lid_chat_migrations`).Scan(&pairs);err!=nil || (!guarded && pairs!=0) {t.Fatal("phantom migrated pair",pairs,err)}
  }
 				for _, table := range []string{"polls", "poll_votes", "calls", "chat_labels", "receipt_nonoriginals", "send_contacts"} {
@@ -248,7 +251,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 					if table == "send_contacts" {
 						wantDest = 1
 					}
-					if guarded || !withMessages || table == "chat_labels" {
+					if !canMove || table == "chat_labels" {
 						wantSource, wantDest = 2, 1
 						if table == "send_contacts" {
 							wantSource = 1
@@ -262,7 +265,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 				if err != nil || dup.Question != "phone" || len(dup.Votes) != 1 || dup.Votes[0].Selected[0] != "B" {
 					t.Fatal("phone poll collision changed", dup, err)
 				}
-				if !guarded && withMessages {
+				if canMove {
 					only, err := ms.PollResults("ONLY", "222@s.whatsapp.net")
 					if err != nil || only.Question != "source" || only.TotalVoters != 1 {
 						t.Fatal("migrated poll/votes not found", only, err)
@@ -284,6 +287,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 		}
 	}
 }
+}
 
 func changeLIDMap(t *testing.T, path, statement string) {
 	t.Helper()
@@ -295,6 +299,23 @@ func changeLIDMap(t *testing.T, path, statement string) {
 	defer func() { _ = db.Close() }()
 	if _, err := db.Exec(statement); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLIDDependentRecoveryQueryPlan(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+	conn,err:=ms.db.Conn(context.Background());if err!=nil {t.Fatal(err)}
+	defer func(){_ = conn.Close()}()
+	if _,err:=conn.ExecContext(context.Background(),`ATTACH DATABASE ? AS plan_session`,path);err!=nil {t.Fatal(err)}
+	defer func(){_,_ = conn.ExecContext(context.Background(),`DETACH DATABASE plan_session`)}()
+	rows,err:=conn.QueryContext(context.Background(),`EXPLAIN QUERY PLAN `+lidDependentMappingsSQL("plan_session"));if err!=nil {t.Fatal(err)}
+	var plan []string
+	for rows.Next() {var id,parent,unused int;var detail string;if err:=rows.Scan(&id,&parent,&unused,&detail);err!=nil {t.Fatal(err)};plan=append(plan,detail)}
+	err=rows.Err();_ = rows.Close();if err!=nil {t.Fatal(err)}
+	joined:=strings.Join(plan,"\n");t.Log(joined)
+	if strings.Contains(joined,"SCAN lm") || strings.Contains(joined,"SCAN dest") || !strings.Contains(joined,"SEARCH lm") || !strings.Contains(joined,"SEARCH dest") {t.Fatal("leftovers must drive indexed lookups",joined)}
+	for _,table:=range []string{"polls","poll_votes","calls","receipt_nonoriginals","send_contacts"} {
+		if strings.Count(joined,"SCAN "+table+"\n")+strings.Count(joined,"SCAN "+table+" USING")!=1 {t.Fatal("expected one scan per dependent table",table,joined)}
 	}
 }
 
