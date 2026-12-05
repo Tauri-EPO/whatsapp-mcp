@@ -169,3 +169,25 @@ func TestUndecryptableBurstAndFixedMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestUndecryptableDoesNotEstablishReceiptOriginal(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone, IsFromMe: true}, ID: "own-marker", Timestamp: time.Now()}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info, IsUnavailable: true})
+	b.storePeerReceipts(&events.Receipt{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, MessageIDs: []types.MessageID{info.ID}, Type: types.ReceiptTypeRead, Timestamp: time.Now()})
+	var count int
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM message_receipts`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("marker receipts=%d err=%v", count, err)
+	}
+	if err := settleArchivedPendingReceipts(b.Store.db, phone.String(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM pending_receipts`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("pending evidence=%d err=%v", count, err)
+	}
+	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("hello")}})
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM message_receipts`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("real receipts=%d err=%v", count, err)
+	}
+}

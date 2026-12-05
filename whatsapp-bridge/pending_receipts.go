@@ -81,12 +81,12 @@ func settleArchivedPendingReceipts(ex sqlExecer, chat string, now time.Time) err
 	if _, err := ex.Exec(`INSERT INTO message_receipts (chat_jid,message_id,recipient,recipient_server,type,at)
  SELECT p.chat_jid,p.message_id,p.recipient,p.recipient_server,p.type,p.at
  FROM pending_receipts p JOIN messages m ON m.chat_jid=p.chat_jid AND m.id=p.message_id
- WHERE (?='' OR p.chat_jid=?) AND p.expires_ms>? AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote')
+ WHERE (?='' OR p.chat_jid=?) AND p.expires_ms>? AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote','undecryptable')
  ON CONFLICT(chat_jid,message_id,recipient,recipient_server,type) DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`, chat, chat, now.UnixMilli()); err != nil {
 		return err
 	}
 	if _, err := ex.Exec(`DELETE FROM pending_receipts WHERE (?='' OR chat_jid=?) AND EXISTS
- (SELECT 1 FROM messages m WHERE m.chat_jid=pending_receipts.chat_jid AND m.id=pending_receipts.message_id)`, chat, chat); err != nil {
+ (SELECT 1 FROM messages m WHERE COALESCE(m.media_type,'') <> 'undecryptable' AND m.chat_jid=pending_receipts.chat_jid AND m.id=pending_receipts.message_id)`, chat, chat); err != nil {
 		return err
 	}
 	return nil
@@ -187,7 +187,7 @@ func consumePendingReceipts(ex sqlExecer, message storedMessage, now time.Time) 
 	 FROM pending_receipts p JOIN messages m ON m.chat_jid=:chat AND m.id=p.message_id
 	 WHERE (p.chat_jid=:chat OR (:alias<>'' AND p.chat_jid=:alias))
 	 AND p.message_id=:id AND p.expires_ms>:now AND m.is_from_me=1
- AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote')
+ AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote','undecryptable')
 	 ON CONFLICT(chat_jid,message_id,recipient,recipient_server,type)
 	 DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`, sql.Named("chat", message.ChatJID),
 		sql.Named("alias", message.PendingChatAlias), sql.Named("id", message.ID), sql.Named("now", now.UnixMilli())); err != nil {

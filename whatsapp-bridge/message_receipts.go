@@ -160,7 +160,7 @@ func (b *Bridge) writePeerReceipts(v *events.Receipt, client *whatsmeow.Client) 
 			 JOIN json_each(?) batch ON batch.value=m.id
 			 WHERE (m.chat_jid=? OR (?<>'' AND m.chat_jid=? AND NOT EXISTS(
     SELECT 1 FROM messages exact WHERE exact.chat_jid=? AND exact.id=m.id)))
-    AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote')
+    AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote','undecryptable')
 			 ON CONFLICT(chat_jid,message_id,recipient,recipient_server,type)
 			 DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`,
 				peer.User, peer.Server, kind, dbTime(v.Timestamp), string(ids), chat.String(), alias, alias, chat.String())
@@ -210,14 +210,14 @@ func reconcilePendingReceiptIDs(ex sqlExecer, chat, alias, ids string, now time.
  AND (m.chat_jid=:chat OR (:alias<>'' AND m.chat_jid=:alias AND NOT EXISTS(
  SELECT 1 FROM messages exact WHERE exact.chat_jid=:chat AND exact.id=p.message_id)))
  AND p.message_id IN (SELECT value FROM json_each(:ids)) AND p.expires_ms>:now
- AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote')
+ AND m.is_from_me=1 AND COALESCE(m.media_type,'') NOT IN ('reaction','poll_vote','undecryptable')
  ON CONFLICT(chat_jid,message_id,recipient,recipient_server,type) DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`,
 		sql.Named("chat", chat), sql.Named("alias", alias), sql.Named("ids", ids), sql.Named("now", now.UnixMilli())); err != nil {
 		return err
 	}
 	_, err := ex.Exec(`DELETE FROM pending_receipts WHERE (chat_jid=:chat OR (:alias<>'' AND chat_jid=:alias))
  AND message_id IN (SELECT value FROM json_each(:ids)) AND EXISTS(SELECT 1 FROM messages m
- WHERE m.id=pending_receipts.message_id AND (m.chat_jid=:chat OR (:alias<>'' AND m.chat_jid=:alias)))`, sql.Named("chat", chat), sql.Named("alias", alias), sql.Named("ids", ids))
+ WHERE COALESCE(m.media_type,'') <> 'undecryptable' AND m.id=pending_receipts.message_id AND (m.chat_jid=:chat OR (:alias<>'' AND m.chat_jid=:alias)))`, sql.Named("chat", chat), sql.Named("alias", alias), sql.Named("ids", ids))
 	return err
 }
 
@@ -228,7 +228,7 @@ func storePendingReceiptIDs(ex sqlExecer, chat, alias string, peer types.JID, ki
  (chat_jid,message_id,recipient,recipient_server,type,at,arrived_ms,expires_ms)
  SELECT :chat,batch.value,:peer,:server,:kind,:at,:now,:expires FROM json_each(:ids) batch
  WHERE batch.type='text' AND length(batch.value)>0 AND length(CAST(batch.value AS BLOB))+:key_bytes<=:max_bytes
- AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=batch.value AND (m.chat_jid=:chat OR (:alias<>'' AND m.chat_jid=:alias)))
+ AND NOT EXISTS(SELECT 1 FROM messages m WHERE COALESCE(m.media_type,'') <> 'undecryptable' AND m.id=batch.value AND (m.chat_jid=:chat OR (:alias<>'' AND m.chat_jid=:alias)))
  AND NOT EXISTS(SELECT 1 FROM receipt_nonoriginals n WHERE n.message_id=batch.value AND n.expires_ms>:now AND (n.chat_jid=:chat OR (:alias<>'' AND n.chat_jid=:alias)))
  ON CONFLICT DO NOTHING`, sql.Named("chat", chat), sql.Named("alias", alias), sql.Named("peer", peer.User), sql.Named("server", peer.Server), sql.Named("kind", kind), sql.Named("at", dbTime(stamp)), sql.Named("now", now.UnixMilli()), sql.Named("expires", now.Add(pendingReceiptTTL).UnixMilli()), sql.Named("ids", ids), sql.Named("key_bytes", len(chat)+len(peer.User)+len(peer.Server)+len(kind)), sql.Named("max_bytes", pendingReceiptKeyBytes))
 	if err != nil {
