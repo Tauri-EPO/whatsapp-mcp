@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -15,6 +14,7 @@ type ownRemovalEntry struct {
 	expected, uncertain removalDeadlines
 	sending, observed   bool
 	observation         *phoneRemovalObservation
+	aliases             []string
 }
 
 type removalDeadlines []time.Time
@@ -77,6 +77,18 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 				continue
 			}
 			b.rememberOwnRemoval(key, time.Now(), true)
+			// Resolve suppression aliases on the outbound request, never on
+			// the SDK event goroutine. Keep one expectation per sent patch.
+			aliases, _ := phoneRemovalIdentities(ctx, b.currentClient(), chat)
+			b.ownRemovalMu.Lock()
+			if entry, ok := b.ownRemovals[key]; ok {
+				entry.aliases = nil
+				for _, alias := range aliases {
+					entry.aliases = append(entry.aliases, alias.String())
+				}
+				b.ownRemovals[key] = entry
+			}
+			b.ownRemovalMu.Unlock()
 			keys = append(keys, key)
 		}
 		err := b.sendAppStateConnected(ctx, patch)
@@ -143,6 +155,22 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool, ob
 		defer b.ownRemovalMu.Unlock()
 		b.pruneOwnRemovals(now)
 		entry, found := b.ownRemovals[key]
+		if !found {
+			for candidate, e := range b.ownRemovals {
+				if candidate.kind != key.kind || candidate.id != key.id {
+					continue
+				}
+				for _, alias := range e.aliases {
+					if alias == key.chat {
+						key, entry, found = candidate, e, true
+						break
+					}
+				}
+				if found {
+					break
+				}
+			}
+		}
 		if !found {
 			return false
 		}
@@ -249,12 +277,19 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 		v = details[0]
 	}
 	v.kind, v.id, v.fullSync, v.wireChat = kind, id, fullSync, chat
-	v.chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
+	v.chat = chat.ToNonAD()
+	// Metadata-free synthetic observations retain their historical log-only
+	// behavior; real events resolve aliases only on the durable worker.
+	if v.at.IsZero() {
+		v.chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
+	}
 	if b.removalEcho(phoneRemovalKey{kind, v.chat.String(), id}, time.Now(), fullSync, v) {
 		if fullSync {
-			if kind=="delete_for_me" {
- b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s",kind,chat,id)
- } else {b.Log.Debugf("Phone removal replay: kind=%s chat=%s",kind,chat)}
+			if kind == "delete_for_me" {
+				b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", kind, chat, id)
+			} else {
+				b.Log.Debugf("Phone removal replay: kind=%s chat=%s", kind, chat)
+			}
 		}
 		return
 	}
@@ -267,30 +302,15 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string,
 		v = details[0]
 	}
 	v.kind, v.chat, v.id, v.origin = kind, chat, id, origin
-	// A large chat can require hundreds of bounded commits. Use the existing
-	// lifecycle-owned receipt worker so the event goroutine stays responsive.
-	if kind != "delete_for_me" && !v.at.IsZero() && !v.bound.IsZero() && b.Store != nil {
-		b.queueReceiptJob(peerReceiptJob{removal: &v, client: b.currentClient()}, "Phone removal")
-		return
-	}
-	b.writePhoneRemoval(v, b.currentClient())
-}
-
-func (b *Bridge) writePhoneRemoval(v phoneRemovalObservation, client *whatsmeow.Client) {
-	marked, err := b.markPhoneRemoval(v, client)
-	if err != nil {
-		b.Log.Errorf("Could not mark phone removal: kind=%s chat=%s: %v", v.kind, v.chat, err)
-	}
 	if v.fullSync {
-		b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s marked=%d", v.kind, v.chat, v.id, marked)
-		return
-	}
-	if v.kind == "delete_for_me" {
-		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s marked=%d", v.kind, v.chat, v.id, v.origin, marked)
+		b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", v.kind, v.chat, v.id)
+	} else if kind == "delete_for_me" {
+		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
 	} else {
-		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s marked=%d", v.kind, v.chat, v.origin, marked)
+		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s", kind, chat, origin)
 	}
-	if b.metrics != nil {
+
+	if b.metrics != nil && !v.fullSync {
 		switch v.kind {
 		case "delete_for_me":
 			b.metrics.phoneDeleteForMe.Add(1)
@@ -300,4 +320,19 @@ func (b *Bridge) writePhoneRemoval(v phoneRemovalObservation, client *whatsmeow.
 			b.metrics.phoneClearChat.Add(1)
 		}
 	}
+
+	if b.Store == nil || v.at.IsZero() || (kind != "delete_for_me" && v.bound.IsZero()) {
+		return
+	}
+	if v.wireChat.IsEmpty() {
+		v.wireChat = v.chat
+	}
+	if err := b.enqueuePhoneRemoval(v); err != nil {
+		if b.metrics != nil {
+			b.metrics.storeFailures.Add(1)
+		}
+		b.Log.Warnf("Phone removal mark was not queued: kind=%s chat=%s: %v", kind, chat, err)
+		return
+	}
+	b.startPhoneRemovalWorker()
 }

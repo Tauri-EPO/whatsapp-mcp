@@ -209,6 +209,9 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 	if _, err := db.Exec(messageRemovalsSchema); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(pendingPhoneRemovalsSchema); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(messageReceiptsSchema); err != nil {
 		t.Fatal(err)
 	}

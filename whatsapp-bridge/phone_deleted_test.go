@@ -8,6 +8,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types/events"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,8 +70,8 @@ func TestPhoneDeletedBoundedPaging(t *testing.T) {
 	}
 	b := testBridge(t, nil, store, testLogger())
 	pages := 0
-	b.phoneDeletionBatchSize=16
- b.phoneDeletionBeforeBatch=func(size int) {
+	b.phoneDeletionBatchSize = 16
+	b.phoneDeletionBeforeBatch = func(size int) {
 		pages++
 		if size > 16 || store.db.Stats().InUse != 0 {
 			t.Fatal("unbounded page or undrained cursor", size, store.db.Stats())
@@ -168,7 +169,9 @@ func TestPhoneDeletedForMeIdentity(t *testing.T) {
 			if _, err := ms.db.Exec("INSERT INTO messages(id,chat_jid,content) VALUES ('MARK','444@s.whatsapp.net','other')"); err != nil {
 				t.Fatal(err)
 			}
+			done := phoneDeletionCompletion(b)
 			b.handleEvent(&events.DeleteForMe{ChatJID: tc.eventChat, SenderJID: tc.eventSender, IsFromMe: tc.eventOwn, MessageID: "MARK", Timestamp: stamp}, nil)
+			<-done
 			var marked, revoked any
 			var content string
 			if err := ms.db.QueryRow("SELECT phone_deleted_at,deleted_at,content FROM messages WHERE id='MARK' AND chat_jid=?", tc.chat).Scan(&marked, &revoked, &content); err != nil {
@@ -212,7 +215,7 @@ func TestPhoneDeletedChatRangeAndReplay(t *testing.T) {
 					r = &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: &seconds}
 				}
 				done := make(chan struct{}, 2)
-				b.peerReceiptProcessed = func() { done <- struct{}{} }
+				b.phoneRemovalProcessed = func() { done <- struct{}{} }
 				emit := func() {
 					if kind == "delete_chat" {
 						b.handleEvent(&events.DeleteChat{JID: chat, Timestamp: at, FromFullSync: replay, Action: &waSyncAction.DeleteChatAction{MessageRange: r}}, nil)
@@ -273,6 +276,7 @@ func TestPhoneDeletedEchoAndPolicy(t *testing.T) {
 			if !b.ReadOnly.enabled || b.Tools.allowsTool("delete_messages_for_me") || b.Policy.effective(b.ctx).Allows(chat.String()) {
 				t.Fatal("test policies are not active")
 			}
+			done := phoneDeletionCompletion(b)
 			b.Connected = func() bool { return true }
 			emit := func() {
 				b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: "MARK", Timestamp: at, FromFullSync: strings.Contains(outcome, "replay")}, nil)
@@ -291,6 +295,9 @@ func TestPhoneDeletedEchoAndPolicy(t *testing.T) {
 			}
 			if outcome != "inflight_uncertain" {
 				emit()
+			}
+			if outcome != "accepted" {
+				<-done
 			}
 			var count int
 			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL AND deleted_at IS NULL AND content='keep'").Scan(&count); err != nil {
@@ -338,7 +345,7 @@ func TestPhoneDeletedChatEcho(t *testing.T) {
 				_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
 			}
 			done := make(chan struct{})
-			b.peerReceiptProcessed = func() { close(done) }
+			b.phoneRemovalProcessed = func() { close(done) }
 			seconds := at.Unix()
 			b.handleEvent(&events.DeleteChat{JID: chat, Timestamp: at, FromFullSync: outcome == "replay", Action: &waSyncAction.DeleteChatAction{MessageRange: &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: &seconds}}}, nil)
 			if outcome != "accepted" {
@@ -378,8 +385,8 @@ func TestPhoneDeletedWorkerReturnsBeforeMarking(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered, release, returned, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	b.phoneDeletionBeforeBatch=func(int) { close(entered); <-release }
-	b.peerReceiptProcessed = func() { close(done) }
+	b.phoneDeletionBeforeBatch = func(int) { close(entered); <-release }
+	b.phoneRemovalProcessed = func() { close(done) }
 	go func() { b.handleEvent(&events.ClearChat{JID: chat, Timestamp: at}, nil); close(returned) }()
 	select {
 	case <-entered:
@@ -426,7 +433,7 @@ func TestPhoneDeletedBatchRetriesBusy(t *testing.T) {
 	}
 	defer func() { _ = other.Close() }()
 	var lock *sql.Tx
-	b.phoneDeletionBeforeBatch=func(int) {
+	b.phoneDeletionBeforeBatch = func(int) {
 		lock, err = other.Begin()
 		if err == nil {
 			_, err = lock.Exec("UPDATE messages SET content='kept' WHERE id='MARK'")
@@ -488,7 +495,9 @@ func TestPhoneDeletedOwnGroupSender(t *testing.T) {
 			if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: group.String(), Sender: sender, IsFromMe: true, Timestamp: at, Content: "keep"}); err != nil {
 				t.Fatal(err)
 			}
+			done := phoneDeletionCompletion(b)
 			b.handleEvent(&events.DeleteForMe{ChatJID: group, MessageID: "MARK", IsFromMe: true, Timestamp: at}, nil)
+			<-done
 			var count int
 			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count); err != nil {
 				t.Fatal(err)
@@ -502,21 +511,334 @@ func TestPhoneDeletedOwnGroupSender(t *testing.T) {
 }
 
 func TestPhoneDeletedZeroAnchor(t *testing.T) {
- at:=time.Now()
- for _,seconds:=range []int64{0,-1} {
- r:=&waSyncAction.SyncActionMessageRange{LastMessageTimestamp:&seconds}
- if got:=phoneRemovalBound(r,at,false);!got.Equal(at) {t.Fatal(got)}
- if got:=phoneRemovalBound(r,at,true);!got.IsZero() {t.Fatal(got)}
- }
+	at := time.Now()
+	for _, seconds := range []int64{0, -1} {
+		r := &waSyncAction.SyncActionMessageRange{LastMessageTimestamp: &seconds}
+		if got := phoneRemovalBound(r, at, false); !got.Equal(at) {
+			t.Fatal(got)
+		}
+		if got := phoneRemovalBound(r, at, true); !got.IsZero() {
+			t.Fatal(got)
+		}
+	}
 }
 
 func TestPhoneDeletedForMeWithoutSenderMap(t *testing.T) {
- for _,own:=range []bool{false,true} {t.Run(fmt.Sprint(own),func(t *testing.T){
- ms:=newTestMessageStore(t);b:=testBridge(t,nil,ms,testLogger());at:=time.Now()
- group:=types.NewJID("120363000000000001",types.GroupServer)
- if err:=ms.StoreChat(group.String(),"Group",at);err!=nil {t.Fatal(err)}
- if err:=ms.StoreMessage(storedMessage{ID:"MARK",ChatJID:group.String(),Sender:"111@lid",IsFromMe:own,Timestamp:at,Content:"keep"});err!=nil {t.Fatal(err)}
- b.handleEvent(&events.DeleteForMe{ChatJID:group,MessageID:"MARK",SenderJID:types.NewJID("222",types.DefaultUserServer),IsFromMe:own,Timestamp:at},nil)
- var count int;if err:=ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count);err!=nil||count!=1 {t.Fatal(count,err)}
- })}
+	for _, own := range []bool{false, true} {
+		t.Run(fmt.Sprint(own), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			b := testBridge(t, nil, ms, testLogger())
+			at := time.Now()
+			group := types.NewJID("120363000000000001", types.GroupServer)
+			if err := ms.StoreChat(group.String(), "Group", at); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: group.String(), Sender: "111@lid", IsFromMe: own, Timestamp: at, Content: "keep"}); err != nil {
+				t.Fatal(err)
+			}
+			done := phoneDeletionCompletion(b)
+			b.handleEvent(&events.DeleteForMe{ChatJID: group, MessageID: "MARK", SenderJID: types.NewJID("222", types.DefaultUserServer), IsFromMe: own, Timestamp: at}, nil)
+			<-done
+			var count int
+			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count); err != nil || count != 1 {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
+func phoneDeletionCompletion(b *Bridge) <-chan struct{} {
+	done := make(chan struct{}, 8)
+	b.phoneRemovalProcessed = func() { done <- struct{}{} }
+	return done
+}
+
+func TestPhoneDeletedBurstDoesNotBlockReceipts(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	at := time.Now()
+	b.phoneDeletionBatchSize = 8
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	b.phoneDeletionAfterBatch = func() { once.Do(func() { close(entered); <-release }) }
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	completed := make(chan struct{}, 129)
+	b.phoneRemovalProcessed = func() { completed <- struct{}{} }
+	emit := func(i int) {
+		chat := types.NewJID(fmt.Sprint(1000+i), types.DefaultUserServer)
+		if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep", IsFromMe: true}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<2047)
+ INSERT INTO messages(id,chat_jid,timestamp,is_from_me,content) SELECT printf('LARGE%04d',n),?,?,1,'keep' FROM batch`, chat.String(), dbTime(at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.handleEvent(&events.ClearChat{JID: chat, Timestamp: at}, nil)
+	}
+	emit(0)
+	<-entered
+	for i := 1; i <= 128; i++ {
+		emit(i)
+	}
+	if b.metrics.phoneClearChat.Load() != 129 {
+		t.Fatal("observations lost", b.metrics.phoneClearChat.Load())
+	}
+	var pending int
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 129 {
+		t.Fatal(pending, err)
+	}
+	// The large removal is paused after its first committed batch. Receipt
+	// progress must use its own worker and complete before that gate is released.
+	receiptDone := make(chan struct{})
+	b.peerReceiptProcessed = func() { close(receiptDone) }
+	chat := types.NewJID("1000", types.DefaultUserServer)
+	b.queuePeerReceipt(&events.Receipt{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, MessageIDs: []types.MessageID{"MARK"}, Timestamp: at, Type: types.ReceiptTypeRead})
+	<-receiptDone
+	var receipts int
+	if err := ms.db.QueryRow("SELECT count(*) FROM message_receipts").Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatal(receipts, err)
+	}
+	close(release)
+	for range 129 {
+		<-completed
+	}
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 2176 {
+		t.Fatal(marked, err)
+	}
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestPhoneDeletedResumesAfterRestart(t *testing.T) {
+	ms := newTestMessageStore(t)
+	ms.db.SetMaxOpenConns(1)
+	log := &recordingLogger{}
+	b := testBridge(t, nil, ms, log)
+	at := time.Now()
+	chat := types.NewJID("222", types.DefaultUserServer)
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 100 {
+		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprint(i), ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.phoneDeletionBatchSize = 7
+	b.phoneDeletionBeforeBatch = func(int) {
+		if ms.db.Stats().InUse != 0 {
+			t.Error("cursor not drained")
+		}
+	}
+	b.phoneDeletionAfterBatch = func() { b.cancel() }
+	b.handleEvent(&events.ClearChat{JID: chat, Timestamp: at}, nil)
+	b.phoneRemovalWait.Wait()
+	var partial, count int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&partial); err != nil || partial != 7 {
+		t.Fatal(partial, err)
+	}
+	if strings.Contains(log.String(), "Phone removal complete:") {
+		t.Fatal("partial work reported complete", log.String())
+	}
+	if err := ms.db.QueryRow("SELECT marked FROM pending_phone_removals").Scan(&count); err != nil || count != 7 {
+		t.Fatal(count, err)
+	}
+	// A new Bridge starts against the same real archive; the original SDK client
+	// is intentionally gone. No replay event or timer is needed to resume.
+	nextLog := &recordingLogger{}
+	next := testBridge(t, newTestClient(nil), ms, nextLog)
+	done := phoneDeletionCompletion(next)
+	next.startPhoneRemovalWorker()
+	<-done
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count); err != nil || count != 100 {
+		t.Fatal(count, err)
+	}
+	if !strings.Contains(nextLog.String(), "marked=100") {
+		t.Fatal(nextLog.String())
+	}
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestPhoneDeletedPendingBoundWidens(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	at := time.Now()
+	chat := types.NewJID("222", types.DefaultUserServer)
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprint(i), ChatJID: chat.String(), Timestamp: at.Add(time.Duration(i) * time.Second), Content: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := phoneRemovalObservation{kind: "clear_chat", wireChat: chat, chat: chat, at: at, bound: at, origin: "phone"}
+	if err := b.enqueuePhoneRemoval(v); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	b.phoneDeletionAfterBatch = func() {
+		once.Do(func() {
+			v.bound = at.Add(time.Second)
+			v.at = v.bound
+			if err := b.enqueuePhoneRemoval(v); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	done := phoneDeletionCompletion(b)
+	b.startPhoneRemovalWorker()
+	<-done
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 2 {
+		t.Fatal(marked, err)
+	}
+}
+
+func TestPhoneDeletedAdmissionBusyIsObserved(t *testing.T) {
+	t.Setenv(storeDirEnv, t.TempDir())
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ms.Close() }()
+	log := &recordingLogger{}
+	b := testBridge(t, nil, ms, log)
+	other, err := openMessagesDB(storePath("messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.Exec("INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')"); err != nil {
+		t.Fatal(err)
+	}
+	b.storeRetryWait = func(time.Duration) bool { t.Error("event dispatch slept in retry"); return false }
+	b.handleEvent(&events.ClearChat{JID: types.NewJID("222", types.DefaultUserServer), Timestamp: time.Now()}, nil)
+	if b.metrics.phoneClearChat.Load() != 1 || b.metrics.storeFailures.Load() != 1 || !strings.Contains(log.String(), "mark was not queued") || strings.Contains(log.String(), "complete:") {
+		t.Fatal(log.String())
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestPhoneDeletedBusyWorkRemainsPending(t *testing.T) {
+	t.Setenv(storeDirEnv, t.TempDir())
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ms.Close() }()
+	ms.db.SetMaxOpenConns(1)
+	if _, err = ms.db.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	log := &recordingLogger{}
+	b := testBridge(t, nil, ms, log)
+	b.StoreRetryDelays = nil
+	at := time.Now()
+	chat := types.NewJID("222", types.DefaultUserServer)
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	v := phoneRemovalObservation{kind: "clear_chat", wireChat: chat, chat: chat, at: at, bound: at, origin: "phone"}
+	if err := b.enqueuePhoneRemoval(v); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ms.db.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := openMessagesDB(storePath("messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.Exec("UPDATE messages SET content='keep' WHERE id='MARK'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.drainPhoneRemoval(); err == nil || !isBusyError(err) {
+		t.Fatal("expected busy", err)
+	}
+	if strings.Contains(log.String(), "complete:") {
+		t.Fatal(log.String())
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	done := phoneDeletionCompletion(b)
+	b.startPhoneRemovalWorker()
+	<-done
+	var marked int
+	if err = ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
+		t.Fatal(marked, err)
+	}
+}
+
+func TestPhoneDeletedForMeDispatchDoesNotReadLIDStore(t *testing.T) {
+	ms := newTestMessageStore(t)
+	lids := &gatedReceiptLIDs{entered: make(chan struct{}, 8), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(lids.release) }) }
+	defer release()
+	b := testBridge(t, newTestClient(lids), ms, testLogger())
+	at := time.Now()
+	pn := types.NewJID("5511999999999", types.DefaultUserServer)
+	if err := ms.StoreChat(pn.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: pn.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	done := phoneDeletionCompletion(b)
+	returned := make(chan struct{})
+	go func() {
+		b.handleEvent(&events.DeleteForMe{ChatJID: types.NewJID("111", types.HiddenUserServer), MessageID: "MARK", Timestamp: at}, nil)
+		close(returned)
+	}()
+	<-lids.entered
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("event dispatch blocked on a local LID lookup")
+	}
+	// The worker alone is waiting on this lookup. Release it explicitly so the
+	// mark completes before inspecting SQLite or ending the test.
+	release()
+	<-done
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
+		t.Fatal(marked, err)
+	}
 }

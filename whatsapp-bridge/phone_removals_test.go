@@ -638,9 +638,12 @@ func TestBulkPhoneDeleteForMeUsesDebugOnly(t *testing.T) {
 }
 
 func TestSuppressedPhoneDeleteForMeReplayKeepsDebugID(t *testing.T) {
- log:=&recordingLogger{};b:=testBridge(t,nil,newTestMessageStore(t),log)
- chat:=types.NewJID("222",types.DefaultUserServer)
- b.rememberOwnRemoval(phoneRemovalKey{"delete_for_me",chat.String(),"MARK"},time.Now(),false)
- b.recordPhoneRemoval("delete_for_me",chat,"MARK",true)
- if !strings.Contains(log.String(),"message_id=MARK")||strings.Contains(log.String(),"[INFO]"){t.Fatal(log.String())}
+	log := &recordingLogger{}
+	b := testBridge(t, nil, newTestMessageStore(t), log)
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.rememberOwnRemoval(phoneRemovalKey{"delete_for_me", chat.String(), "MARK"}, time.Now(), false)
+	b.recordPhoneRemoval("delete_for_me", chat, "MARK", true)
+	if !strings.Contains(log.String(), "message_id=MARK") || strings.Contains(log.String(), "[INFO]") {
+		t.Fatal(log.String())
+	}
 }

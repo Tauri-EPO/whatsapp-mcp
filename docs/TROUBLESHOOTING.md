@@ -231,17 +231,28 @@ copy preserves the mark. This bookkeeping also runs in read-only mode.
 Chat deletion and clearing mark messages up to the action's last-message
 anchor, inclusively. A live event without an anchor uses the event time; a
 full-sync chat replay without an anchor marks nothing. Individual deletions
-match the message ID, chat aliases, direction and, in groups, the sender when
-stored; a legacy row without sender information uses the ID/chat match.
+match the message ID, chat aliases and direction. Sender metadata cannot
+veto that owner-authorized key when its namespace is unresolved or absent.
 The bridge does not track stars, so it cannot distinguish starred messages
 kept by "clear chat, keep starred"; those may also receive a mark within the
 range. No archive row or cached media is removed by these observations.
 
-Chat-level marks run in bounded batches on the bridge's bookkeeping worker.
-Chat deletion and clearing each produce a content-free INFO line with
-`marked=<n>` after that work; individual delete-for-me events produce one
-DEBUG line including the
-message ID, so a bulk deletion does not flood INFO. Every observed event
+Phone removals are logged and counted immediately when observed. Chat deletion
+and clearing produce a content-free INFO observation; individual delete-for-me
+events remain at DEBUG with the message ID, so bulk deletion does not flood INFO.
+The event handler then attempts one short, non-waiting insert into
+`messages.db.pending_phone_removals`. A busy writer or unavailable connection
+can refuse this admission: one WARN says `mark was not queued` and the store
+failure counter increments; the observation remains logged/counted, but its
+marking work was not saved.
+
+Admitted work has no queue-size limit and survives restart or client replacement.
+A dedicated worker starts at bridge startup and is woken by new work; peer
+receipts retain their separate worker. Each marking transaction updates at most
+256 rows and its durable count. Failed or cancelled work stays pending and
+resumes; only after the final batch commits is its pending row removed and a
+`Phone removal complete` INFO line reports `marked=<n>` for a chat-level event.
+Individual completions and full-sync replays stay at DEBUG. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
