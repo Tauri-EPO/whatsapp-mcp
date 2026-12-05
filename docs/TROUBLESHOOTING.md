@@ -835,6 +835,8 @@ operator session wipe fail.
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
 `dropped` live queue capacity refusals, `expired` pending jobs and `policy`
 refusals once per retained entry per process, including across restores.
+`blocked` counts evidence discarded while account cleanup is pending, including
+view-once deliveries; these are separate from queue-capacity `dropped` refusals.
 The restore window matches the four-hour job lifetime, so expired evidence
 is not admitted again by a reconnect.
 

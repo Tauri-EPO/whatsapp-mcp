@@ -71,7 +71,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		return
 	}
 	if b.undecryptableBlocked.Load() {
-		b.metrics.undecryptableRequests[3].Add(1)
+		b.metrics.undecryptableRequests[6].Add(1)
 		b.warnUndecryptable("Undecryptable evidence dropped while account cleanup is pending")
 		return
 	}

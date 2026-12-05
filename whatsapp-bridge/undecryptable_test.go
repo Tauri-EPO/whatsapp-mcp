@@ -788,7 +788,7 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 			t.Fatal(reason)
 		}
 	}
-	for _, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired", "policy"} {
+	for _, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired", "policy", "blocked"} {
 		if !strings.Contains(metrics, fmt.Sprintf("whatsapp_bridge_undecryptable_rerequests_total{result=%q} 0", result)) {
 			t.Fatal(result)
 		}
@@ -941,10 +941,14 @@ func TestUndecryptableBlockedCleanupRetriesAndDropsNewEvidence(t *testing.T) {
 			if err := b.clearUndecryptableAccount(context.Background()); err == nil {
 				t.Fatal("expected failed account cleanup")
 			}
-			for range 2 {
-				b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("new-account", chat, time.Now())})
+			for i := range 2 {
+				event := &events.UndecryptableMessage{Info: unreadableInfo("new-account", chat, time.Now())}
+				if i == 1 {
+					event.UnavailableType = "view_once"
+				}
+				b.handleUndecryptable(event)
 			}
-			if unreadableCount(t, b.Store) != 1 || b.metrics.undecryptableRequests[3].Load() != 2 || strings.Count(rec.String(), "evidence dropped while account cleanup")+strings.Count(rec.String(), "account cleanup still pending") != 1 {
+			if unreadableCount(t, b.Store) != 1 || b.metrics.undecryptableRequests[6].Load() != 2 || b.metrics.undecryptableRequests[3].Load() != 0 || strings.Count(rec.String(), "evidence dropped while account cleanup")+strings.Count(rec.String(), "account cleanup still pending") != 1 {
 				t.Fatal("blocked cleanup mixed accounts or repeated warnings", rec.String())
 			}
 			if _, err := b.Store.db.Exec(`DROP TRIGGER block_cleanup`); err != nil {
