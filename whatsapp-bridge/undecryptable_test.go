@@ -1191,6 +1191,46 @@ func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
 	}
 }
 
+func TestUndecryptableOriginalCacheUnlocksForTwinLookup(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprint(replace), func(t *testing.T) {
+			b, _ := unreadableBridge(t, &mockLIDStore{})
+			chat := "120363000000000001@g.us"
+			phone := "5511999999999@s.whatsapp.net"
+			lid := "123456789@lid"
+			stamp := time.Now().Add(-time.Hour)
+			source := undecryptableMessageKey{id: "cache-twin", chat: chat, sender: lid}
+			b.origTimes.remember(source.id, stamp, source)
+			b.Store.undecryptableTwin = func(context.Context, string) (string, error) {
+				if !b.origTimes.mu.TryLock() {
+					t.Fatal("original cache held across session identity lookup")
+				}
+				b.origTimes.mu.Unlock()
+				if replace {
+					replacement := source
+					replacement.sender = "5511888888888@s.whatsapp.net"
+					b.origTimes.remember(source.id, stamp.Add(-time.Minute), replacement)
+				}
+				return lid, nil
+			}
+			_, reader := b.Store.undecryptableContext(context.Background())
+			got, found := reader.takeOriginal(b.origTimes, undecryptableMessageKey{id: source.id, chat: chat, sender: phone})
+			if replace {
+				if found {
+					t.Fatal("consumed changed candidate", got)
+				}
+				if preserved, ok := b.origTimes.take(source.id); !ok || !preserved.Equal(stamp.Add(-time.Minute)) {
+					t.Fatal("concurrent replacement removed", preserved, ok)
+				}
+			} else if !found || !got.Equal(stamp) {
+				t.Fatal("unchanged twin candidate not consumed", got, found)
+			} else if _, ok := b.origTimes.take(source.id); ok {
+				t.Fatal("candidate not removed")
+			}
+		})
+	}
+}
+
 func TestUndecryptableRequestUsesLogoutGate(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)

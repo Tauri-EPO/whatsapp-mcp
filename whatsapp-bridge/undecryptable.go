@@ -443,15 +443,25 @@ func (r *undecryptableReader) takeOriginal(cache *originalTimestamps, key undecr
 		return time.Time{}, false
 	}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if source, ok := cache.sources[key.id]; ok {
+	stamp, ok := cache.m[key.id]
+	source, hasSource := cache.sources[key.id]
+	cache.mu.Unlock()
+	if !ok {
+		return time.Time{}, false
+	}
+	if hasSource {
 		user, namespace := splitSenderJID(source.sender)
 		server, valid := namespace.(string)
 		if !r.matches(undecryptableEntry{chat: source.chat, sender: user, server: sql.NullString{String: server, Valid: valid}, own: source.own}, key) {
 			return time.Time{}, false
 		}
 	}
-	stamp, ok := cache.m[key.id]
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	currentSource, currentHasSource := cache.sources[key.id]
+	if cache.m[key.id] != stamp || currentSource != source || currentHasSource != hasSource {
+		return time.Time{}, false
+	}
 	delete(cache.m, key.id)
 	delete(cache.sources, key.id)
 	return stamp, ok
