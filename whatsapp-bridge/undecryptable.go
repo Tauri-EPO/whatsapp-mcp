@@ -14,7 +14,8 @@ import (
 const undecryptableSchema = `CREATE TABLE IF NOT EXISTS undecryptable_messages (
  id TEXT NOT NULL, chat_jid TEXT NOT NULL, sender TEXT NOT NULL, sender_server TEXT,
  is_from_me BOOLEAN NOT NULL, timestamp TIMESTAMP NOT NULL, reason TEXT NOT NULL,
- rerequest BOOLEAN NOT NULL, requested_at TIMESTAMP, PRIMARY KEY(id,chat_jid));
+ rerequest BOOLEAN NOT NULL, requested_at TIMESTAMP,
+ wire_chat TEXT NOT NULL DEFAULT '', wire_sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(id,chat_jid));
  CREATE INDEX IF NOT EXISTS idx_undecryptable_chat_time ON undecryptable_messages(chat_jid,timestamp);`
 
 func undecryptableConversation(chat types.JID) bool {
@@ -65,7 +66,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		return
 	}
 	if !b.storeLive("undecryptable entry", v.Info.ID, chat.String(), func() error {
-		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, chat.String(), user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once")
+		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, chat.String(), user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
 		return err
 	}) {
 		return
@@ -335,7 +336,8 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	}
 	var requested any
 	var eligible bool
-	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest FROM undecryptable_messages WHERE id=? AND chat_jid=?`, job.info.ID, job.chat).Scan(&requested, &eligible)
+	var wireChat, wireSender string
+	err = b.Store.db.QueryRowContext(b.ctx, `SELECT requested_at,rerequest,wire_chat,wire_sender FROM undecryptable_messages WHERE id=? AND chat_jid=?`, job.info.ID, job.chat).Scan(&requested, &eligible, &wireChat, &wireSender)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true
 	}
@@ -343,6 +345,23 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		return false
 	}
 	if requested != nil || !eligible {
+		return true
+	}
+	info, valid := undecryptableWireInfo(job.info, wireChat, wireSender)
+	if !valid {
+		b.Log.Warnf("Undecryptable recovery skipped invalid wire identity for %s in %s", job.info.ID, job.chat)
+		return true
+	}
+	alias := b.undecryptableAlias(b.ctx, chat, info.Chat)
+	var recovered bool
+	if err := b.Store.db.QueryRowContext(b.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND (chat_jid=? OR chat_jid=?))`, info.ID, job.chat, alias).Scan(&recovered); err != nil {
+		b.Store.undecryptableWarning("original read", info.ID, job.chat, err)
+		return false
+	}
+	if recovered {
+		if _, err := b.Store.db.ExecContext(b.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND (chat_jid=? OR chat_jid=?)`, info.ID, job.chat, alias); err != nil {
+			b.Store.undecryptableWarning("stale entry cleanup", info.ID, job.chat, err)
+		}
 		return true
 	}
 	if !b.undecryptableReady() {
@@ -379,13 +398,25 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 			return err
 		}
 	}
-	if err := send(ctx, job.info); err != nil {
+	if err := send(ctx, info); err != nil {
 		b.metrics.undecryptableRequests[1].Add(1)
 		return false
 	}
 	b.metrics.undecryptableRequests[0].Add(1)
 	job.sentAt = time.Now()
 	return b.recordUndecryptableRequest(job)
+}
+
+// Both fresh and restored jobs use the persisted wire key, never a reconstructed
+// canonical sender. Empty namespaces from older entries are not requestable.
+func undecryptableWireInfo(info types.MessageInfo, chatRaw, senderRaw string) (types.MessageInfo, bool) {
+	chat, chatErr := types.ParseJID(chatRaw)
+	sender, senderErr := types.ParseJID(senderRaw)
+	if chatErr != nil || senderErr != nil || !undecryptableConversation(chat) || sender.User == "" || sender.Server == "" {
+		return types.MessageInfo{}, false
+	}
+	info.Chat, info.Sender = chat, sender
+	return info, true
 }
 func (b *Bridge) recordUndecryptableRequest(job *undecryptableRequest) bool {
 	_, err := b.Store.db.ExecContext(context.WithoutCancel(b.ctx), `UPDATE undecryptable_messages SET requested_at=? WHERE id=? AND chat_jid=? AND requested_at IS NULL`, dbTime(job.sentAt), job.info.ID, job.chat)
@@ -411,26 +442,29 @@ func (b *Bridge) restoreUndecryptableRequests() {
 func (b *Bridge) loadUndecryptableEntries() {
 	const page = 256
 	for offset := 0; b.ctx.Err() == nil; offset += page {
-		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,sender,COALESCE(sender_server,''),timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-24*time.Hour)), page, offset)
+		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-24*time.Hour)), page, offset)
 		if err != nil {
 			b.Log.Warnf("Undecryptable restore failed: %v", err)
 			return
 		}
-		batch := make([]types.MessageInfo, 0, page)
+		type restoredEntry struct {
+			info types.MessageInfo
+			chat string
+		}
+		batch := make([]restoredEntry, 0, page)
+		read := 0
 		for rows.Next() {
 			var info types.MessageInfo
-			var chat, user, server string
+			var chat, wireChat, wireSender string
 			var stamp any
-			if err = rows.Scan(&info.ID, &chat, &user, &server, &stamp, &info.IsFromMe); err != nil {
+			if err = rows.Scan(&info.ID, &chat, &wireChat, &wireSender, &stamp, &info.IsFromMe); err != nil {
 				break
 			}
-			info.Chat, err = types.ParseJID(chat)
-			if err != nil {
-				break
-			}
-			info.Sender = types.NewJID(user, server)
+			read++
 			info.Timestamp = anchorTime(stamp)
-			batch = append(batch, info)
+			if wire, valid := undecryptableWireInfo(info, wireChat, wireSender); valid {
+				batch = append(batch, restoredEntry{wire, chat})
+			}
 		}
 		if err == nil {
 			err = rows.Err()
@@ -440,7 +474,7 @@ func (b *Bridge) loadUndecryptableEntries() {
 			b.Log.Warnf("Undecryptable restore read failed: %v", err)
 			return
 		}
-		for _, info := range batch {
+		for _, entry := range batch {
 			r := &b.undecryptableRequests
 			r.mu.Lock()
 			full := len(r.jobs) >= undecryptableRequestCapacity
@@ -448,9 +482,9 @@ func (b *Bridge) loadUndecryptableEntries() {
 			if full {
 				return
 			}
-			b.enqueueUndecryptable(info, info.Chat.String(), false)
+			b.enqueueUndecryptable(entry.info, entry.chat, false)
 		}
-		if len(batch) < page {
+		if read < page {
 			return
 		}
 	}

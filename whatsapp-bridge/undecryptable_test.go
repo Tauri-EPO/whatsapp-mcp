@@ -411,7 +411,7 @@ func TestUndecryptableAuthenticatedRestoreWorker(t *testing.T) {
 	ms := newTestMessageStore(t)
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now()
-	if _, err := ms.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest) VALUES('before-connect',?,?,?,0,?,'decrypt_failed',1)`, chat.String(), chat.User, chat.Server, dbTime(stamp)); err != nil {
+	if _, err := ms.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES('before-connect',?,?,?,0,?,'decrypt_failed',1,?,?)`, chat.String(), chat.User, chat.Server, dbTime(stamp), chat.String(), chat.String()); err != nil {
 		t.Fatal(err)
 	}
 	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))
@@ -466,7 +466,7 @@ func TestUndecryptableRestoreOldestCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range undecryptableRequestCapacity + 1 {
-		if _, err := tx.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest) VALUES(?,?,?,0,?,'decrypt_failed',1)`, fmt.Sprintf("restore-%03d", i), chat.String(), chat.User, dbTime(stamp.Add(time.Duration(i)*time.Second))); err != nil {
+		if _, err := tx.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,0,?,'decrypt_failed',1,?,?)`, fmt.Sprintf("restore-%03d", i), chat.String(), chat.User, dbTime(stamp.Add(time.Duration(i)*time.Second)), chat.String(), chat.String()); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}
@@ -501,5 +501,82 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 	if strings.Index(metrics, `whatsapp_bridge_undecryptable_total{reason="decrypt_failed_hidden"}`) > strings.Index(metrics, "# HELP whatsapp_bridge_undecryptable_rerequests_total") {
 		t.Fatal("interleaved metric families")
+	}
+}
+
+func TestUndecryptableWireIdentityAcrossRestart(t *testing.T) {
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	mapping := &mockLIDStore{pnByLID: map[types.JID]types.JID{lid: phone}, lidByPN: map[types.JID]types.JID{phone: lid}}
+	b, _ := unreadableBridge(t, mapping)
+	info := unreadableInfo("wire", lid, time.Now())
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	b.Shutdown(2 * time.Second)
+	restarted := testBridge(t, newTestClient(mapping), b.Store, installRecordingLogger(t))
+	restarted.UndecryptableDelay = time.Hour
+	restarted.sessionReady = func() bool { return true }
+	restarted.loadUndecryptableEntries()
+	r := &restarted.undecryptableRequests
+	r.mu.Lock()
+	job, found := r.jobs[phone.String()+"\x00wire"]
+	r.mu.Unlock()
+	if !found {
+		t.Fatal("canonical entry not restored")
+	}
+	job.info.Chat, job.info.Sender = phone, phone // every send must reload the persisted wire identity
+	restarted.UnavailableRequest = func(_ context.Context, got types.MessageInfo) error {
+		if got.Chat != lid || got.Sender != lid {
+			t.Fatalf("wire key changed: %+v", got)
+		}
+		return nil
+	}
+	if !restarted.requestUndecryptable(&job) {
+		t.Fatal("request not sent")
+	}
+}
+
+func TestUndecryptableInvalidWireAndStaleEntries(t *testing.T) {
+	for _, mode := range []string{"invalid", "recovered", "twin-recovered"} {
+		t.Run(mode, func(t *testing.T) {
+			mapping := &mockLIDStore{}
+			b, _ := unreadableBridge(t, mapping)
+			phone := types.NewJID("5511999999999", types.DefaultUserServer)
+			lid := types.NewJID("123456789", types.HiddenUserServer)
+			chat := phone
+			if mode == "twin-recovered" {
+				chat = lid
+			}
+			info := unreadableInfo("skip", chat, time.Now())
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			if mode == "invalid" {
+				if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET wire_sender='user@'`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := b.Store.EnsureChat(phone.String(), ""); err != nil {
+					t.Fatal(err)
+				}
+				// Model a crash before post-commit cleanup by writing the real row directly.
+				if _, err := b.Store.db.Exec(`INSERT INTO messages(id,chat_jid,sender,content,timestamp,is_from_me) VALUES(?,?,?,?,?,0)`, info.ID, phone.String(), phone.User, "decoded", dbTime(info.Timestamp)); err != nil {
+					t.Fatal(err)
+				}
+				mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+				mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+			}
+			b.sessionReady = func() bool { return true }
+			b.UnavailableRequest = func(context.Context, types.MessageInfo) error { t.Fatal("ineligible request sent"); return nil }
+			job := undecryptableRequest{info: info, chat: chat.String()}
+			if !b.requestUndecryptable(&job) {
+				t.Fatal("ineligible job not settled")
+			}
+			if mode == "invalid" {
+				var requested any
+				if err := b.Store.db.QueryRow(`SELECT requested_at FROM undecryptable_messages`).Scan(&requested); err != nil || requested != nil {
+					t.Fatal(requested, err)
+				}
+			} else if unreadableCount(t, b.Store) != 0 {
+				t.Fatal("stale evidence not cleared")
+			}
+		})
 	}
 }

@@ -185,6 +185,11 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if _, err := db.Exec(undecryptableSchema); err != nil {
 		return err
 	}
+	for _, column := range []string{"wire_chat", "wire_sender"} {
+		if err := ensureColumn(db, "undecryptable_messages", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	for _, setting := range []string{"announce", "locked", "join_approval_required", "topic"} {
 		spec := "BOOLEAN"
 		if setting == "topic" {
