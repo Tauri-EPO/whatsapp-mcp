@@ -826,6 +826,20 @@ def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
     assert sum("FROM message_removals" in sql for sql in statements) == 1  # grouped page query only
 
 
+def test_removal_page_identity_lookup_is_scoped(removals, monkeypatch):
+    statements = []
+    connect = whatsapp._connect_messages_db
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
+    whatsapp.coverage(by_chat=True, chat_jid=BOB)
+    assert not any(sql.strip() == "SELECT jid FROM chats" for sql in statements)
+    lookups = [sql for sql in statements if sql.startswith("SELECT jid FROM chats WHERE jid IN")]
+    assert len(lookups) == 1
+
+
 def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
     with removals.messages() as conn:
         conn.execute("CREATE INDEX message_removals_chat_time ON message_removals(chat_jid, message_timestamp)")

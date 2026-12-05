@@ -6350,6 +6350,8 @@ def _removal_identities(
             chunk,
         ) if policy.allows(jid))
     canonical: dict[str, str] = {}
+    # Each connected component builds its listing-row index once below;
+    # neither page ownership nor absent aliases rescan the stored-chat set.
     owners = {jid: twins.listing_jid(jid) for jid in stored}
     remaining = set(graph)
     while remaining:
