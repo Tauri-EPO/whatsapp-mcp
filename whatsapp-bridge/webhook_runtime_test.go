@@ -41,10 +41,17 @@ const fakeWebhookSecret = "0123456789abcdef-Fake-Webhook-Secret"
 const webhookSettle = 30 * time.Second
 
 // withoutClientTimeouts puts the delivery client's own request limits out of
-// reach, before the receiver is configured. A test that must prove an
-// in-flight delivery was cancelled can then wait on webhookSettle: nothing
-// but the cancellation can end the request first.
-func withoutClientTimeouts(rw *runtimeWebhook) {
+// reach. A test that must prove an in-flight delivery was cancelled can then
+// wait on webhookSettle: nothing but the cancellation can end the request
+// first. A generation builds its client when the receiver is configured, so
+// this has to run before that and refuses to run after it.
+func withoutClientTimeouts(t *testing.T, rw *runtimeWebhook) {
+	t.Helper()
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.generation != nil {
+		t.Fatal("withoutClientTimeouts after the receiver was configured: its client keeps the default timeouts")
+	}
 	rw.headerTimeout, rw.requestTimeout = time.Hour, time.Hour
 }
 
@@ -1186,7 +1193,7 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 	for _, deadline := range []bool{false, true} {
 		t.Run(strconv.FormatBool(deadline), func(t *testing.T) {
 			b, server, destination, receipts, _ := runtimeWebhookFixture(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-			withoutClientTimeouts(b.RuntimeWebhook)
+			withoutClientTimeouts(t, b.RuntimeWebhook)
 			configureWebhookHTTP(t, server, destination)
 			rw := b.RuntimeWebhook
 			g := rw.generation
@@ -1764,7 +1771,7 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 	for _, method := range []string{"PUT", "DELETE"} {
 		t.Run(method, func(t *testing.T) {
 			b, server, destination, receipts, logger := runtimeWebhookFixture(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-			withoutClientTimeouts(b.RuntimeWebhook)
+			withoutClientTimeouts(t, b.RuntimeWebhook)
 			configureWebhookHTTP(t, server, destination)
 			rw := b.RuntimeWebhook
 			rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
