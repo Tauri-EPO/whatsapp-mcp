@@ -202,8 +202,7 @@ func TestRemovalInfoSkipsSampleAndCountReads(t *testing.T) {
 	store := newTestMessageStore(t)
 	const chat = "5511999999999@s.whatsapp.net"
 	seedMessage(t, store, "one", chat, true)
-	installRecordingLogger(t)
-	bridgeLog = newTextWriter("Test", "INFO", io.Discard, false)
+	installLogger(t, newTextWriter("Test", "INFO", io.Discard, false))
 	var statements atomic.Int64
 	ctx := context.WithValue(context.Background(), removalStatementCounterKey{}, &statements)
 	n, err := store.deleteChatRows(ctx, []string{chat}, time.Now().Add(time.Second), nil)
