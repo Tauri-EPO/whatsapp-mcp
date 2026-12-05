@@ -144,6 +144,59 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDCallCollisionRetainsProgressedOutcome(t *testing.T) {
+	for _, phoneComplete := range []bool{false, true} {
+		t.Run(fmt.Sprint(phoneComplete), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			now := time.Now().Truncate(time.Second)
+			if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')`); err != nil {
+				t.Fatal(err)
+			}
+			for _, chat := range []string{"111@lid", "222@s.whatsapp.net"} {
+				if err := ms.StoreCallOffer("CALL", chat, chat, now, false, "voice", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ms.MarkCallAnswered("CALL", "111@lid"); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.MarkCallTerminated("CALL", "111@lid", "source end", now.Add(90*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if phoneComplete {
+				if err := ms.MarkCallAnswered("CALL", "222@s.whatsapp.net"); err != nil {
+					t.Fatal(err)
+				}
+				if err := ms.MarkCallTerminated("CALL", "222@s.whatsapp.net", "phone end", now.Add(120*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var count int
+			if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 1 {
+				t.Fatal(count, err)
+			}
+			var result, reason, ended string
+			var duration int
+			if err := ms.db.QueryRow(`SELECT result,reason,CAST(ended_at AS TEXT),duration_sec FROM calls WHERE call_id='CALL' AND chat_jid='222@s.whatsapp.net'`).Scan(&result, &reason, &ended, &duration); err != nil {
+				t.Fatal(err)
+			}
+			wantDuration, wantReason := 90, "source end"
+			if phoneComplete {
+				wantDuration, wantReason = 120, "phone end"
+			}
+			if result != "ended" || duration != wantDuration || reason != wantReason || ended != dbTime(now.Add(time.Duration(wantDuration)*time.Second)) {
+				t.Fatal(result, reason, ended, duration)
+			}
+		})
+	}
+}
+
 func TestLIDGroupVoteUsesMigratedPointerWithoutPhoneCollision(t *testing.T) {
 	for _, ownPhonePointer := range []bool{false, true} {
 		for _, knownPhone := range []bool{false, true} {

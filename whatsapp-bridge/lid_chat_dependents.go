@@ -113,9 +113,11 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
  (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid)`).Scan(&counts.calls, &counts.receipts, &counts.contacts); err != nil {
 		return counts, err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO calls
+	if _, err := tx.Exec(`INSERT INTO calls
  SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
- FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid;
+ FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid WHERE true
+ ON CONFLICT(call_id,chat_jid) DO UPDATE SET result=excluded.result,ended_at=excluded.ended_at,duration_sec=excluded.duration_sec,reason=excluded.reason
+ WHERE calls.result='in_progress' AND excluded.result!='in_progress';
  DELETE FROM calls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_call_moves);
  DROP TABLE tmp_lid_call_moves;
  INSERT INTO receipt_nonoriginals(chat_jid,message_id,expires_ms)
