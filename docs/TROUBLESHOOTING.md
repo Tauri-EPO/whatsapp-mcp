@@ -687,7 +687,7 @@ also want to delete the local message archive.
 Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
 A gap may have been emptied locally: compare it with
 `removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
-the gap. A deletion last week may concern much older messages. Only `local_delete`
+the gap. This range covers only `local_delete` removals. A deletion last week may concern much older messages. Only `local_delete`
 removals may return through `request_history` from the phone; `chat_delete`
 and `delete_for_me` mirror deletion WhatsApp already accepted, so the phone
 no longer has them. The audit starts with this bridge
@@ -717,10 +717,13 @@ The primary-key index and one chat/time index repeat key data, so budget a
 few hundred bytes per typical row; actual size depends on key lengths and
 SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
 
-Intentionally, `chat_delete` and `delete_for_me` tombstones retain the chat JID
-and message times of erased messages, and `coverage().removed.by_chat` can name
-the chat after its `chats` row is gone. This is the requested audit evidence;
-whether erasure paths should be exempt remains an owner decision.
+Intentionally, `chat_delete`, `delete_for_me` and their orphan tombstones retain
+chat JIDs and message times in the operator audit, including after the chat row
+is gone. The table, exports and per-chat INFO lines retain this content-free
+evidence. Agent-facing coverage counts every path but its aggregate
+`removed.by_chat` and message-time range expose only recoverable `local_delete`
+removals. Erasure paths appear as counts only; an existing per-chat queue item
+still reports its own removal count.
 
 An operator may trim old audit evidence manually with the bridge stopped,
 after taking a backup. This permanently loses the ability to explain those

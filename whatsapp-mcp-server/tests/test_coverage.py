@@ -640,9 +640,9 @@ def test_removal_breakdown_keeps_emptied_chats_and_policy(removals, monkeypatch)
     with removals.messages() as conn:
         conn.execute("DELETE FROM messages WHERE chat_jid=?", (ALICE,))
         conn.execute("DELETE FROM chats WHERE jid=?", (ALICE,))
-    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == 2
+    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == 1
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
-    assert whatsapp.coverage()["removed"]["by_chat"] == {BOB: 1}
+    assert whatsapp.coverage()["removed"]["by_chat"] == {}
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -909,7 +909,10 @@ def test_removal_hint_names_local_cleanup(removals, after):
     assert "removed.first_message_time..last_message_time" in hint
     assert "usually means" not in hint
     assert "Only local_delete removals may return" in hint
-    assert "phone no longer has those messages" in hint
+    assert (
+        "1 messages were deleted on WhatsApp through delete_chat / delete_messages_for_me and cannot be refilled"
+        in hint
+    )
     assert "downtime or history never synced" in hint
 
 
@@ -917,7 +920,7 @@ def test_removal_message_range_does_not_blame_unrelated_gap(removals):
     with removals.messages() as conn:
         conn.execute("DELETE FROM message_removals")
         conn.executemany(
-            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'chat_delete', ?)",
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', ?)",
             [
                 ("old", ALICE, "2025-11-01 00:00:00+00:00"),
                 ("unknown", ALICE, None),
@@ -1022,3 +1025,26 @@ def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
         conn.execute("INSERT INTO runtime_settings VALUES ('chats.allowed', ?, '2026-09-01', 1)", (f'["{ALICE}"]',))
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", chat_policy.RuntimeChatPolicy(ChatPolicy.unrestricted()))
     assert whatsapp.coverage()["removed"]["messages"] == 1
+
+
+@pytest.mark.parametrize("path", ["chat_delete", "delete_for_me", "orphan"])
+def test_removal_erasure_paths_do_not_reexpose_emptied_chat(removals, path):
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM messages WHERE chat_jid=?", (BOB,))
+        conn.execute("DELETE FROM chats WHERE jid=?", (BOB,))
+    with removals.messages() as conn:
+        conn.execute("UPDATE message_removals SET path=? WHERE chat_jid=?", (path, BOB))
+    removed = whatsapp.coverage()["removed"]
+    assert removed["messages"] == 2
+    assert removed["by_path"][path] == 1
+    assert removed["by_chat"] == {ALICE: 1}
+    assert removed["first_message_time"].startswith("2026-07-25")
+    assert removed["last_message_time"].startswith("2026-07-25")
+    erased = whatsapp.coverage(chat_jid=BOB)
+    assert erased["removed"]["messages"] == 1
+    assert erased["removed"]["by_chat"] == {}
+    assert erased["removed"]["first_message_time"] is None
+    assert erased["removed"]["last_message_time"] is None
+    assert BOB not in erased["hint"]
+    assert "may have been emptied locally" not in erased["hint"]
+    assert "1 messages were deleted on WhatsApp" in erased["hint"]

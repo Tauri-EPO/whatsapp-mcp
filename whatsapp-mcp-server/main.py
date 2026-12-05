@@ -484,15 +484,16 @@ def coverage(
 
     removed reports messages, first_removed_at, last_removed_at and by_path for
     local removals with no live row; each by_chat item has a removed count.
-    removed.first_message_time / last_message_time give the removed messages'
+    removed.first_message_time / last_message_time give only local_delete messages'
     own time range (unknown times ignored), separate from when deletion ran.
-    removed.by_chat identifies even completely emptied chats (largest first,
+    removed.by_chat identifies only local_delete chats, including emptied ones (largest first,
     at most 50 chat JID/count entries; removed.truncated marks more chats).
     A gap may have been emptied locally: compare it with
     removed.first_message_time..last_message_time, or re-run coverage scoped
     to the gap. Only local_delete removals may return through request_history;
     chat_delete and delete_for_me mirror deletion already accepted by WhatsApp,
-    so the phone no longer has those messages.
+    so the phone no longer has those messages. Erasure paths are reported as
+    counts only; their chat identities and message times remain operator-level audit.
 
     Returns first_message_time and last_message_time (the archive's real
     boundaries), total_messages, chats_total / chats_with_messages /
@@ -2331,6 +2332,11 @@ def delete_chat(chat_jid: str, delete_media: bool = False, confirm: bool = False
     automatically. local_cleanup_error means WhatsApp deleted the chat but the
     archive was not fully cleaned: do not resend.
 
+    A content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
+
     Args:
         chat_jid: Full direct-chat or group JID from list_chats
         delete_media: Also delete the chat's media from the phone's gallery (default False)
@@ -2453,7 +2459,12 @@ def delete_message(chat_jid: str, message_id: str, for_everyone: bool = False) -
     for_everyone=True performs WhatsApp's "Delete for everyone" and only works for
     messages sent by this account (recipients see "This message was deleted"). This
     is an irreversible external side effect. for_everyone=False removes the message
-    from the local archive only; it stays on every phone.
+    from the local archive only; it stays on every phone. Cached media stays.
+
+    For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
 
     Args:
         chat_jid: JID of the chat containing the message
@@ -2489,6 +2500,11 @@ def delete_messages_for_me(chat_jid: str, message_ids: list[str], confirm: bool 
     them but the archive was not fully cleaned: do not resend. HTTP 408 means
     nothing was sent; an unknown outcome means inspect the phone, never retry
     automatically.
+
+    A content-free removal record (message ID, chat JID, message time, removal
+    time and path) remains in messages.db and operator exports, with one INFO
+    audit line per affected chat. Agents see counts; only local-only removals
+    expose the chat through coverage.removed.by_chat.
 
     Args:
         chat_jid: Direct-chat JID (@s.whatsapp.net or @lid) from list_chats

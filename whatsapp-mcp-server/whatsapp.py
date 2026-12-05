@@ -6419,6 +6419,7 @@ def _coverage_removed(
             return result
         identities = _removal_identities(cur, clause=clause, params=params, twins=twins)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
+    chat_filter = "" if raw_chat_groups else "WHERE path = 'local_delete'"
     # mode=ro protects main; SQLite's connection-local temp database remains
     # writable and avoids both JSON1 and the variable limit of a large VALUES.
     cur.execute(
@@ -6441,7 +6442,7 @@ def _coverage_removed(
         WHERE {clause})
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at), MIN(message_timestamp), MAX(message_timestamp) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
-        (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
+        (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
         (*params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last, first_message, last_message in cur.fetchall():
@@ -6455,9 +6456,9 @@ def _coverage_removed(
         result["by_path"][path] = count
         result["first_removed_at"] = min(result["first_removed_at"] or first, first)
         result["last_removed_at"] = max(result["last_removed_at"] or last, last)
-        if first_message is not None:
+        if path == "local_delete" and first_message is not None:
             result["first_message_time"] = min(result["first_message_time"] or first_message, first_message)
-        if last_message is not None:
+        if path == "local_delete" and last_message is not None:
             result["last_message_time"] = max(result["last_message_time"] or last_message, last_message)
     return result
 
@@ -7006,15 +7007,20 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
             f"{audio['backlog_cached']} of them with their bytes already cached: transcribe_audio one at a "
             "time, or set TRANSCRIBE_ON_INGEST=1 to walk them in the background."
         )
-    explanation = (
-        "A gap may have been emptied locally: compare it with "
-        "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
-        "Inspect removed.by_chat for the audit. "
-        "Only local_delete removals may return through request_history; chat_delete and delete_for_me "
-        "mirror deletion WhatsApp already accepted, so the phone no longer has those messages. "
-        if removed["messages"]
-        else ""
-    )
+    explanation = ""
+    if removed["by_path"]["local_delete"]:
+        explanation += (
+            "A gap may have been emptied locally: compare it with "
+            "removed.first_message_time..last_message_time, or re-run coverage scoped to the gap. "
+            "Inspect removed.by_chat for local_delete removals. "
+            "Only local_delete removals may return through request_history. "
+        )
+    erased = removed["messages"] - removed["by_path"]["local_delete"]
+    if erased:
+        explanation += (
+            f"{erased} messages were deleted on WhatsApp through delete_chat / delete_messages_for_me "
+            "and cannot be refilled. "
+        )
     return (
         "Gaps cover every chat in scope: no rows currently between 'from' and 'to'. "
         "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
