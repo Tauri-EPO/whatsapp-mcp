@@ -986,7 +986,7 @@ def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
     try:
         assert whatsapp.coverage(chat_jid=BOB, after="2026-07-01")["removed"]["messages"] == 1
         queries = [sql for sql in statements if "FROM message_removals" in sql]
-        assert len(queries) == 2
+        assert len(queries) == 1  # Scoped identities need no tombstone-discovery scan.
         for sql in queries:
             plan = " ".join(row[3] for row in reader.execute("EXPLAIN QUERY PLAN " + sql))
             assert "message_removals_chat_time" in plan
@@ -1048,3 +1048,21 @@ def test_removal_erasure_paths_do_not_reexpose_emptied_chat(removals, path):
     assert BOB not in erased["hint"]
     assert "may have been emptied locally" not in erased["hint"]
     assert "1 messages were deleted on WhatsApp" in erased["hint"]
+
+
+def test_removal_scoped_count_matches_page_with_two_lids(removals):
+    from tests.conftest import BOB_LID, BOB_PN
+
+    second = "123456789012345@lid"
+    with removals.whatsmeow() as conn:
+        conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", (second.split("@")[0], BOB_PN))
+    with removals.messages() as conn:
+        conn.execute("INSERT INTO chats(jid) VALUES (?)", (f"{BOB_LID}@lid",))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('second-lid', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (second,),
+        )
+    item = next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == BOB)
+    aggregate = whatsapp.coverage(chat_jid=BOB)
+    assert item["messages"] == aggregate["total_messages"]
+    assert item["removed"] == aggregate["removed"]["messages"] == 2

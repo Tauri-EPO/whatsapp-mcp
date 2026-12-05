@@ -6402,6 +6402,7 @@ def _coverage_removed(
     twins: ChatTwins = NO_CHAT_TWINS,
     chat_limit: int | None = 50,
     raw_chat_groups: bool = False,
+    chat_jids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
     result: dict[str, Any] = {
@@ -6417,7 +6418,11 @@ def _coverage_removed(
     if identities is None:
         if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
             return result
-        identities = _removal_identities(cur, clause=clause, params=params, twins=twins)
+        identities = _removal_identities(cur, chat_jids, clause=clause, params=params, twins=twins)
+    if chat_jids:
+        aliases = sorted(identities.canonical)
+        clause += " AND " + _chat_jid_clause("messages.chat_jid", aliases)
+        params = (*params, *aliases)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
     chat_filter = "" if raw_chat_groups else "WHERE path = 'local_delete'"
     # mode=ro protects main; SQLite's connection-local temp database remains
@@ -6887,7 +6892,14 @@ def coverage(
             tuple(msg_params),
         )
         total_messages, first_time, last_time = cur.fetchone()
-        removed = _coverage_removed(cur, msg_clause, msg_params, twins=twins)
+        removal_policy, removal_policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        removed = _coverage_removed(
+            cur,
+            " AND ".join([*window, removal_policy]),
+            [*window_params, *removal_policy_params],
+            twins=twins,
+            chat_jids=scope["chat_jid"],
+        )
 
         cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_clause}", tuple(chat_params))  # nosec B608 # fixed chat/policy/hidden-twin clauses; chat_params binds their values
         chats_total = int(cur.fetchone()[0] or 0)
