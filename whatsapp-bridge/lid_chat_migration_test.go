@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,26 @@ func TestLIDCollisionRetainsEditStateAndFTS(t *testing.T) {
 	if err:=ms.db.QueryRow(`SELECT content,original_content,message_edit_timestamp FROM messages WHERE id='EDIT'`).Scan(&content,&original,&stamp);err!=nil || content!="newword" || original!="oldword" || stamp!=2000 {t.Fatalf("lost edit state: %q %q %d %v",content,original,stamp,err)}
 	var found int
 	if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'oldword'`).Scan(&found);err!=nil || found!=1 {t.Fatalf("pre-edit FTS lost: %d %v",found,err)}
+}
+
+func TestLIDCollisionTypedPayload(t *testing.T) {
+	for _, kind:=range []string{"reaction","location","poll_vote","poll"} {
+		for _,typed:=range []bool{false,true} {
+			t.Run(kind+fmt.Sprint(typed),func(t *testing.T){
+				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+				for _,stmt:=range []string{
+					`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`,
+					`INSERT INTO messages(id,chat_jid,content) VALUES ('TYPE','111@lid','payload'),('TYPE','222@s.whatsapp.net','')`,
+				} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
+				if _,err:=ms.db.Exec(`UPDATE messages SET media_type=?,target_message_id='TARGET',location='{"latitude":1}',view_once=1,forwarding_score=2 WHERE chat_jid='111@lid'`,kind);err!=nil {t.Fatal(err)}
+				if typed {if _,err:=ms.db.Exec(`UPDATE messages SET media_type='location',content='',location='{"latitude":2}',target_message_id='OWN',view_once=0,forwarding_score=3 WHERE chat_jid='222@s.whatsapp.net'`);err!=nil {t.Fatal(err)}}
+				if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+				var content,media,pointer,location string;var once,forward int
+				if err:=ms.db.QueryRow(`SELECT content,media_type,target_message_id,location,view_once,forwarding_score FROM messages WHERE id='TYPE'`).Scan(&content,&media,&pointer,&location,&once,&forward);err!=nil {t.Fatal(err)}
+				if typed {if content!="" || media!="location" || pointer!="OWN" || location!=`{"latitude":2}` || once!=0 || forward!=3 {t.Fatal("typed destination changed")}} else if content!="payload" || media!=kind || pointer!="TARGET" || location!=`{"latitude":1}` || once!=1 || forward!=2 {t.Fatal("hybrid payload",content,media,pointer,location,once,forward)}
+			})
+		}
+	}
 }
 
 func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
