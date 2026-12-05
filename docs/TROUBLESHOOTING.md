@@ -194,8 +194,25 @@ mapping is unverified. Live arrival routing through `resolveLIDChat` is
 separate and does not use this startup guard.
 
 Deleting a message, deleting a chat or clearing a chat on the phone **retains
-archive rows**. Chat deletion and clearing each produce a content-free INFO
-log; individual delete-for-me events produce one DEBUG line including the
+archive rows and marks them** with `messages.phone_deleted_at`. Message tools
+expose `deleted_on_phone_at` (ISO time or null), independently of a revoke's
+`deleted_at`. Marked content remains listed, searchable and exportable;
+`include_deleted=false` continues to hide only revoked messages. A later history
+copy preserves the mark. This bookkeeping also runs in read-only mode.
+
+Chat deletion and clearing mark messages up to the action's last-message
+anchor, inclusively. A live event without an anchor uses the event time; a
+full-sync chat replay without an anchor marks nothing. Individual deletions
+match the message ID, chat aliases, direction and, in groups, the sender when
+stored; a legacy row without sender information uses the ID/chat match.
+The bridge does not track stars, so it cannot distinguish starred messages
+kept by "clear chat, keep starred"; those may also receive a mark within the
+range. No archive row or cached media is removed by these observations.
+
+Chat-level marks run in bounded batches on the bridge's bookkeeping worker.
+Chat deletion and clearing each produce a content-free INFO line with
+`marked=<n>` after that work; individual delete-for-me events produce one
+DEBUG line including the
 message ID, so a bulk deletion does not flood INFO. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
@@ -221,7 +238,7 @@ If a removal was already observed while the send was in flight and its outcome
 remains uncertain, it is counted once and that expected echo is consumed. A
 bridge restart, logout or client replacement clears this in-memory cache, so
 a delayed echo may then count as a phone removal.
-Mirroring phone deletions into archive rows remains an undecided product policy.
+Accepted own-deletion echoes mark nothing; unknown-outcome observations mark any remaining archive rows. Full-sync replays apply marks idempotently while staying out of the counter.
 
 ## Rolling back the media-length migration
 
