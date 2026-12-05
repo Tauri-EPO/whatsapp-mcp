@@ -37,8 +37,8 @@ const fakeWebhookSecret = "0123456789abcdef-Fake-Webhook-Secret"
 // soon as its condition holds, so the value only matters when a test is
 // broken; one second was reached under the race detector on a loaded runner
 // (#909). Durations in this file that mean something else keep their own
-// values: absence windows and explicit age inputs (maxAge). In-flight expiry
-// tests trigger their deadline by cause after the receiver has the request.
+// values: absence windows and intentional pre-expired queue ages. In-flight
+// expiry is armed or triggered by hand after the receiver/attempt signal.
 const webhookSettle = 30 * time.Second
 
 // withoutClientTimeouts puts the delivery client's own request limits out of
@@ -86,17 +86,23 @@ func TestRuntimeWebhookDeliveryDeadlineDefault(t *testing.T) {
 }
 
 // Expire on a test signal, after networking has reached the required point.
-// No wall-clock Deadline is exposed to net/http: it must not create an earlier
-// dial timer from the nominal maxAge while the test deliberately holds expiry.
+// No wall-clock Deadline is exposed during connection setup. Caller cancellation
+// arms a real deadline after the receipt; queue-expiry tests trigger it by hand.
 type webhookTestDeadline struct {
 	context.Context
-	done chan struct{}
-	once sync.Once
-	err  error
+	done     chan struct{}
+	once     sync.Once
+	err      error
+	deadline atomic.Pointer[time.Time] // Caller cancellation arms a real deadline after the receipt.
 }
 
-func (c *webhookTestDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
-func (c *webhookTestDeadline) Done() <-chan struct{}       { return c.done }
+func (c *webhookTestDeadline) Deadline() (time.Time, bool) {
+	if deadline := c.deadline.Load(); deadline != nil {
+		return *deadline, true
+	}
+	return time.Time{}, false
+}
+func (c *webhookTestDeadline) Done() <-chan struct{} { return c.done }
 func (c *webhookTestDeadline) Err() error {
 	select {
 	case <-c.done:
@@ -118,10 +124,50 @@ func controlledWebhookDeadlines(rw *runtimeWebhook) <-chan *webhookTestDeadline 
 	created := make(chan *webhookTestDeadline, 2)
 	rw.deliveryContext = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
 		ctx, cancel := newWebhookTestDeadline(parent)
-		created <- ctx
+		select {
+		case created <- ctx:
+		case <-parent.Done():
+			cancel()
+		}
 		return ctx, cancel
 	}
 	return created
+}
+
+func TestRuntimeWebhookControlledDeadlineHookStopsOnParentCancel(t *testing.T) {
+	rw := newRuntimeWebhook(t.Context(), runtimeWebhookOptions{})
+	created := controlledWebhookDeadlines(rw)
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for range 2 {
+		_, stop := rw.deliveryContext(parent, time.Time{})
+		defer stop()
+	}
+	started, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		ctx, stop := rw.deliveryContext(parent, time.Time{})
+		defer stop()
+		done <- ctx.Err()
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatal("blocked context did not inherit parent cancellation", err)
+		}
+	case <-time.After(webhookSettle):
+		// Free a slot even for the broken unconditional-send implementation,
+		// then join it before failing rather than leaking the test goroutine.
+		<-created
+		select {
+		case <-done:
+		case <-time.After(webhookSettle):
+			t.Error("deadline hook did not finish after a slot was freed")
+		}
+		t.Fatal("full deadline channel ignored parent cancellation")
+	}
 }
 
 func receiveWebhookDeadline(t *testing.T, created <-chan *webhookTestDeadline) *webhookTestDeadline {
@@ -1136,6 +1182,7 @@ func TestRuntimeWebhookFailureLimitConcurrentTestAndQueue(t *testing.T) {
 	// locked on a blocking receive while health/configuration are waiting.
 	for range 10 {
 		configureWebhookHTTP(t, server, destination)
+		before := b.RuntimeWebhook.snapshot().Dropped
 		b.RuntimeWebhook.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text", Timestamp: time.Now()}, true)
 		type result struct {
 			code int
@@ -1155,9 +1202,14 @@ func TestRuntimeWebhookFailureLimitConcurrentTestAndQueue(t *testing.T) {
 		case <-time.After(webhookSettle):
 			t.Fatal("failure-limit deadlock")
 		}
-		waitWebhookDrop(t, b.RuntimeWebhook)
-		if b.RuntimeWebhook.snapshot().Enabled {
-			t.Fatal("failure did not disable")
+		until := time.Now().Add(webhookSettle)
+		state := b.RuntimeWebhook.snapshot()
+		for state.Dropped <= before && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+			state = b.RuntimeWebhook.snapshot()
+		}
+		if state.Dropped <= before || state.Enabled {
+			t.Fatalf("this iteration did not finish and disable: before=%d state=%+v", before, state)
 		}
 	}
 }
@@ -1318,7 +1370,16 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 			_ = receiveWebhook(t, receipts)
 			wantErr := context.Canceled
 			if deadline {
-				expiry.finish(context.DeadlineExceeded)
+				// A real deadline is created only once the receiver has the request.
+				real, cancelReal := context.WithDeadline(t.Context(), time.Now().Add(200*time.Millisecond))
+				defer cancelReal()
+				at, _ := real.Deadline()
+				expiry.deadline.Store(&at)
+				stop := context.AfterFunc(real, func() { expiry.finish(real.Err()) })
+				defer stop()
+				if got, ok := ctx.Deadline(); !ok || !got.Equal(at) {
+					t.Fatal("attempt did not carry the armed deadline", got, ok)
+				}
 				wantErr = context.DeadlineExceeded
 			} else {
 				cancel()
@@ -1547,6 +1608,7 @@ func TestRuntimeWebhookReviewTransportReuseAndDeadAddress(t *testing.T) {
 		address string
 		budget  time.Duration
 		bounded bool
+		err     error
 	}
 	dials := make(chan dialCall, 8)
 	b.RuntimeWebhook.lookup = func(context.Context, string) ([]net.IPAddr, error) {
@@ -1555,10 +1617,18 @@ func TestRuntimeWebhookReviewTransportReuseAndDeadAddress(t *testing.T) {
 	dial := b.RuntimeWebhook.dial
 	b.RuntimeWebhook.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		deadline, ok := ctx.Deadline()
-		dials <- dialCall{address, time.Until(deadline), ok}
+		call := dialCall{address: address, budget: time.Until(deadline), bounded: ok}
 		if strings.HasPrefix(address, "[") {
-			return nil, context.DeadlineExceeded
+			select {
+			case <-ctx.Done():
+				call.err = ctx.Err()
+			case <-t.Context().Done(): // Cleanup must release a dial even if the budget regresses.
+				call.err = t.Context().Err()
+			}
+			dials <- call
+			return nil, call.err
 		}
+		dials <- call
 		return dial(ctx, network, address)
 	}
 	configureWebhookHTTP(t, server, destination)
@@ -1570,7 +1640,7 @@ func TestRuntimeWebhookReviewTransportReuseAndDeadAddress(t *testing.T) {
 		t.Fatalf("transport not reused: %d dials, %s -> %s", len(dials), first.remote, second.remote)
 	}
 	dead, live := <-dials, <-dials
-	if !strings.HasPrefix(dead.address, "[") || !dead.bounded || dead.budget > 300*time.Millisecond || strings.HasPrefix(live.address, "[") || !live.bounded || live.budget <= 300*time.Millisecond {
+	if !strings.HasPrefix(dead.address, "[") || !dead.bounded || dead.budget > 300*time.Millisecond || dead.err != context.DeadlineExceeded || strings.HasPrefix(live.address, "[") || !live.bounded || live.budget <= 300*time.Millisecond {
 		t.Fatalf("wrong fallback order or per-address deadline: dead=%+v live=%+v", dead, live)
 	}
 }
@@ -1579,7 +1649,7 @@ func TestRuntimeWebhookReviewQueueDeadlineDuringRequest(t *testing.T) {
 	b, server, destination, receipts, _ := runtimeWebhookFixture(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	withoutClientTimeouts(t, b.RuntimeWebhook)
 	created := controlledWebhookDeadlines(b.RuntimeWebhook)
-	b.RuntimeWebhook.maxAge = 200 * time.Millisecond
+	// The injected context expires by hand after the request, not by maxAge.
 	b.RuntimeWebhook.options.FailureLimit = 1
 	configureWebhookHTTP(t, server, destination)
 	b.handleMessage(buildTextMessage(phonePN, phonePN, types.EmptyJID, types.EmptyJID, false, "queue deadline"))
@@ -1732,6 +1802,7 @@ func TestRuntimeWebhookRound2ConnectBudget(t *testing.T) {
 				address string
 				budget  time.Duration
 				bounded bool
+				err     error
 			}
 			dials := make(chan dialCall, 8)
 			if fallback {
@@ -1742,10 +1813,18 @@ func TestRuntimeWebhookRound2ConnectBudget(t *testing.T) {
 			dial := rw.dial
 			rw.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 				deadline, ok := ctx.Deadline()
-				dials <- dialCall{address, time.Until(deadline), ok}
+				call := dialCall{address: address, budget: time.Until(deadline), bounded: ok}
 				if strings.HasPrefix(address, "[") {
-					return nil, context.DeadlineExceeded
+					select {
+					case <-ctx.Done():
+						call.err = ctx.Err()
+					case <-t.Context().Done():
+						call.err = t.Context().Err()
+					}
+					dials <- call
+					return nil, call.err
 				}
+				dials <- call
 				return dial(ctx, network, address)
 			}
 			configureWebhookHTTP(t, server, destination)
@@ -1765,7 +1844,7 @@ func TestRuntimeWebhookRound2ConnectBudget(t *testing.T) {
 			}
 			if fallback {
 				dead := <-dials
-				if !strings.HasPrefix(dead.address, "[") || !dead.bounded || dead.budget > 300*time.Millisecond {
+				if !strings.HasPrefix(dead.address, "[") || !dead.bounded || dead.budget > 300*time.Millisecond || dead.err != context.DeadlineExceeded {
 					t.Fatalf("first address did not get its fallback budget: %+v", dead)
 				}
 			}
@@ -1784,7 +1863,7 @@ func TestRuntimeWebhookRound2FailureBeforeBackoffExpiry(t *testing.T) {
 	rw := b.RuntimeWebhook
 	withoutClientTimeouts(t, rw)
 	created := controlledWebhookDeadlines(rw)
-	rw.maxAge, rw.backoff = 150*time.Millisecond, time.Hour
+	rw.backoff = time.Hour // Expiry is triggered by hand after the failed attempt.
 	rw.options.FailureLimit = 2
 	configureWebhookHTTP(t, server, destination)
 	for n := uint64(1); n <= 2; n++ {

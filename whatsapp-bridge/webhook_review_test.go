@@ -82,6 +82,11 @@ func TestWebhookReadWorksWhileClientGateHeldAndIdle(t *testing.T) {
 			b.clientGate.Unlock()
 		case <-time.After(webhookSettle):
 			b.clientGate.Unlock()
+			select {
+			case <-done:
+			case <-time.After(webhookSettle):
+				t.Fatal("webhook handler did not finish after releasing the SDK client gate")
+			}
 			t.Fatal("webhook read waited for the SDK client gate")
 		}
 		want := 200
