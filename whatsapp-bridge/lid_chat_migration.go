@@ -81,6 +81,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	// Drain warnings before further writes on the transaction connection.
+	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	rows, err := tx.Query("SELECT lid_jid FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")")
 	if err != nil {
 		return err
@@ -102,6 +103,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	for _, lid := range changed {
 		logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", lid)
 	}
+	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")"); err != nil {
 		return err
 	}

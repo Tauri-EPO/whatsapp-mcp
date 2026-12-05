@@ -9,6 +9,10 @@ import (
 )
 
 type phoneRemovalKey struct{ kind, chat, id string }
+type ownRemovalEntry struct {
+	expiry            time.Time
+	sending, observed bool
+}
 
 const ownRemovalTTL = 2 * time.Minute
 const ownRemovalCap = 512
@@ -48,47 +52,81 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 			default:
 				continue
 			}
-			b.removalEcho(key, time.Now(), true)
+			b.rememberOwnRemoval(key, time.Now(), true)
 			keys = append(keys, key)
 		}
 		err := b.SendAppState(ctx, patch)
-		if !appStateAccepted(err) {
-			for _, key := range keys {
-				b.removalEcho(key, time.Now(), false)
-			}
+		for _, key := range keys {
+			b.finishOwnRemoval(key, appStateAccepted(err))
 		}
 		return err
 	})
 }
 
-func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, remember bool) bool {
-	b.ownRemovalMu.Lock()
-	defer b.ownRemovalMu.Unlock()
-	for k, expiry := range b.ownRemovals {
-		if !expiry.After(now) {
+func (b *Bridge) pruneOwnRemovals(now time.Time) {
+	for k, entry := range b.ownRemovals {
+		if !entry.expiry.After(now) {
 			delete(b.ownRemovals, k)
 		}
 	}
-	if !remember {
-		_, found := b.ownRemovals[key]
-		delete(b.ownRemovals, key)
-		return found
-	}
+}
+
+func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending bool) {
+	b.ownRemovalMu.Lock()
+	defer b.ownRemovalMu.Unlock()
+	b.pruneOwnRemovals(now)
 	if b.ownRemovals == nil {
-		b.ownRemovals = make(map[phoneRemovalKey]time.Time)
+		b.ownRemovals = make(map[phoneRemovalKey]ownRemovalEntry)
 	}
 	if len(b.ownRemovals) >= ownRemovalCap {
 		var oldest phoneRemovalKey
 		var expiry time.Time
-		for k, at := range b.ownRemovals {
-			if expiry.IsZero() || at.Before(expiry) {
-				oldest, expiry = k, at
+		for k, entry := range b.ownRemovals {
+			if expiry.IsZero() || entry.expiry.Before(expiry) {
+				oldest, expiry = k, entry.expiry
 			}
 		}
 		delete(b.ownRemovals, oldest)
 	}
-	b.ownRemovals[key] = now.Add(ownRemovalTTL)
-	return false
+	b.ownRemovals[key] = ownRemovalEntry{expiry: now.Add(ownRemovalTTL), sending: sending}
+}
+
+func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time) bool {
+	b.ownRemovalMu.Lock()
+	defer b.ownRemovalMu.Unlock()
+	b.pruneOwnRemovals(now)
+	entry, found := b.ownRemovals[key]
+	if !found {
+		return false
+	}
+	if entry.sending {
+		if entry.observed {
+			return false
+		}
+		entry.observed = true
+		b.ownRemovals[key] = entry
+	} else {
+		delete(b.ownRemovals, key)
+	}
+	return true
+}
+
+func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, accepted bool) {
+	b.ownRemovalMu.Lock()
+	entry, found := b.ownRemovals[key]
+	if !accepted || entry.observed {
+		delete(b.ownRemovals, key)
+	} else if found {
+		entry.sending = false
+		b.ownRemovals[key] = entry
+	}
+	b.ownRemovalMu.Unlock()
+	// A conflicting phone mutation can arrive while a refused patch is sending.
+	// It is only an own echo after acceptance; publish that deferred observation.
+	if !accepted && found && entry.observed {
+		chat, _ := types.ParseJID(key.chat)
+		b.recordPhoneRemoval(key.kind, chat, key.id, false)
+	}
 }
 
 // Phone removals are observations only: retaining archive rows is intentional.
@@ -101,7 +139,7 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 		return
 	}
 	chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
+	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now()) {
 		return
 	}
 	b.Log.Infof("Phone removal: kind=%s chat=%s", kind, chat)

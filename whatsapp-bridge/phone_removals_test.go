@@ -98,12 +98,14 @@ func TestPhoneRemovalRefusedPatchDoesNotSuppress(t *testing.T) {
 	log := &recordingLogger{}
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
 	chat := types.NewJID("222", types.DefaultUserServer)
-	b.SendAppState = func(context.Context, appstate.PatchInfo) error { return fmt.Errorf("refused") }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		b.recordPhoneRemoval("delete_chat", chat, "", false)
+		return fmt.Errorf("refused")
+	}
 	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
 	if b.sendRemovalAppState(context.Background(), patch) == nil {
 		t.Fatal("expected refusal")
 	}
-	b.recordPhoneRemoval("delete_chat", chat, "", false)
 	if b.metrics.phoneDeleteChat.Load() != 1 || strings.Count(log.String(), "[INFO]") != 1 {
 		t.Fatal("refused send suppressed a phone event", log.String())
 	}
@@ -113,12 +115,12 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 	now := time.Now()
 	for i := 0; i < ownRemovalCap+1; i++ {
-		b.removalEcho(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now, true)
+		b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now, false)
 	}
 	if len(b.ownRemovals) != ownRemovalCap {
 		t.Fatal(len(b.ownRemovals))
 	}
-	if b.removalEcho(phoneRemovalKey{"delete_chat", "1", ""}, now.Add(ownRemovalTTL), false) || len(b.ownRemovals) != 0 {
+	if b.removalEcho(phoneRemovalKey{"delete_chat", "1", ""}, now.Add(ownRemovalTTL)) || len(b.ownRemovals) != 0 {
 		t.Fatal("expired echo retained")
 	}
 }

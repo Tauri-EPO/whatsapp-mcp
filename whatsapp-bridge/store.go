@@ -541,6 +541,7 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 	// is a phone-number row (sender_namespace.go). It also bounds the rewrite,
 	// which used to match on the digits alone: a row already recorded as a
 	// phone number is not a LID that happens to spell the same number.
+	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	updateResult, err := tx.Exec(`
 		UPDATE messages
 		SET sender = (
