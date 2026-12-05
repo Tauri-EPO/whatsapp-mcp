@@ -484,6 +484,8 @@ def coverage(
 
     removed reports messages, first_removed_at, last_removed_at and by_path for
     local removals with no live row; each by_chat item has a removed count.
+    removed.by_chat identifies even completely emptied chats (largest first,
+    at most 50 chat JID/count entries; removed.truncated marks more chats).
     A gap overlapping removed messages was emptied locally, rather than missing
     history. request_history may bring those messages back from the phone.
 

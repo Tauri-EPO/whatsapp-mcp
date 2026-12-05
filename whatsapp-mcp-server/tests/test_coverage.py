@@ -612,6 +612,8 @@ def test_coverage_old_bridge(archive):
         "first_removed_at": None,
         "last_removed_at": None,
         "by_path": {"local_delete": 0, "chat_delete": 0, "delete_for_me": 0, "orphan": 0},
+        "by_chat": {},
+        "truncated": False,
     }
     assert all(row["removed"] == 0 for row in whatsapp.coverage(by_chat=True)["items"])
 
@@ -629,6 +631,15 @@ def test_coverage_removal_scope_and_restored_rows(removals, monkeypatch):
     assert whatsapp.coverage()["removed"]["messages"] == 1
     with pytest.raises(ToolError, match="allow-list"):
         whatsapp.coverage(chat_jid=BOB)
+
+
+def test_removal_breakdown_keeps_emptied_chats_and_policy(removals, monkeypatch):
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM messages WHERE chat_jid=?", (ALICE,))
+        conn.execute("DELETE FROM chats WHERE jid=?", (ALICE,))
+    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == 2
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
+    assert ALICE not in whatsapp.coverage()["removed"]["by_chat"]
 
 
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):

@@ -6296,17 +6296,28 @@ def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -
         "first_removed_at": None,
         "last_removed_at": None,
         "by_path": dict.fromkeys(("local_delete", "chat_delete", "delete_for_me", "orphan"), 0),
+        "by_chat": {},
+        "truncated": False,
     }
     if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
         return result
     cur.execute(
-        f"""SELECT path, COUNT(*), MIN(removed_at), MAX(removed_at)
-        FROM (SELECT r.*, r.message_timestamp AS timestamp FROM message_removals r
+        f"""WITH scoped AS (SELECT * FROM
+        (SELECT r.*, r.message_timestamp AS timestamp FROM message_removals r
               WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND live.chat_jid=r.chat_jid)) messages
-        WHERE {clause} GROUP BY path""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
+        WHERE {clause})
+        SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
+        UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
+        (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT 51)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
         tuple(params),
     )
-    for path, count, first, last in cur.fetchall():
+    for kind, path, count, first, last in cur.fetchall():
+        if kind == "chat":
+            if len(result["by_chat"]) < 50:
+                result["by_chat"][path] = count
+            else:
+                result["truncated"] = True
+            continue
         result["messages"] += count
         result["by_path"][path] = count
         result["first_removed_at"] = min(result["first_removed_at"] or first, first)
