@@ -40,8 +40,10 @@ MAX_WAITS="${MERGE_MAX_WAITS:-45}"          # consecutive polls with nothing to 
 TIMEOUT="${MERGE_TIMEOUT_SECONDS:-5400}"    # the whole run
 API_RETRIES="${MERGE_API_RETRIES:-3}"
 HEAD_POLLS="${MERGE_HEAD_POLLS:-6}"         # polls for an updated branch to show its new head
+[[ "$HEAD_POLLS" =~ ^[0-9]+$ ]] || HEAD_POLLS=6
 # The checks the "protect main" ruleset requires, comma-separated (AGENTS.md
-# section 6). Keep it equal to the ruleset; set it empty to require none.
+# section 6); spaces around a name are ignored. Keep it equal to the ruleset;
+# set it empty to require none.
 REQUIRED="${MERGE_REQUIRED_CHECKS-Python Lint,Go Build,Docker Build,Bandit Security Scan}"
 
 if [[ $# -lt 1 || ! "$1" =~ ^[0-9]+$ ]]; then
@@ -106,6 +108,8 @@ verdict() {
   missing=""
   IFS=',' read -r -a names <<<"$REQUIRED"
   for name in "${names[@]+"${names[@]}"}"; do
+    name="${name#"${name%%[![:space:]]*}"}"
+    name="${name%"${name##*[![:space:]]}"}"
     [[ -n "$name" ]] || continue
     if ! printf '%s\n' "$lines" | awk -F'\t' -v want="$name" '$2 == want { found = 1 } END { exit !found }'; then
       missing="${missing:+$missing, }$name"
@@ -136,6 +140,9 @@ merge() {
     body="$(field body)" || return 4
     args+=(--body "$body")
   fi
+  # The head whose checks were read is the one merged: GitHub refuses the
+  # merge when the branch moved in between.
+  passed --match-head-commit --match-head-commit || args+=(--match-head-commit "$head")
   gh pr merge "$pr" --repo "$REPO" "${args[@]}" "${extra[@]+"${extra[@]}"}"
 }
 
@@ -190,13 +197,17 @@ while :; do
       stale="$(field headRefOid)" || exit 4
       ask gh pr update-branch "$pr" --repo "$REPO" >/dev/null || exit 4
       waits=0
+      sleep "$POLL"
       # GitHub can go on answering with the head from before the update, and
       # that head's checks are all green: look at checks once the new head
-      # shows. Bounded, because an update that had nothing to do moves no head.
-      for ((polls = 0; polls < HEAD_POLLS; polls++)); do
-        sleep "$POLL"
+      # shows, or once the branch no longer reads as behind (an update that had
+      # nothing to do moves no head). Bounded either way.
+      for ((polls = 1; polls <= HEAD_POLLS; polls++)); do
         head="$(field headRefOid)" || exit 4
         [[ "$head" == "$stale" ]] || break
+        status="$(field mergeStateStatus)" || exit 4
+        [[ "$status" == "BEHIND" || "$status" == "UNKNOWN" ]] || break
+        ((polls == HEAD_POLLS)) || sleep "$POLL"
       done
       continue
       ;;
@@ -206,6 +217,7 @@ while :; do
       ;;
   esac
 
+  head="$(field headRefOid)" || exit 4
   checks="$(verdict)"
   case "$checks" in
     fail:*)
@@ -229,6 +241,12 @@ while :; do
   esac
 
   waits=0
+  # The checks just read are this head's only if it did not move meanwhile.
+  now="$(field headRefOid)" || exit 4
+  if [[ "$now" != "$head" ]]; then
+    sleep "$POLL"
+    continue
+  fi
   spend_round
   output="$(merge 2>&1)"
   code=$?
@@ -240,9 +258,16 @@ while :; do
     echo "$output" >&2
     exit 4
   fi
-  # Refused. Only a main that moved (or a state GitHub is still computing) is
-  # worth another round; anything else would be refused the same way again.
+  # Refused. Only a main that moved, a branch that moved (or a state GitHub is
+  # still computing) is worth another round; anything else would be refused
+  # the same way again.
   after="$(field mergeStateStatus)" || exit 4
+  now="$(field headRefOid)" || exit 4
+  if [[ "$now" != "$head" ]]; then
+    echo "round $round: the branch of PR #$pr moved before the merge: $output"
+    sleep "$POLL"
+    continue
+  fi
   case "$after" in
     BEHIND | UNKNOWN | BLOCKED)
       echo "round $round: the merge of PR #$pr was refused ($after): $output"

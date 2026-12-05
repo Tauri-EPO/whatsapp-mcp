@@ -158,23 +158,60 @@ def test_an_updated_branch_still_showing_its_old_green_head_is_not_merged(tmp_pa
     done, calls = _run(
         tmp_path,
         "12",
-        FAKE_STATUSES="BEHIND,CLEAN",
+        FAKE_STATUSES="BEHIND,BEHIND,BEHIND,CLEAN",  # the stale answer still says behind
         FAKE_HEADS="aaaaaaa,aaaaaaa,aaaaaaa,bbbbbbb",  # before the update, two stale polls, the new head
         FAKE_CHECKS=f"pending:Go Build;{GREEN}",
     )
     assert done.returncode == 0, done.stderr
-    order = [c.split()[1] for c in calls if c.startswith("pr ")]
     heads = [i for i, c in enumerate(calls) if "--json headRefOid " in c]
     first_checks = next(i for i, c in enumerate(calls) if c.startswith("pr checks "))
-    assert len(heads) == 4 and heads[-1] < first_checks  # no check was read while the old head showed
-    assert order.count("merge") == 1 and order[-1] == "merge"
+    assert heads[3] < first_checks  # no check was read while the old head showed
+    (merge,) = _calls(calls, "merge")
+    assert merge.endswith("--match-head-commit bbbbbbb")
+    assert len(_calls(calls, "update-branch")) == 1
 
 
-def test_an_update_that_moves_no_head_does_not_wait_for_ever(tmp_path):
-    done, calls = _run(tmp_path, "12", FAKE_STATUSES="BEHIND,CLEAN", MERGE_HEAD_POLLS="3")
+def test_an_update_that_had_nothing_to_do_is_not_waited_on(tmp_path):
+    """The head does not move, and the branch no longer reads as behind: one look is enough."""
+    done, calls = _run(tmp_path, "12", FAKE_STATUSES="BEHIND,CLEAN")
     assert done.returncode == 0, done.stderr
-    assert len([c for c in calls if "--json headRefOid " in c]) == 4  # before the update, then three polls
+    update = next(i for i, c in enumerate(calls) if c.startswith("pr update-branch "))
+    first_checks = next(i for i, c in enumerate(calls) if c.startswith("pr checks "))
+    polled = [c for c in calls[update:first_checks] if "--json headRefOid " in c]
+    assert len(polled) == 2  # one poll after the update, then the read that precedes the checks
     assert len(_calls(calls, "merge")) == 1
+
+
+@pytest.mark.parametrize("polls", ["3", "0", "x"])
+def test_the_wait_for_a_new_head_is_bounded_whatever_the_setting(tmp_path, polls):
+    """A head that never moves on a branch that goes on reading as behind: the
+    script goes back to the main loop, which updates again and gives up by rounds."""
+    done, calls = _run(tmp_path, "12", FAKE_STATUSES="BEHIND", MERGE_HEAD_POLLS=polls)
+    assert done.returncode == 3
+    assert len(_calls(calls, "update-branch")) == 4  # MERGE_MAX_ROUNDS
+    assert not _calls(calls, "merge")
+
+
+def test_a_head_that_moves_while_its_checks_are_read_is_looked_at_again(tmp_path):
+    done, calls = _run(tmp_path, "12", FAKE_HEADS="aaaaaaa,bbbbbbb")
+    assert done.returncode == 0, done.stderr
+    assert len(_calls(calls, "checks")) == 2
+    (merge,) = _calls(calls, "merge")
+    assert merge.endswith("--match-head-commit bbbbbbb")
+
+
+def test_a_merge_refused_because_the_branch_moved_goes_round_again(tmp_path):
+    done, calls = _run(tmp_path, "12", FAKE_HEADS="aaaaaaa,aaaaaaa,bbbbbbb", FAKE_MERGE="refuse-once")
+    assert done.returncode == 0, done.stderr
+    first, second = _calls(calls, "merge")
+    assert first.endswith("--match-head-commit aaaaaaa") and second.endswith("--match-head-commit bbbbbbb")
+
+
+def test_a_head_named_by_the_caller_is_not_overridden(tmp_path):
+    done, calls = _run(tmp_path, "12", "--match-head-commit", "ccccccc")
+    assert done.returncode == 0, done.stderr
+    (merge,) = _calls(calls, "merge")
+    assert merge.count("--match-head-commit") == 1 and merge.endswith("--match-head-commit ccccccc")
 
 
 @pytest.mark.parametrize(
@@ -214,6 +251,12 @@ def test_a_running_check_is_waited_for_before_a_missing_one_counts(tmp_path):
 def test_the_required_list_can_be_replaced_or_emptied(tmp_path):
     only = "pass:Some Other Job"
     done, calls = _run(tmp_path, "12", FAKE_CHECKS=only, MERGE_REQUIRED_CHECKS="Some Other Job")
+    assert done.returncode == 0, done.stderr
+    spaced = tmp_path / "spaced"
+    spaced.mkdir()
+    done, calls = _run(
+        spaced, "12", MERGE_REQUIRED_CHECKS=" Python Lint, Go Build ,Docker Build, Bandit Security Scan "
+    )
     assert done.returncode == 0, done.stderr
     unrestricted = tmp_path / "unrestricted"
     unrestricted.mkdir()
