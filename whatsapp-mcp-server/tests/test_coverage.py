@@ -1137,3 +1137,43 @@ def test_removal_counts_one_message_across_twin_copies(identity_archive, phone_p
         assert removed["by_chat"] == {}
         assert "1 messages were deleted on WhatsApp" in result["hint"]
         assert "2 messages were deleted on WhatsApp" not in result["hint"]
+
+
+def test_removal_twin_dedup_keeps_known_message_time(identity_archive):
+    with identity_archive.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES ('same-id', ?, ?, 'local_delete', ?)",
+            [
+                (IDENTITY_SPELLINGS[0], "2026-09-01", "2026-07-25"),
+                (IDENTITY_SPELLINGS[2], "2026-09-02", None),
+            ],
+        )
+    removed = whatsapp.coverage()["removed"]
+    assert removed["messages"] == 1
+    assert removed["first_message_time"] == removed["last_message_time"] == "2026-07-25"
+
+
+def test_removal_duplicate_twins_keep_page_ownership(removals):
+    from tests.conftest import BOB_LID, BOB_PN
+
+    second = "123456789012345@lid"
+    with removals.whatsmeow() as conn:
+        conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", (second.split("@")[0], BOB_PN))
+    with removals.messages() as conn:
+        conn.execute("DELETE FROM message_removals")
+        conn.executemany("INSERT INTO chats(jid) VALUES (?)", [(f"{BOB_LID}@lid",), (second,)])
+        conn.executemany(
+            "INSERT INTO message_removals VALUES ('same-id', ?, '2026-09-01', ?, '2026-07-25')",
+            [(BOB, "local_delete"), (second, "delete_for_me")],
+        )
+    items = []
+    cursor = None
+    while True:
+        page = whatsapp.coverage(by_chat=True, limit=1, cursor=cursor)
+        items.extend(page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert sum(row["removed"] for row in items) == whatsapp.coverage()["removed"]["messages"] == 1
+    phone = next(row for row in items if row["chat_jid"] == BOB)
+    assert phone["removed"] == whatsapp.coverage(chat_jid=BOB)["removed"]["messages"] == 0

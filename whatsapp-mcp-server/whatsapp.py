@@ -6419,6 +6419,8 @@ def _coverage_removed(
         if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
             return result
         identities = _removal_identities(cur, chat_jids, clause=clause, params=params, twins=twins)
+    winner_filter = "1=1"
+    winner_params: Sequence[str] = ()
     if chat_jids:
         owners = {identities.owners[jid] for jid in chat_jids if jid in identities.owners}
         aliases = sorted(
@@ -6426,8 +6428,13 @@ def _coverage_removed(
             for jid in identities.canonical
             if identities.owners.get(jid) is None or identities.owners[jid] in owners
         )
-        clause += " AND " + _chat_jid_clause("messages.chat_jid", aliases)
-        params = (*params, *aliases)
+        # Rank all copies in these identities before assigning the winning
+        # copy to its listing row, including when twins span separate pages.
+        winner_filter = _chat_jid_clause("chat_jid", aliases)
+        winner_params = aliases
+        all_aliases = sorted(identities.canonical)
+        clause += " AND " + _chat_jid_clause("messages.chat_jid", all_aliases)
+        params = (*params, *all_aliases)
     group_key = "chat_jid" if raw_chat_groups else "canonical"
     chat_filter = "" if raw_chat_groups else "WHERE path = 'local_delete'"
     # mode=ro protects main; SQLite's connection-local temp database remains
@@ -6454,6 +6461,8 @@ def _coverage_removed(
                    WHERE own.jid=r.chat_jid)))) messages
         WHERE {clause}),
         ranked AS (SELECT *,
+            MIN(message_timestamp) OVER (PARTITION BY id, canonical) AS first_copy_message_time,
+            MAX(message_timestamp) OVER (PARTITION BY id, canonical) AS last_copy_message_time,
             MIN(removed_at) OVER (PARTITION BY id, canonical) AS first_copy_removed_at,
             MAX(removed_at) OVER (PARTITION BY id, canonical) AS last_copy_removed_at,
             ROW_NUMBER() OVER (
@@ -6461,11 +6470,11 @@ def _coverage_removed(
               CASE path WHEN 'chat_delete' THEN 0 WHEN 'delete_for_me' THEN 1
                         WHEN 'orphan' THEN 2 ELSE 3 END,
               removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows),
-        scoped AS (SELECT * FROM ranked WHERE copy_rank=1)
-        SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(message_timestamp), MAX(message_timestamp) FROM scoped GROUP BY path
+        scoped AS (SELECT * FROM ranked WHERE copy_rank=1 AND {winner_filter})
+        SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(first_copy_message_time), MAX(last_copy_message_time) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
         (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound
-        (*params, chat_limit + 1 if chat_limit is not None else -1),
+        (*params, *winner_params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last, first_message, last_message in cur.fetchall():
         if kind == "chat":
@@ -6584,16 +6593,16 @@ def _coverage_by_chat(
         for alias, owner in identities.owners.items():
             if owner in merged:
                 aliases_by_jid.setdefault(owner, []).append(alias)
-        page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
-        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])
+        removal_where = " AND ".join([*window, policy_clause])
         removal_counts = _coverage_removed(
             cur,
             removal_where,
-            [*window_params, *page_aliases, *policy_params],
+            [*window_params, *policy_params],
             identities=identities,
             chat_limit=None,
             raw_chat_groups=True,
+            chat_jids=page_members,
         )["by_chat"]
     items = []
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
