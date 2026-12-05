@@ -117,6 +117,31 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 	}
 }
 
+func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t);log:= &recordingLogger{}
+	now:=time.Now();ms.pendingNow=func()time.Time{return now}
+	for _,stmt:=range []string{
+		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
+		`INSERT INTO chats(jid) VALUES ('120363000000000001@g.us')`,
+		`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('KNOWN','120363000000000001@g.us','111','lid'),('UNKNOWN','120363000000000001@g.us','111',NULL)`,
+	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
+	if _,err:=ms.db.Exec(`INSERT INTO pending_edits VALUES ('120363000000000001@g.us','LATER','111','lid',0,10,'edit','[]',?,?)`,now.UnixMilli(),now.Add(time.Hour).UnixMilli());err!=nil {t.Fatal(err)}
+	if _,err:=ms.db.Exec(`INSERT INTO pending_receipts VALUES ('120363000000000001@g.us','LATER','111','lid','read',?,?,?)`,dbTime(now),now.UnixMilli(),now.Add(time.Minute).UnixMilli());err!=nil {t.Fatal(err)}
+	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
+	for range 2 {
+		if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,log);err!=nil {t.Fatal(err)}
+		if err:=ms.MigrateLegacyLIDSendersToPhones(path,log);err!=nil {t.Fatal(err)}
+		if err:=ms.MigrateSenderNamespaces(path,log);err!=nil {t.Fatal(err)}
+	}
+	var n int
+	if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n);err!=nil || n!=2 {t.Fatal("guarded group senders changed",n,err)}
+	if strings.Contains(log.String(),"LID sender migration complete") || strings.Count(log.String(),"LID sender migration: nothing to migrate")!=2 {t.Fatal(log.String())}
+	for _,query:=range []string{
+		`SELECT COUNT(*) FROM pending_edits WHERE chat_jid='120363000000000001@g.us' AND sender='111' AND sender_server='lid'`,
+		`SELECT COUNT(*) FROM pending_receipts WHERE chat_jid='120363000000000001@g.us' AND recipient='111' AND recipient_server='lid'`,
+	} {if err:=ms.db.QueryRow(query).Scan(&n);err!=nil || n!=1 {t.Fatal("pending identity changed",n,err)}}
+}
+
 func changeLIDMap(t *testing.T, path, statement string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
