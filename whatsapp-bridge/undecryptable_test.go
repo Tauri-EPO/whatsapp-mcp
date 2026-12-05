@@ -340,3 +340,12 @@ func TestUndecryptablePeerHistoryGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestUndecryptableMetricFamilyOrdering(t *testing.T) {
+	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	text := b.renderMetrics()
+	firstEnd:=strings.LastIndex(text,"whatsapp_bridge_undecryptable_total{")
+	secondStart:=strings.Index(text,"# HELP whatsapp_bridge_undecryptable_rerequests_total")
+	if firstEnd<0 || secondStart<firstEnd { t.Fatal("metric families interleaved") }
+	if !strings.Contains(text,`result="dropped"} 0`) { t.Fatal("missing zero drop series") }
+}
