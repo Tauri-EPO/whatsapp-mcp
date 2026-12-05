@@ -136,6 +136,23 @@ func TestLIDCollisionTypedPayload(t *testing.T) {
 	}
 }
 
+func TestLIDGuardResolutionAfterConfirmedMapping(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+	for _,stmt:=range []string{
+		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
+		`INSERT INTO chats(jid) VALUES ('111@lid')`,
+		`INSERT INTO messages(id,chat_jid,content) VALUES ('RESOLVE','111@lid','retained')`,
+	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
+	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	if queryMessageCount(ms,"111@lid")!=1 {t.Fatal("guard did not hold")}
+	// Operator action with the bridge stopped, after backup and confirmation.
+	if _,err:=ms.db.Exec(`DELETE FROM lid_chat_migrations WHERE lid_jid='111@lid'`);err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	var phone string
+	if err:=ms.db.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&phone);err!=nil || phone!="444@s.whatsapp.net" || queryMessageCount(ms,phone)!=1 || queryMessageCount(ms,"111@lid")!=0 {t.Fatal("confirmed mapping not recorded",phone,err)}
+}
+
 func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)

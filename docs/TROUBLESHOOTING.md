@@ -17,8 +17,20 @@ logged rather than exposed as a metric: the startup migration has no registry.
 maps to a different phone JID. The migration skips that chat and continues with
 others. Its rows remain readable using the LID chat JID. Check the contact's
 number change and the session's mapping before deciding whether archive rows
-should be reassigned; retain a backup and do not erase the guard record merely
-to silence the warning. Live arrival routing through `resolveLIDChat` is
+should be reassigned. The warning repeats once per startup per guarded chat.
+If the operator confirms the new mapping is correct and wants the retained
+archive reassigned, stop the bridge and take a backup of the store first.
+Using SQLite on that instance's `messages.db`, remove only the confirmed pair's
+guard record, for example:
+
+```sql
+DELETE FROM lid_chat_migrations WHERE lid_jid = '111@lid';
+```
+
+Restart the bridge: the next startup merges the retained LID rows into the
+currently mapped phone chat and records the new pair. This is an explicit
+archive reassignment; do not use it merely to silence the warning when the
+mapping is unverified. Live arrival routing through `resolveLIDChat` is
 separate and does not use this startup guard.
 
 Deleting a message, deleting a chat or clearing a chat on the phone **retains
