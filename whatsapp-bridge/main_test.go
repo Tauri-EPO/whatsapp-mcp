@@ -137,6 +137,7 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			file_enc_sha256 BLOB,
 			file_length INTEGER,
 			deleted_at TIMESTAMP,
+			phone_deleted_at TIMESTAMP,
 			view_once BOOLEAN NOT NULL DEFAULT 0,
 			target_message_id TEXT,
 			quoted_message_id TEXT,
