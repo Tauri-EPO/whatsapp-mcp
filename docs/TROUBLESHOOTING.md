@@ -704,3 +704,11 @@ queue/deduplication set increments dropped. This upkeep also runs in read-only m
 In chats with disappearing messages, once the phone timer deletes a message,
 neither a resend request nor `request_history` can recover it. Check the phone
 promptly when a marker appears.
+
+Recovery metrics count `rate_limited` once per waiting job, `failed` per failed
+send attempt (the attempt spends its token), `dropped` per capacity refusal, and
+`expired` once when pending work ages out. Authenticated connections restore
+eligible markers from the last 24 hours, newest first up to pending capacity.
+Sent IDs are remembered separately; healed jobs free their pending slots.
+Markers cover user chats and groups only, and never move chat activity time.
+Status posts, broadcast lists and newsletters retain log/metric diagnostics only.

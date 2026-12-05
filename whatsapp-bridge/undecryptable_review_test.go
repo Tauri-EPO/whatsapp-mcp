@@ -207,3 +207,12 @@ func TestUndecryptableBatchFastPathAndNewMarker(t *testing.T) {
 	});err!=nil{t.Fatal(err)}
 	var raw any;if err:=ms.db.QueryRow(`SELECT timestamp FROM messages WHERE id='new-marker'`).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
 }
+
+func TestUndecryptableLimitCountsJobOnce(t *testing.T) {
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t));b.sessionReady=func()bool{return true};b.UndecryptableDelay=time.Hour
+	chat:=types.NewJID("5511999999999",types.DefaultUserServer);info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:chat,Sender:chat},ID:"limited-once",Timestamp:time.Now()}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info});b.undecryptableRequests.refilled=time.Now()
+	b.requestUndecryptable(info,chat.String());b.requestUndecryptable(info,chat.String())
+	if b.metrics.undecryptableRequests[2].Load()!=1{t.Fatal("rate-limit counter counts polls")}
+	if !strings.Contains(b.renderMetrics(),`result="expired"} 0`){t.Fatal("missing expired zero series")}
+}

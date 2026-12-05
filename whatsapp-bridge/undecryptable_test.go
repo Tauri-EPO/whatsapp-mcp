@@ -387,6 +387,7 @@ func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
 				t.Fatal("worker did not settle")
 			}
 			if refusal == "expired" {
+ if b.metrics.undecryptableRequests[4].Load()!=1 {t.Fatal("expiry not counted")}
 				select {
 				case <-sent:
 					t.Fatal("expired request sent")

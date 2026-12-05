@@ -38,6 +38,7 @@ type undecryptableRequest struct {
 	chat           string
 	ready, expires time.Time
 	queued         time.Time
+ limited bool
 }
 
 const (
@@ -127,6 +128,7 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 		for k, job := range r.jobs {
 			marker, err := b.readUndecryptable(job.chat, job.info.ID)
 			if !job.expires.After(now) || (err == nil && !marker) {
+ if !job.expires.After(now){b.metrics.undecryptableRequests[4].Add(1)}
 				delete(r.jobs, k)
 			}
 		}
@@ -175,6 +177,7 @@ func (b *Bridge) undecryptableRequestLoop() {
 		var job undecryptableRequest
 		for k, candidate := range r.jobs {
 			if !candidate.expires.After(now) {
+ b.metrics.undecryptableRequests[4].Add(1)
 				delete(r.jobs, k)
 				continue
 			}
@@ -204,8 +207,7 @@ func (b *Bridge) undecryptableRequestLoop() {
 					r.seen[key] = time.Now().Add(4 * time.Hour)
 				}
 			} else {
-				job.ready = time.Now().Add(30 * time.Second)
-				r.jobs[key] = job
+				if current,exists:=r.jobs[key];exists {current.ready=time.Now().Add(30*time.Second);r.jobs[key]=current}
 			}
 			r.mu.Unlock()
 			continue
@@ -267,7 +269,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) (fini
 	}
 	r.mu.Unlock()
 	if !allowed {
-		b.metrics.undecryptableRequests[2].Add(1)
+		r.mu.Lock();key:=chat+"\x00"+info.ID;job,exists:=r.jobs[key];if exists && !job.limited {job.limited=true;r.jobs[key]=job;b.metrics.undecryptableRequests[2].Add(1)};r.mu.Unlock()
 		return false, false
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
