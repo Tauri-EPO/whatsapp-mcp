@@ -715,6 +715,17 @@ def test_removal_identity_grouping_matrix(identity_archive, removed_chat):
     assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
 
 
+@pytest.mark.parametrize("allowed", IDENTITY_SPELLINGS)
+def test_removal_canonical_key_stays_allowed_without_listing(identity_archive, monkeypatch, allowed):
+    with identity_archive.messages() as conn:
+        conn.executemany("DELETE FROM chats WHERE jid=?", [(jid,) for jid in IDENTITY_SPELLINGS])
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (allowed,)
+        )
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([allowed]))
+    assert whatsapp.coverage()["removed"]["by_chat"] == {allowed: 1}
+
+
 def test_removal_identity_groups_all_spellings_once(identity_archive):
     with identity_archive.messages() as conn:
         conn.executemany(

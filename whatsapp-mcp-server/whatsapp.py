@@ -6370,7 +6370,9 @@ def _removal_identities(
         remaining.difference_update(members)
         listed = {owners[jid] for jid in members if jid in stored}
         reported = {twin.jid if (twin := twins.merged_row(jid)) else jid for jid in listed}
-        candidates = reported or members
+        # With no surviving listing, keep the public key inside the policy too;
+        # restoration may inspect blocked aliases without disclosing their JIDs.
+        candidates = reported or {jid for jid in members if policy.allows(jid)} or members
         phones = [jid for jid in candidates if jid.endswith("@s.whatsapp.net")]
         key = min(phones or candidates, key=lambda jid: (len(jid), jid))
         default_owner = owners.get(key) or (min(listed) if listed else None)
