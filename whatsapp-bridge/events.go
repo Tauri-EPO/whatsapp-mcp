@@ -181,6 +181,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// original). See originalTimestamps.
 	msgTimestamp := msg.Info.Timestamp
 	writeCtx, entries := messageStore.undecryptableContext(writeCtx)
+	entries.point(msg.Info.ID)
 	entryKey := undecryptableMessageKey{id: msg.Info.ID, chat: chatJID, alias: receiptChatHint(resolvedChat, msg.Info.Chat), sender: storedSenderJID, own: msg.Info.IsFromMe}
 	msgTimestamp = entries.original(entryKey, msgTimestamp)
 	if orig, ok := entries.takeOriginal(b.origTimes, entryKey); ok && orig.Before(msgTimestamp) {

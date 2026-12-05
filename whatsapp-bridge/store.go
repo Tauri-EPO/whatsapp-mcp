@@ -905,6 +905,7 @@ func (store *MessageStore) AcknowledgedReceiptPrefix(chatJID string, upTo time.T
 // messages.sender_server unset (splitSenderJID, sender_namespace.go).
 func (store *MessageStore) StoreMessage(message storedMessage) error {
 	ctx, entries := store.undecryptableContext(context.Background())
+	entries.point(message.ID)
 	original := entries.original(undecryptableMessageKey{id: message.ID, chat: message.ChatJID, alias: message.PendingChatAlias, sender: message.Sender, own: message.IsFromMe}, message.Timestamp)
 	if original.Before(message.Timestamp) {
 		message.Timestamp = original

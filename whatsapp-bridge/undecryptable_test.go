@@ -538,6 +538,79 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
+	b, rec := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("point", chat, stamp)})
+	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest) VALUES('unrelated',?,'','not-a-bool',?,'decrypt_failed',0)`, chat.String(), dbTime(stamp)); err != nil {
+		t.Fatal(err)
+	}
+	b.origTimes = newOriginalTimestamps()
+	info := unreadableInfo("point", chat, stamp.Add(time.Hour))
+	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("readable")}})
+	var raw any
+	if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id='point'`).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) || unreadableCount(t, b.Store) != 1 || strings.Contains(rec.String(), "entry read failed") {
+		t.Fatal(raw, err, rec.String())
+	}
+}
+
+func seedUndecryptableLimit(t *testing.T, b *Bridge, count int, stamp time.Time) {
+	t.Helper()
+	if _, err := b.Store.db.Exec(`WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x+1<?)
+ INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest)
+ SELECT 'keep-' || x,'5511999999999@s.whatsapp.net','5511999999999','s.whatsapp.net',0,?,'decrypt_failed',0 FROM n`, count, dbTime(stamp)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUndecryptableRetentionAndInsertLimit(t *testing.T) {
+	for _, startup := range []bool{false, true} {
+		t.Run(fmt.Sprint(startup), func(t *testing.T) {
+			b, _ := unreadableBridge(t, &mockLIDStore{})
+			chat := types.NewJID("5511999999999", types.DefaultUserServer)
+			stamp := time.Now().Truncate(time.Second)
+			count := undecryptableRowLimit
+			if startup {
+				count += 3
+			}
+			seedUndecryptableLimit(t, b, count, stamp.Add(-time.Hour))
+			if startup {
+				if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,reason,rerequest) VALUES('ancient',?,'',0,?,'decrypt_failed',0)`, chat.String(), dbTime(stamp.Add(-undecryptableRetention-time.Hour))); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				var removed int
+				if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages WHERE id IN ('ancient','keep-0','keep-1','keep-2')`).Scan(&removed); err != nil || removed != 0 {
+					t.Fatal(removed, err)
+				}
+			} else {
+				for i := range 10 {
+					b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(fmt.Sprintf("new-%d", i), chat, stamp.Add(time.Duration(i)*time.Second))})
+				}
+				if b.undecryptableRows != undecryptableRowLimit {
+					t.Fatal("memory count drifted", b.undecryptableRows)
+				}
+			}
+			if unreadableCount(t, b.Store) != undecryptableRowLimit {
+				t.Fatal("unbounded evidence")
+			}
+			if !startup {
+				// Ordinary recovery can lower the table without touching the estimate.
+				if _, err := b.Store.db.Exec(`DELETE FROM undecryptable_messages`); err != nil {
+					t.Fatal(err)
+				}
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("after-healing", chat, stamp)})
+				if unreadableCount(t, b.Store) != 1 || b.undecryptableRows != 1 {
+					t.Fatal("estimate did not recalibrate", b.undecryptableRows)
+				}
+			}
+		})
+	}
+}
+
 func TestUndecryptablePhoneStubRetainsEvidence(t *testing.T) {
 	for _, resend := range []bool{false, true} {
 		for _, kind := range []string{"nil", "empty", "control", "real"} {

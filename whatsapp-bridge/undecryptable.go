@@ -20,6 +20,11 @@ const undecryptableSchema = `CREATE TABLE IF NOT EXISTS undecryptable_messages (
  wire_chat TEXT NOT NULL DEFAULT '', wire_sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(id,chat_jid));
  CREATE INDEX IF NOT EXISTS idx_undecryptable_chat_time ON undecryptable_messages(chat_jid,timestamp);`
 
+const (
+	undecryptableRetention = 90 * 24 * time.Hour
+	undecryptableRowLimit  = 10000
+)
+
 func undecryptableConversation(chat types.JID) bool {
 	return chat.User != "" && (chat.Server == types.DefaultUserServer || chat.Server == types.HiddenUserServer || chat.Server == types.GroupServer)
 }
@@ -85,8 +90,43 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		}
 	}
 	if err := b.retryBusy(func() error {
-		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
-		if err != nil || previous == nil || !v.Info.Timestamp.Before(previous.timestamp) {
+		if !b.undecryptableRowsKnown {
+			if err := b.Store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM undecryptable_messages`).Scan(&b.undecryptableRows); err != nil {
+				return err
+			}
+			b.undecryptableRowsKnown = true
+		}
+		result, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
+		if err != nil {
+			return err
+		}
+		added, err := result.RowsAffected()
+		if err != nil {
+			b.undecryptableRowsKnown = false
+			return err
+		}
+		b.undecryptableRows += added
+		if b.undecryptableRows > undecryptableRowLimit {
+			trim, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE rowid IN (SELECT rowid FROM undecryptable_messages ORDER BY timestamp DESC,rowid DESC LIMIT -1 OFFSET ?)`, undecryptableRowLimit)
+			if err != nil {
+				return err
+			}
+			removed, err := trim.RowsAffected()
+			if err != nil {
+				b.undecryptableRowsKnown = false
+				return err
+			}
+			b.undecryptableRows -= removed
+			// Normal recovery only lowers the table size. Recount after a
+			// no-op trim, never on each insert at a full table.
+			if removed == 0 {
+				if err := b.Store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM undecryptable_messages`).Scan(&b.undecryptableRows); err != nil {
+					b.undecryptableRowsKnown = false
+					return err
+				}
+			}
+		}
+		if previous == nil || !v.Info.Timestamp.Before(previous.timestamp) {
 			return err
 		}
 		_, err = b.Store.db.ExecContext(ctx, `UPDATE undecryptable_messages SET timestamp=? WHERE id=? AND chat_jid=? AND timestamp>? AND sender=? AND sender_server IS ? AND is_from_me=?`, dbTime(v.Info.Timestamp), key.id, entry.chat, dbTime(v.Info.Timestamp), previous.sender, previous.server, previous.own)
@@ -147,6 +187,11 @@ func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Contex
 	}
 	reader := &undecryptableReader{store: s, ctx: ctx, aliases: make(map[string]string)}
 	return context.WithValue(ctx, undecryptableReaderKey{}, reader), reader
+}
+
+func (r *undecryptableReader) point(id string) {
+	r.loaded, r.fallback = true, false
+	r.entries = map[string][]undecryptableEntry{id: r.readEntries(`SELECT id,chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, id)}
 }
 
 const undecryptableEntryCacheLimit = 4096
@@ -236,7 +281,7 @@ func (b *Bridge) clearUndecryptableEntry(chat, id, sender string, own bool) {
 		return
 	}
 	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
-	reader.loaded, reader.fallback = true, true // controls only need their own ID
+	reader.point(id)
 	reader.clear(undecryptableMessageKey{id: id, chat: chat, sender: sender, own: own})
 }
 
@@ -318,12 +363,15 @@ func (b *Bridge) retryUndecryptableCleanup(write func() error) error {
 	return retryBusyWithWait(write, b.StoreRetryDelays, wait)
 }
 
-// One startup statement also reconciles already-requested evidence. Exact
-// chat and author namespaces keep this bounded operation free of SDK lookups.
+// One startup statement reconciles exact identities and retains only recent,
+// bounded evidence, without SDK lookups.
 func (s *MessageStore) reconcileUndecryptable(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM undecryptable_messages AS u WHERE EXISTS (
+	_, err := s.db.ExecContext(ctx, `WITH retained AS MATERIALIZED (
+ SELECT u.rowid FROM undecryptable_messages u WHERE u.timestamp>=? AND NOT EXISTS (
  SELECT 1 FROM messages m WHERE m.id=u.id AND m.chat_jid=u.chat_jid
- AND m.sender=u.sender AND m.sender_server IS u.sender_server AND m.is_from_me=u.is_from_me)`)
+ AND m.sender=u.sender AND m.sender_server IS u.sender_server AND m.is_from_me=u.is_from_me)
+ ORDER BY u.timestamp DESC,u.rowid DESC LIMIT ?)
+ DELETE FROM undecryptable_messages WHERE rowid NOT IN (SELECT rowid FROM retained)`, dbTime(time.Now().Add(-undecryptableRetention)), undecryptableRowLimit)
 	return err
 }
 func (r *undecryptableReader) realMessageExists(entry undecryptableEntry) (bool, error) {
@@ -760,5 +808,9 @@ func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
 		return nil
 	}
 	_, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages`)
+	if err == nil {
+		b.undecryptableRows = 0
+		b.undecryptableRowsKnown = true
+	}
 	return err
 }

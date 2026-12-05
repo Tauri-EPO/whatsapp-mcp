@@ -418,6 +418,7 @@ func (b *Bridge) initialHistoryVotePass(previous <-chan struct{}, done chan<- st
 
 func (store *MessageStore) storePollVoteMessageResult(id, chatJID, sender, content string, ts time.Time, fromMe bool, pollID string, logger waLog.Logger, markers ...historyVoteMarkers) (consumed bool, err error) {
 	ctx, entries := store.undecryptableContext(context.Background())
+	entries.point(id)
 	ts = entries.original(undecryptableMessageKey{id: id, chat: chatJID, sender: sender, own: fromMe}, ts)
 	err = store.BatchContext(ctx, func(batch *messageBatch) error {
 		ex := extractedMessage{content: content, mediaType: "poll_vote", filename: pollID, hasLength: true}

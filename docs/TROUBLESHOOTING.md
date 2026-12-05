@@ -837,9 +837,11 @@ Live decoded control stanzas clear their own entries; a live revoke clears
 its target only when its sender and direction match, including verified
 phone/LID sender aliases. History controls and empty phone placeholders keep
 their evidence. Deleting a chat clears entries under its aliases up to the
-deletion anchor. Entries are not
-automatically pruned: an unrecovered one remains diagnostic evidence even
-after its recovery window closes. To trim old evidence, stop the bridge, back
+deletion anchor. Startup removes evidence older than 90 days and keeps at most
+the newest 10,000 entries; inserts also trim the oldest entries at that bound.
+Unrecovered entries otherwise remain diagnostic evidence after the recovery
+window closes. These counts describe the evidence the table still holds.
+To trim evidence sooner, stop the bridge, back
 up `messages.db`, then run the following against that stopped database:
 
 ```sh

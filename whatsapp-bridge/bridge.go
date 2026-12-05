@@ -269,12 +269,14 @@ type Bridge struct {
 	PurgeScanLimit int
 
 	// origTimes caches send-times of undecryptable first deliveries (see originalTimestamps).
-	origTimes             *originalTimestamps
-	UndecryptableDelay    time.Duration
-	UnavailableRequest    func(context.Context, types.MessageInfo) error
-	undecryptableRequests undecryptableRequests
-	undecryptableMu       sync.Mutex // serialize alias lookup/insertion with account cleanup
-	undecryptableWait     func(context.Context, time.Duration, <-chan struct{}) bool
+	origTimes              *originalTimestamps
+	UndecryptableDelay     time.Duration
+	UnavailableRequest     func(context.Context, types.MessageInfo) error
+	undecryptableRequests  undecryptableRequests
+	undecryptableMu        sync.Mutex // serialize alias lookup/insertion with account cleanup
+	undecryptableRows      int64      // upper estimate under undecryptableMu; recalibrated after an empty trim
+	undecryptableRowsKnown bool
+	undecryptableWait      func(context.Context, time.Duration, <-chan struct{}) bool
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub
 	// mediaRetryCooldown keeps a failed media retry from being sent to the
