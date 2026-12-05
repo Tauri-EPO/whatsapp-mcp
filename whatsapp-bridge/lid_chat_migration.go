@@ -541,6 +541,7 @@ func prepareLIDChatDependents(tx *sql.Tx, alias string) error {
  INSERT INTO tmp_lid_dependent_map SELECT lid_jid,phone_jid FROM tmp_lid_to_phone`); err != nil {
 		return err
 	}
+	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	_, err := tx.Exec(`INSERT OR IGNORE INTO tmp_lid_dependent_map ` + lidDependentMappingsSQL(alias))
 	return err
 }
