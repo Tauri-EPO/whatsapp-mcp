@@ -247,8 +247,7 @@ budget, admission fails: one ERROR says `mark was not queued` and the store
 failure counter increments; the observation remains logged/counted, but its
 marking work was not saved.
 
-Admitted work has no queue-size limit and survives restart or client replacement
-within its 24-hour lifetime.
+Admitted work has no queue-size limit and survives restart.
 A dedicated worker starts at bridge startup and is woken by new work; peer
 receipts retain their separate worker. Admission loss uses ERROR; an individual
 message's identity appears only on an adjacent DEBUG line. Each marking
@@ -260,18 +259,10 @@ wire identity, so either spelling can be used to correlate the pair.
 A failed job yields to other ready work and retries with exponentially growing
 delays from one second to a one-minute cap, logging at those attempts.
 
-Completed observations remain for 24 hours after local observation, then expire.
-At startup and WhatsApp's offline-sync completion, the worker reapplies unexpired
-observations idempotently. A replay reads retained evidence in batches and
-writes only newly matched message rows: a round with no new rows changes neither
-the messages nor retained observations and makes no WAL commit. This catches an
-offline message delivered after its removal patch without adding a query to
-message ingestion. Residual window:
-a message arriving after the last such replay stays unmarked until another
-startup/offline completion within those 24 hours; after expiry there is no retained
-evidence to mark a late arrival. Unfinished work expires at the same 24-hour
-boundary: one ERROR names the kind and chat when that job is abandoned, then its pending row is removed. A database
-outage can delay pruning until the database becomes writable again.
+A completed job is deleted immediately; there is no retained-evidence replay at
+startup or offline-sync completion. A message stored after its phone deletion
+was observed is not marked once that job has completed. This accepted gap is
+tracked in [issue #910](https://github.com/Tauri-EPO/whatsapp-mcp/issues/910).
 Individual completions and full-sync replays stay at DEBUG. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync

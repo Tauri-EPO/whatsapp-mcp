@@ -598,7 +598,7 @@ func TestPhoneDeletedBurstDoesNotBlockReceipts(t *testing.T) {
 		t.Fatal("observations lost", b.metrics.phoneClearChat.Load())
 	}
 	var pending int
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=0").Scan(&pending); err != nil || pending != 129 {
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 129 {
 		t.Fatal(pending, err)
 	}
 	// The large removal is paused after its first committed batch. Receipt
@@ -620,7 +620,7 @@ func TestPhoneDeletedBurstDoesNotBlockReceipts(t *testing.T) {
 	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 2176 {
 		t.Fatal(marked, err)
 	}
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=0").Scan(&pending); err != nil || pending != 0 {
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
 		t.Fatal(pending, err)
 	}
 }
@@ -672,7 +672,7 @@ func TestPhoneDeletedResumesAfterRestart(t *testing.T) {
 	if !strings.Contains(nextLog.String(), "marked=100") {
 		t.Fatal(nextLog.String())
 	}
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=0").Scan(&count); err != nil || count != 0 {
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&count); err != nil || count != 0 {
 		t.Fatal(count, err)
 	}
 }
@@ -744,7 +744,7 @@ func TestPhoneDeletedAdmissionBusyIsObserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=0").Scan(&count); err != nil || count != 0 {
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&count); err != nil || count != 0 {
 		t.Fatal(count, err)
 	}
 }
@@ -891,84 +891,32 @@ func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
 	}
 }
 
-func TestPhoneDeletedLateRowsReplayed(t *testing.T) {
-	for _, kind := range []string{"delete_for_me", "clear_chat", "delete_chat"} {
-		for _, trigger := range []string{"offline", "startup"} {
-			t.Run(kind+"/"+trigger, func(t *testing.T) {
-				ms := newTestMessageStore(t)
-				log := &recordingLogger{}
-				b := testBridge(t, nil, ms, log)
-				at := time.Now()
-				chat := types.NewJID("222", types.DefaultUserServer)
-				if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
-					t.Fatal(err)
-				}
-				done := phoneDeletionCompletion(b)
-				b.recordPhoneRemoval(kind, chat, "MARK", false, phoneRemovalObservation{at: at, bound: at})
-				<-done
-				// The observation completed before the offline message was stored. Ingress
-				// makes zero extra observation checks; the explicit replay catches it.
-				if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
-					t.Fatal(err)
-				}
-				var marked int
-				if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 0 {
-					t.Fatal(marked, err)
-				}
-				if trigger == "offline" {
-					b.handleEvent(&events.OfflineSyncCompleted{}, nil)
-					<-done
-				} else {
-					b.cancel()
-					b.phoneRemovalWait.Wait()
-					next := testBridge(t, newTestClient(nil), ms, testLogger())
-					nextDone := phoneDeletionCompletion(next)
-					next.replayPhoneRemovals()
-					<-nextDone
-				}
-				if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
-					t.Fatal(marked, err)
-				}
-				if b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneClearChat.Load()+b.metrics.phoneDeleteChat.Load() != 1 {
-					t.Fatal("replay counted observation again")
-				}
-				if kind != "delete_for_me" && strings.Contains(log.String(), "message_id=") {
-					t.Fatal("chat replay logged message ID", log.String())
-				}
-			})
-		}
-	}
-}
-
-func TestPhoneDeletedRetainedObservationExpires(t *testing.T) {
+func TestPhoneDeletedCompletedJobIsNotReplayed(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
-	at := time.Now().Truncate(time.Second)
-	var clock atomic.Int64
-	clock.Store(at.Unix())
-	b.phoneRemovalNow = func() time.Time { return time.Unix(clock.Load(), 0) }
 	chat := types.NewJID("222", types.DefaultUserServer)
+	at := time.Now()
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
 		t.Fatal(err)
 	}
-	done := phoneDeletionCompletion(b)
-	b.recordPhoneRemoval("delete_for_me", chat, "MARK", false, phoneRemovalObservation{at: at})
-	<-done
-	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "delete_for_me", wireChat: chat, id: "LATE", at: at}); err != nil {
 		t.Fatal(err)
 	}
-	clock.Store(at.Add(phoneRemovalRetention).Unix())
-	// Directly exercise the same replay transaction; no timer/scheduler sleeps.
-	if err := b.reapplyPhoneRemovals(); err != nil {
+	if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
+	var pending int
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
+		t.Fatal(pending, err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "LATE", ChatJID: chat.String(), Timestamp: at}); err != nil {
 		t.Fatal(err)
 	}
+	b.handleEvent(&events.OfflineSyncCompleted{}, nil)
 	if worked, err := b.drainPhoneRemoval(); err != nil || worked {
 		t.Fatal(worked, err)
 	}
-	var retained, marked int
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&retained); err != nil || retained != 0 {
-		t.Fatal(retained, err)
-	}
+	var marked int
 	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 0 {
 		t.Fatal(marked, err)
 	}
@@ -1015,7 +963,7 @@ func TestPhoneDeletedFailedJobDoesNotBlockFollowing(t *testing.T) {
 	}
 	for attempt := range 8 {
 		var deadline string
-		if err := ms.db.QueryRow("SELECT CAST(retry_at AS TEXT) FROM pending_phone_removals WHERE completed=0").Scan(&deadline); err != nil {
+		if err := ms.db.QueryRow("SELECT CAST(retry_at AS TEXT) FROM pending_phone_removals").Scan(&deadline); err != nil {
 			t.Fatal(err)
 		}
 		due, err := parseDBTime(deadline)
@@ -1053,74 +1001,6 @@ func TestPhoneDeletedObservationAndCompletionShareWireIdentity(t *testing.T) {
 	<-done
 	if !strings.Contains(log.String(), "Phone removal: kind=clear_chat chat=111@lid") || !strings.Contains(log.String(), "chat=222@s.whatsapp.net wire_chat=111@lid marked=1") {
 		t.Fatal(log.String())
-	}
-}
-
-func BenchmarkPhoneDeletedRetainedIngress(b *testing.B) {
-	for _, retained := range []int{0, 1000} {
-		b.Run(fmt.Sprint(retained), func(b *testing.B) {
-			ms := newTestMessageStore(b)
-			at := time.Now()
-			chat := "222@s.whatsapp.net"
-			if err := ms.StoreChat(chat, "Alice", at); err != nil {
-				b.Fatal(err)
-			}
-			if retained > 0 {
-				if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<1000)
- INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,completed,expires_at)
- SELECT 'delete_for_me',?,printf('OLD%d',n),0,?,?,0,'phone',1,? FROM batch`, chat, dbTime(at), dbTime(at), dbTime(at.Add(phoneRemovalRetention))); err != nil {
-					b.Fatal(err)
-				}
-			}
-			b.ResetTimer()
-			for i := range b.N {
-				if err := ms.StoreMessage(storedMessage{ID: fmt.Sprint(i), ChatJID: chat, Timestamp: at, Content: "keep"}); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
-func TestPhoneDeletedPendingSchemaUpgrade(t *testing.T) {
-	t.Setenv(storeDirEnv, t.TempDir())
-	ms, err := NewMessageStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := time.Now()
-	chat := "222@s.whatsapp.net"
-	if err := ms.StoreChat(chat, "Alice", at); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat, Timestamp: at, Content: "keep"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ms.db.Exec(`DROP TABLE pending_phone_removals;
- CREATE TABLE pending_phone_removals(kind TEXT NOT NULL,chat_jid TEXT NOT NULL,message_id TEXT NOT NULL,is_from_me BOOLEAN NOT NULL,bound TIMESTAMP NOT NULL,observed_at TIMESTAMP NOT NULL,full_sync BOOLEAN NOT NULL,origin TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,marked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,chat_jid,message_id,is_from_me));`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ms.db.Exec("INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin) VALUES ('delete_for_me',?,'MARK',0,?,?,0,'phone')", chat, dbTime(at), dbTime(at)); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ms, err = NewMessageStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ms.Close() }()
-	b := testBridge(t, nil, ms, testLogger())
-	done := phoneDeletionCompletion(b)
-	b.replayPhoneRemovals()
-	<-done
-	var marked, retained int
-	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
-		t.Fatal(marked, err)
-	}
-	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals WHERE completed=1 AND expires_at IS NOT NULL").Scan(&retained); err != nil || retained != 1 {
-		t.Fatal(retained, err)
 	}
 }
 
@@ -1218,166 +1098,6 @@ func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
 				t.Fatal(log.String())
 			}
 		})
-	}
-}
-
-func TestPhoneDeletedReplayWritesOnlyLateRows(t *testing.T) {
-	ms := newTestMessageStore(t)
-	ms.db.SetMaxOpenConns(1)
-	b := testBridge(t, nil, ms, testLogger())
-	at := time.Now()
-	chat := "222@s.whatsapp.net"
-	if err := ms.StoreChat(chat, "Alice", at); err != nil {
-		t.Fatal(err)
-	}
-	// Two thousand retained observations, all but three already have a marked
-	// original. Missing rows first exercise a wholly unchanged replay round.
-	if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<2000)
- INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,completed,expires_at)
- SELECT 'delete_for_me',?,printf('ROW%04d',n),0,?,?,0,'phone',1,? FROM batch`, chat, dbTime(at), dbTime(at), dbTime(at.Add(phoneRemovalRetention))); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<1997)
- INSERT INTO messages(id,chat_jid,timestamp,is_from_me,content,phone_deleted_at)
- SELECT printf('ROW%04d',n),?,?,0,'keep',? FROM batch`, chat, dbTime(at), dbTime(at)); err != nil {
-		t.Fatal(err)
-	}
-	changes := func() int64 {
-		var n int64
-		if err := ms.db.QueryRow("SELECT total_changes()").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	metadata := func() (int64, int64) {
-		var ids, marks int64
-		if err := ms.db.QueryRow("SELECT sum(rowid),sum(marked) FROM pending_phone_removals").Scan(&ids, &marks); err != nil {
-			t.Fatal(err)
-		}
-		return ids, marks
-	}
-	before := changes()
-	ids, marks := metadata()
-	commits := 0
-	b.phoneDeletionAfterBatch = func() { commits++ }
-	if err := b.reapplyPhoneRemovals(); err != nil {
-		t.Fatal(err)
-	}
-	if after := changes(); after != before || commits != 0 {
-		t.Fatal("no-op replay wrote rows", before, after, commits)
-	}
-	for i := 1998; i <= 2000; i++ {
-		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprintf("ROW%04d", i), ChatJID: chat, Timestamp: at, Content: "late"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before = changes()
-	if err := b.reapplyPhoneRemovals(); err != nil {
-		t.Fatal(err)
-	}
-	if after := changes(); after-before != 3 || commits != 1 {
-		t.Fatal("replay did not batch only late rows", before, after, commits)
-	}
-	afterIDs, afterMarks := metadata()
-	if ids != afterIDs || marks != afterMarks {
-		t.Fatal("retained observations were rewritten", ids, afterIDs, marks, afterMarks)
-	}
-	var n int
-	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE content='late' AND phone_deleted_at IS NOT NULL").Scan(&n); err != nil || n != 3 {
-		t.Fatal(n, err)
-	}
-	before = changes()
-	if err := b.reapplyPhoneRemovals(); err != nil {
-		t.Fatal(err)
-	}
-	if after := changes(); after != before || commits != 1 {
-		t.Fatal("second replay wrote again", before, after, commits)
-	}
-}
-
-func TestPhoneDeletedUnfinishableJobExpires(t *testing.T) {
-	for _, broken := range []string{"observed_at", "bound", "lookup"} {
-		t.Run(broken, func(t *testing.T) {
-			ms := newTestMessageStore(t)
-			log := &recordingLogger{}
-			client := newTestClient(nil)
-			if broken == "lookup" {
-				client = newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")})
-			}
-			b := testBridge(t, client, ms, log)
-			at := time.Now().Truncate(time.Second)
-			var clock atomic.Int64
-			clock.Store(at.Unix())
-			b.phoneRemovalNow = func() time.Time { return time.Unix(clock.Load(), 0) }
-			chat := types.NewJID("111", types.HiddenUserServer)
-			if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, chat: chat, at: at, bound: at}); err != nil {
-				t.Fatal(err)
-			}
-			if broken != "lookup" {
-				query := "UPDATE pending_phone_removals SET observed_at='invalid'"
-				if broken == "bound" {
-					query = "UPDATE pending_phone_removals SET bound='invalid'"
-				}
-				if _, err := ms.db.Exec(query); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
-				t.Fatal(worked, err)
-			}
-			clock.Store(at.Add(phoneRemovalRetention).Unix())
-			if err := b.expirePhoneRemovals(); err != nil {
-				t.Fatal(err)
-			}
-			if err := b.expirePhoneRemovals(); err != nil {
-				t.Fatal(err)
-			}
-			var n int
-			if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&n); err != nil || n != 0 {
-				t.Fatal(n, err)
-			}
-			if strings.Count(log.String(), "[ERROR] Phone removal mark abandoned after expiry: kind=clear_chat chat=111@lid") != 1 || b.metrics.storeFailures.Load() != 1 {
-				t.Fatal(log.String(), b.metrics.storeFailures.Load())
-			}
-		})
-	}
-}
-
-func TestPhoneDeletedReplayLookupFailureLeavesReadyWork(t *testing.T) {
-	ms := newTestMessageStore(t)
-	ms.db.SetMaxOpenConns(1)
-	log := &recordingLogger{}
-	b := testBridge(t, newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")}), ms, log)
-	at := time.Now()
-	group := types.NewJID("120363000000000001", types.GroupServer)
-	if _, err := ms.db.Exec(`INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,completed,expires_at)
- VALUES('delete_for_me','111@lid','OLD',0,?,?,0,'phone',1,?)`, dbTime(at), dbTime(at), dbTime(at.Add(phoneRemovalRetention))); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.StoreChat(group.String(), "Group", at); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: group.String(), Timestamp: at, Content: "keep"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: group, chat: group, at: at, bound: at}); err != nil {
-		t.Fatal(err)
-	}
-	var before, after int64
-	if err := ms.db.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.reapplyPhoneRemovals(); err != nil {
-		t.Fatal(err)
-	}
-	if err := ms.db.QueryRow("SELECT total_changes()").Scan(&after); err != nil || after != before {
-		t.Fatal("failed replay rewrote evidence", before, after, err)
-	}
-	if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
-		t.Fatal("ready job blocked", worked, err)
-	}
-	if !strings.Contains(log.String(), "Phone removal replay deferred: chat=111@lid") {
-		t.Fatal(log.String())
 	}
 }
 
