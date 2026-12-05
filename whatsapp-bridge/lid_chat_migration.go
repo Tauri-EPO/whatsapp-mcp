@@ -456,8 +456,11 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 	return collisions, merged, nil
 }
 
-// mapping is a fixed internal SQL source, never a caller-provided identifier.
-// All startup identity rewrites consult this same persisted-pair guard.
+// guardedLIDChatsSQL returns LIDs whose current phone differs from their recorded
+// migration. Startup preserves those chat keys (including pending metadata and
+// dependent archive tables) and those sender identities/namespaces in ANY chat.
+// Pending rekeying never rewrites sender/recipient identities. Live routing is
+// separate. mapping is fixed internal SQL, never a caller-provided identifier.
 func guardedLIDChatsSQL(mapping string) string {
 	return `SELECT old.lid_jid FROM lid_chat_migrations old JOIN ` + mapping + ` lm ON old.lid_jid=lm.lid||'@lid' WHERE old.phone_jid!=lm.pn||'@s.whatsapp.net'`
 }

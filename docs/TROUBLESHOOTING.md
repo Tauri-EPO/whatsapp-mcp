@@ -97,7 +97,14 @@ logged rather than exposed as a metric: the startup migration has no registry.
 
 `Skipping LID chat ...: mapping changed` means a previously migrated LID now
 maps to a different phone JID. The migration skips that chat and continues with
-others. Its rows remain readable using the LID chat JID. Check the contact's
+others. Its rows remain readable using the LID chat JID.
+Startup also preserves that LID's sender identity and namespace in every chat,
+including groups; it excludes guarded senders before building the rewrite map.
+Pending chat keys use the same guard, and pending sender/recipient identities
+are carried unchanged. Verified migrations move polls and votes, calls, chat
+labels, receipt nonoriginals and send-contact keys in the same transaction,
+with existing phone keys winning collisions. Historical send-budget totals
+are unchanged. Check the contact's
 number change and the session's mapping before deciding whether archive rows
 should be reassigned. The warning repeats once per startup per guarded chat.
 If the operator confirms the new mapping is correct and wants the retained
@@ -120,9 +127,10 @@ archive rows**. Each observed action produces a content-free INFO log and
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
-are ignored. Echoes of this bridge's accepted deletion patches are suppressed
+are ignored. Echoes of this bridge's accepted or uncertain deletion patches are suppressed
 by a bounded two-minute cache of canonical chat/kind/message keys; unmatched
-actions remain observations. Mirroring phone
+actions remain observations. Only a definite rejection discards an unconsumed
+key early; a timeout can still yield a bridge echo on a later fetch. Mirroring phone
 deletions into the archive remains an undecided product policy.
 
 ## Rolling back the media-length migration
