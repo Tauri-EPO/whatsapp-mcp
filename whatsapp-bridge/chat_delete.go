@@ -187,6 +187,9 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 	}
 	defer func() { _ = tx.Rollback() }()
 	audit := &removalAudit{}
+	if err := relabelChatRemovals(ctx, tx, chats, upTo); err != nil {
+		return 0, err
+	}
 	bound := dbTime(upTo)
 	in := placeholders(len(chats))
 	predicate := `chat_jid IN ` + in + ` AND timestamp <= ? AND COALESCE(media_type, '') NOT IN ` + cacheableMediaTypes

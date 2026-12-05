@@ -139,6 +139,36 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	return n, nil
 }
 
+// relabelChatRemovals keeps earlier local-only audit entries from advertising
+// recoverable history after WhatsApp accepted erasure of the same range.
+func relabelChatRemovals(ctx context.Context, tx *sql.Tx, chats []string, upTo time.Time) error {
+	statements, _ := ctx.Value(removalStatementCounterKey{}).(*atomic.Int64)
+	countRemovalStatement(statements)
+	_, err := tx.ExecContext(ctx, `UPDATE message_removals SET path='chat_delete' WHERE path='local_delete' AND chat_jid IN `+placeholders(len(chats))+` AND (message_timestamp <= ? OR message_timestamp IS NULL)`, stringArgs(chats, dbTime(upTo))...) //nolint:gosec // Only generated placeholders are concatenated; chat JIDs and the anchor are bound.
+	return err
+}
+
+// relabelKeyRemovals applies an accepted delete-for-me to earlier local-only
+// copies, including aliases whose message row was already removed.
+func relabelKeyRemovals(ctx context.Context, tx *sql.Tx, keys []mediaRow) error {
+	const chunkSize = 200
+	for start := 0; start < len(keys); start += chunkSize {
+		chunk := keys[start:min(start+chunkSize, len(keys))]
+		values := make([]string, 0, len(chunk))
+		args := make([]any, 0, 2*len(chunk))
+		for _, key := range chunk {
+			values = append(values, "(?,?)")
+			args = append(args, key.ID, key.ChatJID)
+		}
+		statements, _ := ctx.Value(removalStatementCounterKey{}).(*atomic.Int64)
+		countRemovalStatement(statements)
+		if _, err := tx.ExecContext(ctx, `UPDATE message_removals SET path='delete_for_me' WHERE path='local_delete' AND (id, chat_jid) IN (VALUES `+strings.Join(values, ",")+`)`, args...); err != nil { //nolint:gosec // Only generated placeholders are concatenated; IDs and chat JIDs are bound.
+			return err
+		}
+	}
+	return nil
+}
+
 func (store *MessageStore) publishRemovals(audit *removalAudit, path string) {
 	chats := make([]string, 0, len(audit.chats))
 	for chat := range audit.chats {

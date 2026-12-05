@@ -210,8 +210,8 @@ func TestRemovalInfoSkipsSampleAndCountReads(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("removed=%d err=%v", n, err)
 	}
-	if got := statements.Load(); got != 2 {
-		t.Fatalf("audit statements=%d, want INSERT and DELETE only", got)
+	if got := statements.Load(); got != 3 {
+		t.Fatalf("audit statements=%d, want relabel UPDATE, INSERT and DELETE only", got)
 	}
 	var indexes int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='message_removals'`).Scan(&indexes); err != nil || indexes != 2 {
@@ -450,5 +450,82 @@ func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
 		if len(matches) != allowed {
 			t.Errorf("%s: record the removal with recordMessageRemoval or add the site here with a reason (got %d sites, reviewed %d)", file, len(matches), allowed)
 		}
+	}
+}
+
+func TestChatErasureRelabelsEarlierLocalRemovals(t *testing.T) {
+	for _, rollback := range []bool{false, true} {
+		t.Run(fmt.Sprint(rollback), func(t *testing.T) {
+			store := newTestMessageStore(t)
+			chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
+			anchor := time.Now()
+			for _, chat := range chats {
+				for _, id := range []string{"old", "unknown", "newer"} {
+					var at any = dbTime(anchor.Add(-time.Hour))
+					if id == "unknown" {
+						at = nil
+					}
+					if id == "newer" {
+						at = dbTime(anchor.Add(time.Hour))
+					}
+					if _, err := store.db.Exec(`INSERT INTO message_removals VALUES (?, ?, ?, 'local_delete', ?)`, id, chat, dbTime(anchor), at); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			seedMessage(t, store, "live", chats[0], true)
+			if rollback {
+				if _, err := store.db.Exec(`CREATE TRIGGER fail_erasure BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'test rollback'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := store.deleteChatRows(context.Background(), chats, anchor.Add(time.Second), nil)
+			if (err != nil) != rollback {
+				t.Fatalf("rollback=%v error=%v", rollback, err)
+			}
+			for _, chat := range chats {
+				for _, id := range []string{"old", "unknown", "newer"} {
+					want := "chat_delete"
+					if rollback || id == "newer" {
+						want = "local_delete"
+					}
+					var path string
+					if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id=? AND chat_jid=?`, id, chat).Scan(&path); err != nil || path != want {
+						t.Fatalf("%s %s: path=%s want=%s err=%v", chat, id, path, want, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDeleteForMeRelabelsEarlierLocalTwin(t *testing.T) {
+	store := newTestMessageStore(t)
+	chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
+	seedMessage(t, store, "same", chats[0], true)
+	seedMessage(t, store, "other", chats[0], true)
+	for _, id := range []string{"same", "other"} {
+		if err := store.DeleteMessageRow(id, chats[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedMessage(t, store, "same", chats[1], true)
+	_, refs, missing, err := store.deleteForMeRefs(context.Background(), chats, []string{"same"})
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("refs error=%v missing=%v", err, missing)
+	}
+	b := testBridge(t, nil, store, nil)
+	if _, err := b.deleteForMeLocal(context.Background(), refs); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range chats {
+		var path string
+		if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='same' AND chat_jid=?`, chat).Scan(&path); err != nil || path != "delete_for_me" {
+			t.Fatalf("%s: path=%s err=%v", chat, path, err)
+		}
+	}
+	var path string
+	if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='other'`).Scan(&path); err != nil || path != "local_delete" {
+		t.Fatalf("unlisted path=%s err=%v", path, err)
 	}
 }
