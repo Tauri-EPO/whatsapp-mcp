@@ -133,10 +133,13 @@ func TestLIDDependentCallsAcrossRestart(t *testing.T) {
 			if destinationChat && queryCall(t, ms, "CALL").chatJID != pn.String() {
 				t.Fatal("call not rekeyed")
 			}
+			if queryCall(t, ms, "CALL").fromJID != lid.String() {
+				t.Fatal("migration rewrote the wire sender namespace")
+			}
 			meta.CallID = "NEW"
 			b.handleCallOffer(meta, "voice", false)
-			if queryCall(t, ms, "NEW").chatJID != pn.String() {
-				t.Fatal("new call not canonical")
+			if row := queryCall(t, ms, "NEW"); row.chatJID != pn.String() || row.fromJID != lid.String() {
+				t.Fatal("new call lost canonical chat or wire sender", row)
 			}
 		})
 	}

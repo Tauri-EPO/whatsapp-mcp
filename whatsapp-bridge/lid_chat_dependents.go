@@ -118,6 +118,7 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
  (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid)`).Scan(&counts.calls, &counts.receipts, &counts.contacts); err != nil {
 		return counts, err
 	}
+	// from_jid keeps the received wire namespace; only chat_jid becomes canonical.
 	if _, err := tx.Exec(`INSERT INTO calls(call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
  SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
  FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid WHERE true

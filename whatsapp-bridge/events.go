@@ -591,6 +591,7 @@ func (b *Bridge) handleCallOffer(meta types.BasicCallMeta, callType string, isGr
 	client, logger := b.currentClient(), b.Log
 	chatJID := b.callChatJID(meta)
 
+	// from_jid keeps the received wire namespace; chat_jid is the canonical chat.
 	fromJID := ""
 	switch {
 	case !meta.CallCreator.IsEmpty():

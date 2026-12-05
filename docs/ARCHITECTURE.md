@@ -157,6 +157,8 @@ The rule applies to symlinks an operator put there on purpose too. If a chat dir
 
 ## Timestamps in `messages.db`
 
+Call rows retain `from_jid` in the received wire namespace, while `chat_jid` identifies the canonical chat; LID chat migration changes only the chat key.
+
 Every time column the bridge writes — `messages.timestamp`, `messages.deleted_at`, `chats.last_message_time`, `chats.last_read_time`, `calls.timestamp`, `calls.ended_at`, `polls.created_at`, `poll_votes.voted_at`, `group_members.first_seen`, `group_members.last_seen` — holds one spelling:
 
 ```
