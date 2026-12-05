@@ -299,6 +299,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	); err != nil {
 		return fmt.Errorf("failed to ensure idx_messages_sender_server_null: %w", err)
 	}
+	if _, err := db.Exec(lidPollVoterIndex); err != nil {
+		return fmt.Errorf("failed to ensure LID poll voter evidence index: %w", err)
+	}
 	if _, err := db.Exec(groupMembersSchema); err != nil {
 		return fmt.Errorf("failed to ensure group_members table: %w", err)
 	}

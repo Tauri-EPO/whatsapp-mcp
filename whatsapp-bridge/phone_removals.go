@@ -10,13 +10,34 @@ import (
 
 type phoneRemovalKey struct{ kind, chat, id string }
 type ownRemovalEntry struct {
-	expiry, created   time.Time
-	sending, observed bool
+	created             time.Time
+	expected, uncertain removalDeadlines
+	sending, observed   bool
+}
+
+type removalDeadlines []time.Time
+
+func (d removalDeadlines) add(deadline time.Time) removalDeadlines {
+	if len(d) == ownRemovalEchoCap {
+		d = d[1:]
+	}
+	return append(d, deadline)
+}
+
+func (d removalDeadlines) live(now time.Time) removalDeadlines {
+	live := d[:0]
+	for _, deadline := range d {
+		if deadline.After(now) {
+			live = append(live, deadline)
+		}
+	}
+	return live
 }
 
 const ownRemovalTTL = 24 * time.Hour
 const uncertainRemovalTTL = time.Hour
 const ownRemovalCap = 512
+const ownRemovalEchoCap = 8
 
 func (d archiveDeps) sendDeletePatch(ctx context.Context, patch appstate.PatchInfo) error {
 	if d.sendRemoval != nil {
@@ -66,8 +87,12 @@ func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchIn
 
 func (b *Bridge) pruneOwnRemovals(now time.Time) {
 	for k, entry := range b.ownRemovals {
-		if !entry.expiry.After(now) {
+		entry.expected = entry.expected.live(now)
+		entry.uncertain = entry.uncertain.live(now)
+		if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
 			delete(b.ownRemovals, k)
+		} else {
+			b.ownRemovals[k] = entry
 		}
 	}
 }
@@ -85,7 +110,8 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	if b.ownRemovals == nil {
 		b.ownRemovals = make(map[phoneRemovalKey]ownRemovalEntry)
 	}
-	if len(b.ownRemovals) >= ownRemovalCap {
+	entry, exists := b.ownRemovals[key]
+	if !exists && len(b.ownRemovals) >= ownRemovalCap {
 		var oldest phoneRemovalKey
 		var oldestCreated time.Time
 		for k, entry := range b.ownRemovals {
@@ -95,7 +121,12 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 		}
 		delete(b.ownRemovals, oldest)
 	}
-	b.ownRemovals[key] = ownRemovalEntry{expiry: now.Add(ownRemovalTTL), created: now, sending: sending}
+	if !exists {
+		entry.created = now
+	}
+	entry.expected = entry.expected.add(now.Add(ownRemovalTTL))
+	entry.sending, entry.observed = sending, false
+	b.ownRemovals[key] = entry
 }
 
 func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bool {
@@ -107,41 +138,82 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 		return false
 	}
 	if replay {
-		delete(b.ownRemovals, key)
+		if entry.sending {
+			// Reconcile settled patches, retaining the current send's reservation.
+			if !entry.observed && len(entry.expected) > 0 {
+				entry.expected = entry.expected[len(entry.expected)-1:]
+			} else {
+				entry.expected = nil
+			}
+			entry.uncertain = nil
+			b.ownRemovals[key] = entry
+		} else {
+			delete(b.ownRemovals, key)
+		}
 		return true
 	}
-	if entry.sending {
-		if entry.observed {
-			return false
+	uncertain := false
+	switch {
+	case len(entry.expected) > 0:
+		entry.expected = entry.expected[1:]
+		if entry.sending && len(entry.expected) == 0 {
+			entry.observed = true
 		}
-		entry.observed = true
-		b.ownRemovals[key] = entry
-	} else {
-		delete(b.ownRemovals, key)
+	case len(entry.uncertain) > 0:
+		entry.uncertain = entry.uncertain[1:]
+		uncertain = true
+	default:
+		return false
 	}
-	return true
+	if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
+		delete(b.ownRemovals, key)
+	} else {
+		b.ownRemovals[key] = entry
+	}
+	if uncertain {
+		chat, _ := types.ParseJID(key.chat)
+		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain")
+	}
+	return true // accepted echoes are suppressed; uncertain observations are published above
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
-	mayHaveApplied := !appStateDefinitelyNotApplied(sendErr)
 	b.ownRemovalMu.Lock()
+	b.pruneOwnRemovals(time.Now())
 	entry, found := b.ownRemovals[key]
-	if !mayHaveApplied || entry.observed {
-		delete(b.ownRemovals, key)
-	} else if found {
-		entry.sending = false
-		if !appStateAccepted(sendErr) {
-			entry.expiry = time.Now().Add(uncertainRemovalTTL)
+	if !found {
+		b.ownRemovalMu.Unlock()
+		return
+	}
+	observed := entry.observed
+	if appStateAccepted(sendErr) {
+		// An accepted idempotent retry supersedes the earlier unknown attempt.
+		entry.uncertain = nil
+	} else if !observed {
+		if len(entry.expected) > 0 {
+			entry.expected = entry.expected[:len(entry.expected)-1]
 		}
+		if !appStateDefinitelyNotApplied(sendErr) {
+			entry.uncertain = entry.uncertain.add(time.Now().Add(uncertainRemovalTTL))
+		}
+	}
+	entry.sending, entry.observed = false, false
+	if len(entry.expected) == 0 && len(entry.uncertain) == 0 {
+		delete(b.ownRemovals, key)
+	} else {
 		b.ownRemovals[key] = entry
 	}
 	b.ownRemovalMu.Unlock()
 	// A conflicting phone mutation can arrive while a refused patch is sending.
 	// Without confirmed acceptance, publish the deferred observation once: a
 	// removal was observed even though its origin cannot be proved.
-	if !appStateAccepted(sendErr) && found && entry.observed {
+	if !appStateAccepted(sendErr) && observed {
 		chat, _ := types.ParseJID(key.chat)
-		b.recordPhoneRemoval(key.kind, chat, key.id, false)
+		origin := "phone"
+		if !appStateDefinitelyNotApplied(sendErr) {
+			origin = "uncertain"
+		}
+		b.logPhoneRemoval(key.kind, chat, key.id, origin)
 	}
 }
 
@@ -164,10 +236,14 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
 		return
 	}
+	b.logPhoneRemoval(kind, chat, id, "phone")
+}
+
+func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string) {
 	if kind == "delete_for_me" {
-		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s", kind, chat, id)
+		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
 	} else {
-		b.Log.Infof("Phone removal: kind=%s chat=%s", kind, chat)
+		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s", kind, chat, origin)
 	}
 	if b.metrics != nil {
 		switch kind {

@@ -633,11 +633,11 @@ func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mutate the session file on its own bounded handle; no pooled ATTACH state.
-	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444' WHERE lid='111'; INSERT INTO whatsmeow_lid_map VALUES ('333','222')`)
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444' WHERE lid='111'; INSERT INTO whatsmeow_lid_map VALUES ('333','5511999999999')`)
 	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
 		t.Fatal(err)
 	}
-	if queryMessageCount(ms, "111@lid") != 1 || queryMessageCount(ms, "444@s.whatsapp.net") != 0 || queryMessageCount(ms, "222@s.whatsapp.net") != 2 {
+	if queryMessageCount(ms, "111@lid") != 1 || queryMessageCount(ms, "444@s.whatsapp.net") != 0 || queryMessageCount(ms, "222@s.whatsapp.net") != 1 || queryMessageCount(ms, "5511999999999@s.whatsapp.net") != 1 {
 		t.Fatal("changed mapping moved rows or blocked another chat")
 	}
 	if strings.Count(log.String(), "[WARN]") != 1 || !strings.Contains(log.String(), "mapping changed") || strings.Contains(log.String(), "444@s.whatsapp.net") {

@@ -27,8 +27,46 @@ func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
 	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "outcome is unknown") || strings.Contains(rec.Body.String(), "safe to retry") {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
-	if !b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(30*time.Minute), false) {
-		t.Fatal("uncertain disconnect discarded echo key")
+	if !b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(30*time.Minute), false) || b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("uncertain disconnect observation not published")
+	}
+}
+
+func TestOwnRemovalMultipleEchoesAndUncertainObservation(t *testing.T) {
+	for _, uncertain := range []bool{false, true} {
+		t.Run(fmt.Sprint(uncertain), func(t *testing.T) {
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+			chat := types.NewJID("222", types.DefaultUserServer)
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if uncertain {
+					return context.DeadlineExceeded
+				}
+				return nil
+			}
+			patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+			for range 2 {
+				_ = b.sendRemovalAppState(context.Background(), patch)
+			}
+			for range 2 {
+				b.recordPhoneRemoval("delete_chat", chat, "", false)
+			}
+			want := int64(0)
+			if uncertain {
+				want = 2
+			}
+			if b.metrics.phoneDeleteChat.Load() != want || strings.Count(log.String(), "[INFO]") != int(want) {
+				t.Fatal(log.String(), b.metrics.phoneDeleteChat.Load())
+			}
+			if uncertain && !strings.Contains(log.String(), "origin=uncertain") {
+				t.Fatal("missing uncertainty note", log.String())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if b.metrics.phoneDeleteChat.Load() != want+1 {
+				t.Fatal("echo count retained after consumption")
+			}
+		})
 	}
 }
 
@@ -49,6 +87,126 @@ func TestOwnRemovalKeysClearedAcrossSessions(t *testing.T) {
 				t.Fatal("previous session swallowed a phone removal")
 			}
 		})
+	}
+}
+
+func TestOwnRemovalAcceptedRetrySupersedesUncertain(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprint(early), func(t *testing.T) {
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+			chat := types.NewJID("222", types.DefaultUserServer)
+			b.Connected = func() bool { return true }
+			patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
+			_ = b.sendRemovalAppState(context.Background(), patch)
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if early {
+					b.recordPhoneRemoval("delete_chat", chat, "", false)
+				}
+				return nil
+			}
+			if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+				t.Fatal(err)
+			}
+			if !early {
+				b.recordPhoneRemoval("delete_chat", chat, "", false)
+			}
+			if b.metrics.phoneDeleteChat.Load() != 0 || strings.Contains(log.String(), "[INFO]") {
+				t.Fatal("own retry echo counted", log.String())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if b.metrics.phoneDeleteChat.Load() != 1 {
+				t.Fatal("superseded uncertain key hid real removal")
+			}
+		})
+	}
+}
+
+func TestOwnRemovalMixedOutcomesAndReplayCounts(t *testing.T) {
+	for _, second := range []string{"uncertain", "rejected", "replay"} {
+		t.Run(second, func(t *testing.T) {
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+			chat := types.NewJID("222", types.DefaultUserServer)
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error { return nil }
+			patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+			_ = b.sendRemovalAppState(context.Background(), patch)
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if second == "uncertain" {
+					return context.DeadlineExceeded
+				}
+				if second == "rejected" {
+					return whatsmeow.ErrAppStateUpdate
+				}
+				return nil
+			}
+			_ = b.sendRemovalAppState(context.Background(), patch)
+			if second == "replay" {
+				b.recordPhoneRemoval("delete_chat", chat, "", true)
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			want := int64(0)
+			if second == "replay" {
+				want = 1
+			} // a full snapshot reconciles the whole key
+			if second == "uncertain" {
+				want = 1
+				b.recordPhoneRemoval("delete_chat", chat, "", false)
+			}
+			if b.metrics.phoneDeleteChat.Load() != want {
+				t.Fatal("wrong mixed echo count", b.metrics.phoneDeleteChat.Load())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if b.metrics.phoneDeleteChat.Load() != want+1 {
+				t.Fatal("consumed key suppressed another event")
+			}
+		})
+	}
+}
+
+func TestOwnRemovalFullSyncReconcilesPendingEchoes(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		return fmt.Errorf("failed to fetch app state after sending update: test confirmation failure")
+	}
+	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+	for range 2 {
+		_ = b.sendRemovalAppState(context.Background(), patch)
+	}
+	b.recordPhoneRemoval("delete_chat", chat, "", true)
+	b.recordPhoneRemoval("delete_chat", chat, "", false)
+	if b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("snapshot left stale expectations")
+	}
+}
+
+func TestOwnRemovalDeadlinesAreIndependentAndBounded(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	key := phoneRemovalKey{"delete_chat", "222@s.whatsapp.net", ""}
+	now := time.Now()
+	b.rememberOwnRemoval(key, now, false)
+	b.rememberOwnRemoval(key, now.Add(23*time.Hour), false)
+	probe := now.Add(25 * time.Hour)
+	if !b.removalEcho(key, probe, false) || b.removalEcho(key, probe, false) {
+		t.Fatal("later send renewed an old deadline")
+	}
+	for i := range ownRemovalEchoCap + 2 {
+		b.rememberOwnRemoval(key, probe.Add(time.Duration(i)*time.Nanosecond), false)
+	}
+	entry := b.ownRemovals[key]
+	if len(entry.expected) != ownRemovalEchoCap || !entry.expected[0].Equal(probe.Add(2*time.Nanosecond+ownRemovalTTL)) {
+		t.Fatal("expectations not capped in order", entry.expected)
+	}
+	for range ownRemovalEchoCap {
+		if !b.removalEcho(key, probe.Add(time.Second), false) {
+			t.Fatal("live echo not suppressed")
+		}
+	}
+	if b.removalEcho(key, probe.Add(time.Second), false) {
+		t.Fatal("extra expectation retained")
 	}
 }
 
@@ -210,12 +368,16 @@ func TestPhoneRemovalUnknownOutcomeReconcilesObservation(t *testing.T) {
 			if !early {
 				b.recordPhoneRemoval("delete_chat", chat, "", false)
 			}
-			want := int64(0)
-			if early {
-				want = 1
-			}
+			want := int64(1) // both an in-flight and a later uncertain observation count
 			if b.metrics.phoneDeleteChat.Load() != want || int64(strings.Count(log.String(), "[INFO]")) != want {
 				t.Fatal("deferred observation lost or counted twice", log.String())
+			}
+			if strings.Count(log.String(), "origin=uncertain") != 1 || strings.Contains(log.String(), "[DEBUG]") {
+				t.Fatal("uncertainty absent from the INFO line or logged twice", log.String())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if strings.Count(log.String(), "origin=phone") != 1 || b.metrics.phoneDeleteChat.Load() != 2 {
+				t.Fatal("ordinary phone origin missing", log.String())
 			}
 			if early && b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, time.Now(), false) {
 				t.Fatal("observed uncertain key retained")
@@ -312,9 +474,49 @@ func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
 		b.Connected = func() bool { return true }
 		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
 		_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
-		if got := b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(probe.after), false); got != probe.want {
+		b.ownRemovalMu.Lock()
+		b.pruneOwnRemovals(before.Add(probe.after))
+		_, got := b.ownRemovals[phoneRemovalKey{"delete_chat", chat.String(), ""}]
+		b.ownRemovalMu.Unlock()
+		if got != probe.want {
 			t.Fatal("wrong uncertain expiry", probe.after, got)
 		}
+	}
+}
+
+func TestOwnRemovalUncertainDeadlinesIndependentAndBounded(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	key := phoneRemovalKey{"delete_chat", "222@s.whatsapp.net", ""}
+	now := time.Now()
+	oldDeadline := now.Add(10 * time.Minute)
+	// An older unknown attempt has ten minutes left when a new one is sent.
+	b.ownRemovals = map[phoneRemovalKey]ownRemovalEntry{key: {created: now.Add(-50 * time.Minute), uncertain: removalDeadlines{oldDeadline}}}
+	b.rememberOwnRemoval(key, now, true)
+	b.finishOwnRemoval(key, context.DeadlineExceeded)
+	if entry := b.ownRemovals[key]; len(entry.uncertain) != 2 || !entry.uncertain[0].Equal(oldDeadline) {
+		t.Fatal("new uncertainty renewed the old attempt", entry)
+	}
+	if !b.removalEcho(key, now.Add(20*time.Minute), false) || b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("unexpired uncertainty was not observed")
+	}
+	if b.removalEcho(key, now.Add(20*time.Minute), false) || len(b.ownRemovals) != 0 {
+		t.Fatal("expired older attempt survived the new send")
+	}
+	for range ownRemovalEchoCap + 2 {
+		b.rememberOwnRemoval(key, time.Now(), true)
+		b.finishOwnRemoval(key, context.DeadlineExceeded)
+	}
+	if len(b.ownRemovals[key].uncertain) != ownRemovalEchoCap {
+		t.Fatal("unknown attempts are not capped")
+	}
+	for range ownRemovalEchoCap {
+		if !b.removalEcho(key, time.Now(), false) {
+			t.Fatal("unknown attempt disappeared")
+		}
+	}
+	if b.removalEcho(key, time.Now(), false) || b.metrics.phoneDeleteChat.Load() != 1+ownRemovalEchoCap {
+		t.Fatal("unknown attempt cap retained extra observations")
 	}
 }
 
@@ -369,9 +571,43 @@ func TestOwnRemovalFullSyncReplayConsumesKey(t *testing.T) {
 			t.Fatal("replay counted")
 		}
 		b.recordPhoneRemoval("delete_chat", lid, "", false)
+		if duringSend {
+			if b.metrics.phoneDeleteChat.Load() != 0 {
+				t.Fatal("replay discarded the in-flight send reservation")
+			}
+			b.recordPhoneRemoval("delete_chat", lid, "", false)
+		}
 		if b.metrics.phoneDeleteChat.Load() != 1 {
 			t.Fatal("replay left a key that swallowed the phone event", duringSend)
 		}
+	}
+}
+
+func TestOwnRemovalReplayDuringSendClearsOnlySettledEchoes(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error { return nil }
+	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+	for range 2 {
+		if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		b.recordPhoneRemoval("delete_chat", chat, "", true)
+		return nil
+	}
+	if err := b.sendRemovalAppState(context.Background(), patch); err != nil {
+		t.Fatal(err)
+	}
+	b.recordPhoneRemoval("delete_chat", chat, "", false)
+	if b.metrics.phoneDeleteChat.Load() != 0 {
+		t.Fatal("in-flight own echo counted")
+	}
+	b.recordPhoneRemoval("delete_chat", chat, "", false)
+	if b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("settled expectations survived replay")
 	}
 }
 

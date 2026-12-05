@@ -178,6 +178,9 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 	if _, err := db.Exec(pendingEditsSchema); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(lidPollVoterIndex); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(pollsSchema); err != nil {
 		t.Fatalf("failed to create poll tables: %v", err)
 	}

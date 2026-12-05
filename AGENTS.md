@@ -141,6 +141,7 @@ whatsapp-mcp/
 │   ├── block.go                # /api/block, /api/blocklist: UpdateBlocklist / GetBlocklist, user JIDs only
 │   ├── store.go                # MessageStore: schema, migrations, message/chat/call queries
 │   ├── lid_chat_migration.go   # legacy LID chat merge and persisted mapping guard
+│   ├── lid_chat_dependents.go  # dependent poll/vote/call rekeys with archive evidence
 │   ├── umask_unix.go           # startup-only POSIX owner-only creation mask
 │   ├── umask_other.go          # creation-mask no-op on non-POSIX systems
 │   ├── store_dir.go            # storeDir/storePath: WHATSAPP_STORE_DIR resolution; DSN options, connection-pool bounds (boundPool) and openMessagesDB, the one messages.db writer handle

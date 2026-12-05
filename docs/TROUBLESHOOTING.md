@@ -82,6 +82,49 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
 ## LID migration collisions and phone removals
 
+Startup moves poll definitions and votes with migrated messages. It also
+recovers old LID-keyed poll rows only when the destination archive holds that
+poll's message. The phone definition wins a collision; votes use resolved bare
+voter identities and the latest vote; an equal-time undecodable archived copy
+cannot erase a decoded selection during migration. Live votes retain the
+existing last-arrival rule within the same stored second, including reporting
+a newer undecodable event. No auxiliary
+row creates a conversation. Calls use the resolved
+phone chat for new offers; lifecycle updates also find an old LID-keyed offer
+after a restart. Old call rows move only when a destination chat already exists.
+Dependent recovery probes both Brazilian mobile spellings, reusing the existing
+destination chat or poll-message spelling; an exact match wins if both exist.
+The Go ninth-digit helper prepares alternates only for dependent-row candidates.
+On a collision, call outcomes rank `in_progress` below inferred `missed`, then
+observed `rejected` / `answered` / `ended`. The better-known outcome carries its
+end time, duration and reason; equal-rank destinations keep their state.
+Re-delivered offers reuse a row under the raw or verified twin chat rather
+than creating another row under the resolved phone chat.
+Canonical and raw call writes precede the optional twin lookup. If that lookup
+fails, the canonical offer is still inserted and lifecycle writes still persist;
+the failed alias leg gets its own WARN while the normal call INFO remains.
+It does not count as a lost row; the next event retries the alias. A temporary
+duplicate under an old LID spelling merges at startup.
+Label associations retain their source namespace and removal tombstones;
+readers take the latest action across permitted twins.
+The two-minute nonoriginal-receipt cache moves with a current chat migration
+without extending its expiry, and durable send-budget contact keys move too.
+Older leftover receipt keys expire normally; leftover send-budget keys still
+participate in the existing twin lookup.
+Bare vote identities are rewritten only with a matching LID-authored poll-vote
+pointer, or when the voter is the peer's own LID user in that person's direct
+chat under either LID or phone spelling; explicit `@lid` voters already name their namespace. A pointer
+already rewritten to the mapped phone author is additional evidence only when
+no phone-namespace pointer for that poll/chat is authored by the bare voter
+itself. A legacy pointer with a NULL sender namespace is also evidence under
+that exclusion, so recovery finishes before the sender pass in one startup.
+Guarded LIDs and known phone users are never rewritten. A bare legacy voter without namespace evidence is left
+alone, because undecodable votes need not have a pointer message.
+After committing dependent changes, `LID dependent migration complete` reports
+counts for `polls`, `poll_votes`, `calls`, `receipt_nonoriginals` and
+`send_contacts`: source rows rekeyed or collapsed into an existing destination.
+Recovery without a chat move reports these counts instead of `nothing to migrate`.
+
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`
 (those collisions that filled missing fields, kept a newer edit or preserved
@@ -109,6 +152,18 @@ others. Its rows remain readable using the LID chat JID.
 Brazilian mobile spellings with or without the ninth digit denote the same
 number: they do not trigger this guard, and the recorded pair adopts the
 current spelling without changing its original migration timestamp.
+The guard also refuses a new LID whose phone number is recorded for a different
+LID, including the equivalent Brazilian ninth-digit spelling. This can mean the
+number was reassigned to a different account. The warning names only the LID;
+its chat and sender rows stay in their original namespace for operator review.
+This warning says `phone number recorded for another LID`, distinguishing it
+from the original `mapping changed` warning for a changed own binding.
+A LID whose own recorded phone still matches its current mapping (including
+the ninth-digit spelling) is exempt from that reverse conflict. A changed own
+mapping still triggers the original guard, regardless of ledger row order.
+For that reverse conflict, review the older LID's binding and the destination
+archive before changing any ledger record: a reused number alone is not proof
+that the two accounts belong in one archived conversation.
 The guard cannot verify migrations performed by older releases: records are
 created only when this code migrates a LID chat. Earlier migrated pairs have
 no record and are not protected; the first migration after upgrade records
@@ -145,19 +200,27 @@ message ID, so a bulk deletion does not flood INFO. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
-are ignored. Matching own-deletion keys are consumed by full-sync replays too,
-using a silent local identity lookup, so they cannot suppress a later phone
-action. Echoes of this bridge's accepted or uncertain deletion patches are
-suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting
-the oldest when full. Accepted patches retain keys until consumed, with a
-24-hour safety expiry; unknown outcomes expire after one hour. An SDK
+are ignored. Full-sync replays clear settled expectations for the matching
+own-deletion key, retaining any patch still being sent. They use a silent local
+identity lookup. Echoes of accepted bridge deletions are suppressed one per accepted
+patch, including repeated deletions with the same key. The cache holds at most
+512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
+expectations each have their own 24-hour deadline, with at most eight per key;
+later sends never extend earlier deadlines. A live echo consumes the oldest
+unexpired expectation. Unknown outcomes also have independent deadlines, one
+hour each and at most eight per key; newer attempts never extend older ones.
+A matching event after an unknown outcome is logged and counted as a removal
+with `origin=uncertain` on the log line: it may be the bridge's own deletion.
+Other observed removals carry `origin=phone`. The counter has no origin label.
+An SDK
 disconnection returned by SendAppState is an unknown outcome, not proof of
 rejection. A disconnected check inside the writer immediately before the SDK
 call is definite: HTTP 503, not applied, safe to retry; no echo key is retained.
 Identifiable SDK pre-send version/key/encoding failures release keys immediately.
 If a removal was already observed while the send was in flight and its outcome
-remains uncertain, it is counted once and the key is dropped. A bridge restart
-loses this in-memory cache, so a delayed echo may then count as a phone removal.
+remains uncertain, it is counted once and that expected echo is consumed. A
+bridge restart, logout or client replacement clears this in-memory cache, so
+a delayed echo may then count as a phone removal.
 Mirroring phone deletions into archive rows remains an undecided product policy.
 
 ## Rolling back the media-length migration
