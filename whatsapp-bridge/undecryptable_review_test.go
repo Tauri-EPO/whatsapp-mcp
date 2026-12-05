@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -294,5 +295,110 @@ func TestUndecryptableLimitCountsJobOnce(t *testing.T) {
 	}
 	if !strings.Contains(b.renderMetrics(), `result="expired"} 0`) {
 		t.Fatal("missing expired zero series")
+	}
+}
+
+func TestUndecryptableFIFOAndSentMemory(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	b.sessionReady = func() bool { return true }
+	b.UndecryptableDelay = time.Hour
+	waiting := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	b.undecryptableWait = func(ctx context.Context, _ time.Duration, _ <-chan struct{}) bool {
+		select {
+		case waiting <- struct{}{}:
+		case <-ctx.Done():
+			return false
+		}
+		select {
+		case <-resume:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	sent := make(chan string, 2)
+	b.UnavailableRequest = func(_ context.Context, info types.MessageInfo) error { sent <- info.ID; return nil }
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	for _, id := range []string{"old", "new"} {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat, Sender: chat}, ID: id, Timestamp: time.Now()}})
+	}
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker not waiting")
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	for key, job := range r.jobs {
+		job.ready = time.Now().Add(-time.Hour)
+		job.queued = time.Unix(1, 0)
+		if job.info.ID == "new" {
+			job.queued = time.Unix(2, 0)
+		}
+		r.jobs[key] = job
+	}
+	r.mu.Unlock()
+	resume <- struct{}{}
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker not settled")
+	}
+	for _, want := range []string{"old", "new"} {
+		select {
+		case got := <-sent:
+			if got != want {
+				t.Fatal("pending jobs not FIFO", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("queued send missing")
+		}
+	}
+	r.mu.Lock()
+	pending, remembered := len(r.jobs), len(r.seen)
+	r.mu.Unlock()
+	if pending != 0 || remembered != 2 {
+		t.Fatal(pending, remembered)
+	}
+	b.queueUndecryptableRequest(types.MessageInfo{ID: "old"}, chat.String())
+	r.mu.Lock()
+	pending = len(r.jobs)
+	r.mu.Unlock()
+	if pending != 0 {
+		t.Fatal("sent ID requested twice")
+	}
+}
+
+func TestUndecryptableRestoreNewestCapacity(t *testing.T) {
+	ms := newTestMessageStore(t)
+	chat := "5511999999999@s.whatsapp.net"
+	seedChats(t, ms, chat)
+	now := time.Now()
+	if err := ms.Batch(func(batch *messageBatch) error {
+		for i := range undecryptableRequestCapacity + 4 {
+			if err := batch.StoreMessage(storedMessage{ID: fmt.Sprintf("restore-%03d", i), ChatJID: chat, MediaType: "undecryptable", Timestamp: now.Add(-time.Duration(i) * time.Second)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))
+	b.UndecryptableDelay = time.Hour
+	b.undecryptableWait = func(ctx context.Context, _ time.Duration, _ <-chan struct{}) bool { <-ctx.Done(); return false }
+	b.loadUndecryptableMarkers()
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.jobs) != undecryptableRequestCapacity {
+		t.Fatal(len(r.jobs))
+	}
+	if _, old := r.jobs[chat+"\x00restore-259"]; old {
+		t.Fatal("restore preferred older marker")
+	}
+	if _, newest := r.jobs[chat+"\x00restore-000"]; !newest {
+		t.Fatal("newest marker omitted")
 	}
 }

@@ -686,29 +686,37 @@ also want to delete the local message archive.
 
 For a suspected gap, inspect `coverage` and `list_messages`: rows with
 `media_type: "undecryptable"` and empty content record an unreadable delivery.
-`coverage.undecryptable` (also in each `by_chat` item) distinguishes these rows
-from readable history; their timestamps count as activity in gap detection.
-The content-free WARN line names the canonical chat, ID, sender and failure flags.
+`coverage.undecryptable` (also per `by_chat` item) distinguishes these rows from
+readable history. Their timestamps count as activity for gap detection, but
+markers never advance `list_chats` ordering or a chat last-message time.
+Anonymous chats created only for markers are removed when the markers decode
+to control stanzas, provided no normal chat write, metadata, call or message
+has claimed the chat.
+
+The content-free WARN names the canonical chat, ID, sender and failure flags.
 `whatsapp_bridge_undecryptable_total{reason}` separates `unavailable`,
 `unavailable_view_once`, `decrypt_failed` and `decrypt_failed_hidden`.
-`whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent`, `failed`
-`rate_limited` and `dropped` phone requests. Hidden failures have no marker or request.
-For visible failures other than view-once unavailability the bridge waits 30 seconds, then asks a connected phone
-only if the marker remains, within the chat allow-list and a burst of five,
-refilling at twenty requests per hour. An unavailable stanza may already have triggered a whatsmeow phone request;
-the bounded delayed request can ask again if its marker remains. Missing group
-sender keys also set IsUnavailable without that initial phone request. Offline and rate-limited requests remain in a bounded queue for up to four
-hours; one worker retries as connection and tokens return. A full 256-entry
-queue/deduplication set increments dropped. This upkeep also runs in read-only mode.
+Status feeds, broadcast lists, newsletters, peer stanzas and hidden failures
+get diagnostics only; markers and requests cover user chats and groups.
+
+After 30 seconds for sender retries, an eligible marker enters a bounded phone
+recovery queue, subject to the chat allow-list at admission and execution.
+Only a connected, logged-in session sends requests. A visible unavailable
+stanza may already have triggered a whatsmeow phone request; the delayed
+fallback can ask again if its marker remains. Missing group sender keys also
+set IsUnavailable without that initial request. View-once unavailability is
+excluded, including after a restart.
+
+One worker retries pending jobs oldest first for up to four hours, with a
+20/hour token bucket and burst five. Authenticated startup and reconnect load
+eligible markers from the last 24 hours, newest first up to the 256 pending
+slots. Sent IDs are remembered in a separate bounded, expiring set; healed
+jobs free pending slots. This session upkeep also runs in read-only mode.
+
+`whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
+`failed` attempts (which spend their token), `rate_limited` once per waiting job,
+`dropped` capacity refusals and `expired` pending jobs.
 
 In chats with disappearing messages, once the phone timer deletes a message,
 neither a resend request nor `request_history` can recover it. Check the phone
 promptly when a marker appears.
-
-Recovery metrics count `rate_limited` once per waiting job, `failed` per failed
-send attempt (the attempt spends its token), `dropped` per capacity refusal, and
-`expired` once when pending work ages out. Authenticated connections restore
-eligible markers from the last 24 hours, newest first up to pending capacity.
-Sent IDs are remembered separately; healed jobs free their pending slots.
-Markers cover user chats and groups only, and never move chat activity time.
-Status posts, broadcast lists and newsletters retain log/metric diagnostics only.
