@@ -233,7 +233,7 @@ type undecryptableRequest struct {
 	info                           types.MessageInfo
 	chat                           string
 	ready, expires, queued, sentAt time.Time
-	limited                        bool
+	limited, policy                bool
 }
 
 const (
@@ -248,6 +248,10 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 func (b *Bridge) enqueueUndecryptable(info types.MessageInfo, chat string, countDrop bool) {
 	canonical, err := types.ParseJID(chat)
 	if err != nil || !undecryptableConversation(canonical) || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) {
+		return
+	}
+	if !b.undecryptablePolicyAllowed() {
+		b.metrics.undecryptableRequests[5].Add(1)
 		return
 	}
 	r := &b.undecryptableRequests
@@ -365,9 +369,31 @@ func (b *Bridge) undecryptableReady() bool {
 	client := b.currentClient()
 	return client != nil && client.IsConnected() && client.IsLoggedIn()
 }
+
+func (b *Bridge) undecryptablePolicyAllowed() bool {
+	if b.ReadOnly.enabled || !b.Tools.allowsTool("request_history") {
+		return false
+	}
+	if b.RuntimeDefaults == nil {
+		return true
+	}
+	snapshot, err := b.settingsSnapshot(b.ctx)
+	if err != nil {
+		b.Log.Warnf("Undecryptable recovery policy lookup failed: %v", err)
+		return false
+	}
+	return snapshot.policy.allowsTool("request_history")
+}
 func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	if !job.sentAt.IsZero() {
 		return b.recordUndecryptableRequest(job)
+	}
+	if !b.undecryptablePolicyAllowed() {
+		if !job.policy {
+			job.policy = true
+			b.metrics.undecryptableRequests[5].Add(1)
+		}
+		return true
 	}
 	chat, err := types.ParseJID(job.chat)
 	if err != nil || b.ctx.Err() != nil || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), chat, job.info.Chat) {

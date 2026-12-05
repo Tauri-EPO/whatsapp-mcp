@@ -494,13 +494,80 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 			t.Fatal(reason)
 		}
 	}
-	for _, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired"} {
+	for _, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired", "policy"} {
 		if !strings.Contains(metrics, fmt.Sprintf("whatsapp_bridge_undecryptable_rerequests_total{result=%q} 0", result)) {
 			t.Fatal(result)
 		}
 	}
 	if strings.Index(metrics, `whatsapp_bridge_undecryptable_total{reason="decrypt_failed_hidden"}`) > strings.Index(metrics, "# HELP whatsapp_bridge_undecryptable_rerequests_total") {
 		t.Fatal("interleaved metric families")
+	}
+}
+
+func TestUndecryptableRecoveryPolicy(t *testing.T) {
+	for _, mode := range []string{"read-only", "deploy-deny", "deploy-allow", "runtime-deny", "runtime-allow"} {
+		for _, admission := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/admission=%t", mode, admission), func(t *testing.T) {
+				var b *Bridge
+				if strings.HasPrefix(mode, "runtime") {
+					b = newSettingsBridge(t)
+					b.UndecryptableDelay = time.Hour
+				} else {
+					b, _ = unreadableBridge(t, &mockLIDStore{})
+				}
+				deny := func() {
+					switch mode {
+					case "read-only":
+						b.ReadOnly.enabled = true
+					case "deploy-deny":
+						b.Tools = toolPolicy{deny: map[string]bool{"request_history": true}}
+					case "deploy-allow":
+						b.Tools = toolPolicy{allow: map[string]bool{"send_message": true}}
+					case "runtime-deny", "runtime-allow":
+						body := `{"tools.deny":["request_history"]}`
+						if mode == "runtime-allow" {
+							body = `{"tools.allow":["send_message"]}`
+						}
+						if status, _ := settingsRequest(t, settingsServer(t, b), "PATCH", body); status != http.StatusOK {
+							t.Fatal(status)
+						}
+					}
+				}
+				if admission {
+					deny()
+				}
+				chat := types.NewJID("5511999999999", types.DefaultUserServer)
+				info := unreadableInfo("policy", chat, time.Now())
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+				if unreadableCount(t, b.Store) != 1 || b.metrics.undecryptable[2].Load() != 1 {
+					t.Fatal("policy hid delivery evidence")
+				}
+				r := &b.undecryptableRequests
+				r.mu.Lock()
+				queued := len(r.jobs)
+				r.mu.Unlock()
+				if admission {
+					if queued != 0 || b.metrics.undecryptableRequests[5].Load() != 1 {
+						t.Fatal("policy took a queue slot", queued)
+					}
+				} else {
+					if queued != 1 {
+						t.Fatal("allowed job not queued")
+					}
+					deny()
+					b.UnavailableRequest = func(context.Context, types.MessageInfo) error { t.Fatal("policy-denied request sent"); return nil }
+					b.sessionReady = func() bool { return true }
+					job := undecryptableRequest{info: info, chat: chat.String()}
+					if !b.requestUndecryptable(&job) || !b.requestUndecryptable(&job) || b.metrics.undecryptableRequests[5].Load() != 1 {
+						t.Fatal("policy did not settle once")
+					}
+				}
+				var stamp any
+				if err := b.Store.db.QueryRow(`SELECT requested_at FROM undecryptable_messages`).Scan(&stamp); err != nil || stamp != nil {
+					t.Fatal(stamp, err)
+				}
+			})
+		}
 	}
 }
 

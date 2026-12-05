@@ -18,7 +18,7 @@ const metricsEnv = "WHATSAPP_METRICS"
 
 type metricsRegistry struct {
 	undecryptable         [4]atomic.Int64
-	undecryptableRequests [5]atomic.Int64
+	undecryptableRequests [6]atomic.Int64
 
 	messagesStored     atomic.Int64
 	sessionKeepalives  atomic.Int64
@@ -88,7 +88,7 @@ func (b *Bridge) renderMetrics() string {
 		out = append(out, fmt.Sprintf("whatsapp_bridge_undecryptable_total{reason=%q} %d", reason, m.undecryptable[i].Load()))
 	}
 	out = append(out, "# HELP whatsapp_bridge_undecryptable_rerequests_total Bounded phone recovery attempts.", "# TYPE whatsapp_bridge_undecryptable_rerequests_total counter")
-	for i, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired"} {
+	for i, result := range []string{"sent", "failed", "rate_limited", "dropped", "expired", "policy"} {
 		out = append(out, fmt.Sprintf("whatsapp_bridge_undecryptable_rerequests_total{result=%q} %d", result, m.undecryptableRequests[i].Load()))
 	}
 	add := func(name, help, kind string, value string) {
