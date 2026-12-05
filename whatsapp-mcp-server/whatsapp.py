@@ -6332,10 +6332,12 @@ def _removal_identities(
                 with closing(_connect_whatsmeow_db()) as mapping:
                     for column, users in (("pn", phones), ("lid", lids)):
                         for chunk in _in_chunks(users):
-                            pairs.extend(mapping.execute(
-                                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE {column} IN ({_placeholders(chunk)})",  # nosec B608 # column is the fixed pn/lid pair above; all namespace-specific users are bound
-                                chunk,
-                            ).fetchall())
+                            pairs.extend(
+                                mapping.execute(
+                                    f"SELECT lid, pn FROM whatsmeow_lid_map WHERE {column} IN ({_placeholders(chunk)})",  # nosec B608 # column is the fixed pn/lid pair above; all namespace-specific users are bound
+                                    chunk,
+                                ).fetchall()
+                            )
             except sqlite3.Error as exc:
                 logger.debug("coverage: removal LID mapping unavailable: %s", exc)
         for jid in pending:

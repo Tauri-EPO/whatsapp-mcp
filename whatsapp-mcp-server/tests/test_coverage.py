@@ -709,16 +709,26 @@ def test_removal_identity_restoration_matrix(identity_archive, removed_chat, liv
 
 def test_removal_identity_survives_evicted_name_cache(identity_archive, monkeypatch):
     get = whatsapp._cache_get
+
     def evicted(kind, key):
         return (False, None) if kind == "pn_to_lid" else get(kind, key)
+
     monkeypatch.setattr(whatsapp, "_cache_get", evicted)
     with identity_archive.messages() as conn:
-        conn.execute("INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')", (IDENTITY_SPELLINGS[0],))
-        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (IDENTITY_SPELLINGS[2],))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (IDENTITY_SPELLINGS[0],),
+        )
+        conn.execute(
+            "INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (IDENTITY_SPELLINGS[2],)
+        )
     assert whatsapp.coverage()["removed"]["messages"] == 0
     with identity_archive.messages() as conn:
         conn.execute("DELETE FROM messages WHERE id='restored'")
-        conn.execute("INSERT INTO message_removals VALUES ('other', ?, '2026-09-01', 'local_delete', '2026-07-25')", (IDENTITY_SPELLINGS[2],))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('other', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (IDENTITY_SPELLINGS[2],),
+        )
     assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 2}
 
 
@@ -747,7 +757,9 @@ def test_removal_canonical_key_stays_allowed_without_listing(identity_archive, m
 def test_removal_canonical_key_was_observed_without_listing(identity_archive, observed):
     with identity_archive.messages() as conn:
         conn.executemany("DELETE FROM chats WHERE jid=?", [(jid,) for jid in IDENTITY_SPELLINGS])
-        conn.execute("INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (observed,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (observed,)
+        )
     assert whatsapp.coverage()["removed"]["by_chat"] == {observed: 1}
 
 
@@ -887,10 +899,13 @@ def test_removal_hint_names_local_cleanup(removals, after):
 def test_removal_message_range_does_not_blame_unrelated_gap(removals):
     with removals.messages() as conn:
         conn.execute("DELETE FROM message_removals")
-        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'chat_delete', ?)", [
-            ("old", ALICE, "2025-11-01 00:00:00+00:00"),
-            ("unknown", ALICE, None),
-        ])
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'chat_delete', ?)",
+            [
+                ("old", ALICE, "2025-11-01 00:00:00+00:00"),
+                ("unknown", ALICE, None),
+            ],
+        )
     result = whatsapp.coverage()
     removed = result["removed"]
     assert removed["first_removed_at"] == "2026-09-01"

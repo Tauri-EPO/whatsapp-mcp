@@ -717,14 +717,15 @@ The primary-key index and one chat/time index repeat key data, so budget a
 few hundred bytes per typical row; actual size depends on key lengths and
 SQLite page utilization. Coverage uses chat/time indexes for scoped reads.
 
-An operator may trim old audit evidence manually with the bridge stopped,
-after taking a backup. This permanently loses the ability to explain those
-removals; choose the retention date deliberately:
-
 Intentionally, `chat_delete` and `delete_for_me` tombstones retain the chat JID
 and message times of erased messages, and `coverage().removed.by_chat` can name
 the chat after its `chats` row is gone. This is the requested audit evidence;
 whether erasure paths should be exempt remains an owner decision.
+
+An operator may trim old audit evidence manually with the bridge stopped,
+after taking a backup. This permanently loses the ability to explain those
+removals; choose the retention date deliberately:
+
 
 ```sh
 sqlite3 store/messages.db "DELETE FROM message_removals WHERE removed_at < '2026-01-01 00:00:00+00:00';"

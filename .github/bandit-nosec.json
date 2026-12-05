@@ -488,13 +488,19 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_removal_identities",
+    "fingerprint": "28d5ed158c7ccf7681f5b38cd41be6910be883f4af43e10f40e47fe29b7fa210",
+    "reason": "column is the fixed pn/lid pair above; all namespace-specific users are bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_removal_identities",
     "fingerprint": "dd0a7cc94cabc9e1f9b8610c3e0fb71d8e5eea87c39bbcb742fbc91d4b984a8e",
     "reason": "only fixed placeholders; graph members are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_removed",
-    "fingerprint": "9218b6cd9167c75128c240fa05711b27643f56dba87949d857bb82f884ba580e",
+    "fingerprint": "48adbb645ff24efd9092e79c0463984b4b77d2133707ff512b3e93df6480f954",
     "reason": "coverage supplies internal scope predicates and fixed grouping columns; all values are bound"
   },
   {
