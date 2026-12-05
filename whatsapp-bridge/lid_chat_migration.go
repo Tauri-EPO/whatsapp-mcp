@@ -486,17 +486,17 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 const guardedLIDChatsSQL = `SELECT lid_jid FROM tmp_lid_migration_guard`
 
 func reconcileLIDMigrationPair(ex sqlExecer, lid, previous, current string) (bool, error) {
+	if previous == current {
+		return false, nil
+	}
 	oldPhone, oldOK := strings.CutSuffix(previous, "@s.whatsapp.net")
 	newPhone, newOK := strings.CutSuffix(current, "@s.whatsapp.net")
 	alternate := brMobileAlternate(oldPhone)
-	if previous != current && !(oldOK && newOK && alternate != "" && alternate == newPhone) {
+	if !oldOK || !newOK || alternate == "" || alternate != newPhone {
 		return true, nil
 	}
-	if previous != current {
-		_, err := ex.Exec("UPDATE lid_chat_migrations SET phone_jid=? WHERE lid_jid=?", current, lid)
-		return false, err
-	}
-	return false, nil
+	_, err := ex.Exec("UPDATE lid_chat_migrations SET phone_jid=? WHERE lid_jid=?", current, lid)
+	return false, err
 }
 
 func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
