@@ -629,3 +629,25 @@ def test_coverage_removal_scope_and_restored_rows(removals, monkeypatch):
     assert whatsapp.coverage()["removed"]["messages"] == 1
     with pytest.raises(ToolError, match="allow-list"):
         whatsapp.coverage(chat_jid=BOB)
+
+
+def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
+    import chat_policy
+    from tests.conftest import BOB_LID
+
+    lid = f"{BOB_LID}@lid"
+    with removals.messages() as conn:
+        conn.execute("INSERT INTO chats(jid, name) VALUES (?, '')", (lid,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('lid-gone', ?, '2026-09-01', 'orphan', '2026-07-25 12:00:00+00:00')",
+            (lid,),
+        )
+    assert whatsapp.coverage(chat_jid=BOB)["removed"]["messages"] == 2
+    assert next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == BOB)["removed"] == 2
+    with removals.messages() as conn:
+        conn.execute(
+            "CREATE TABLE runtime_settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT, version INTEGER)"
+        )
+        conn.execute("INSERT INTO runtime_settings VALUES ('chats.allowed', ?, '2026-09-01', 1)", (f'["{ALICE}"]',))
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", chat_policy.RuntimeChatPolicy(ChatPolicy.unrestricted()))
+    assert whatsapp.coverage()["removed"]["messages"] == 1

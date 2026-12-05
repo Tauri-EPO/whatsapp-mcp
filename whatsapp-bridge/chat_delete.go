@@ -249,7 +249,7 @@ func deleteChatOrphans(ctx context.Context, tx *sql.Tx, chats, deletedIDs []stri
 		}
 	}
 	if len(deletedIDs) > 0 {
-		predicate := `chat_jid IN ` + in + ` AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) IN ` + placeholders(len(deletedIDs)) //nolint:gosec // Only "?" placeholders and literals are concatenated; every value is bound.
+		predicate := `chat_jid IN ` + in + ` AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) IN ` + placeholders(len(deletedIDs))
 		if _, err := recordMessageRemoval(ctx, tx, audit, "orphan", predicate, stringArgs(append(append([]string(nil), chats...), deletedIDs...))...); err != nil {
 			return err
 		}

@@ -714,4 +714,3 @@ sqlite3 -readonly store/messages.db "SELECT r.id, r.chat_jid, r.message_timestam
 Revoke keeps the live row with `deleted_at`; disappearing-message settings do
 not run a row-deletion timer. Legacy LID migration moves rows to the phone chat
 and does not tombstone them. Media retention deletes cached bytes, not messages.
-

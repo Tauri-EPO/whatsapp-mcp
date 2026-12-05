@@ -76,6 +76,21 @@ func TestMessageRemovalBoundedIDsAndRepeat(t *testing.T) {
 	}
 }
 
+func TestMessageRemovalMetricsAndHTTPMissing(t *testing.T) {
+	store := newTestMessageStore(t)
+	b := testBridge(t, nil, store, installRecordingLogger(t))
+	for _, path := range removalPaths() {
+		if !strings.Contains(b.renderMetrics(), fmt.Sprintf(`whatsapp_bridge_messages_removed_total{path=%q} 0`, path)) {
+			t.Fatal("missing zero label", path)
+		}
+	}
+	h := handleDeleteMessage(store, nil, parseChatPolicy(""), storeWriteOwner(t, store))
+	response, _ := postDelete(h, `{"chat_jid":"5511999999999@s.whatsapp.net","message_id":"missing"}`)
+	if response.Code != 404 || store.removals.counts[0].Load() != 0 {
+		t.Fatal("missing key changed counter", response.Code)
+	}
+}
+
 func TestMessageRemovalRollbackAndMissing(t *testing.T) {
 	store := newTestMessageStore(t)
 	const chat = "5511999999999@s.whatsapp.net"
@@ -148,7 +163,7 @@ func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		source, err := os.ReadFile(file)
+		source, err := os.ReadFile(file) //nolint:gosec // Only Go sources from the fixed current-directory glob are read.
 		if err != nil {
 			t.Fatal(err)
 		}
