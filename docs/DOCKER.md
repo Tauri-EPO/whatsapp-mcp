@@ -343,6 +343,7 @@ Keep downloads and backups private: they contain message and contact data.
 Export streams an uncompressed ZIP64 directly into the response, with no
 server-side staging. It contains `chats.json`, `contacts.json`,
 `messages.jsonl`, `notes.jsonl` (versioned notes), `media_notes.jsonl`,
+`message_removals.jsonl` (metadata only: IDs, chat JIDs, message/removal times and path),
 `transcriptions.jsonl`, `notes_meta.jsonl` (the sent-audio ingestion instant only)
 and `manifest.json` (version, UTC creation time, per-file
 row/file counts, sizes, SHA256 and `media_skipped` (malformed media rows skipped). Contacts are selected explicitly from the
