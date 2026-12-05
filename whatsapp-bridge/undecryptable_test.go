@@ -504,6 +504,40 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableChatDeleteClearsAliasesUpToAnchor(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	anchor := time.Now().Truncate(time.Second)
+	var jobs []undecryptableRequest
+	for _, chat := range []types.JID{phone, lid} {
+		for _, later := range []bool{false, true} {
+			stamp := anchor
+			if later {
+				stamp = stamp.Add(time.Hour)
+			}
+			info := unreadableInfo(fmt.Sprintf("deleted-%t", later), chat, stamp)
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			if !later {
+				jobs = append(jobs, undecryptableRequest{info: info, chat: chat.String()})
+			}
+		}
+	}
+	if _, err := b.Store.deleteChatRows(context.Background(), []string{phone.String(), lid.String()}, anchor, nil); err != nil {
+		t.Fatal(err)
+	}
+	if unreadableCount(t, b.Store) != 2 {
+		t.Fatal("chat deletion removed newer evidence or missed aliases")
+	}
+	b.sessionReady = func() bool { return true }
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { t.Fatal("deleted chat request sent"); return nil }
+	for i := range jobs {
+		if !b.requestUndecryptable(&jobs[i]) {
+			t.Fatal("deleted entry stayed queued")
+		}
+	}
+}
+
 func TestUndecryptableWireIdentityAcrossRestart(t *testing.T) {
 	phone := types.NewJID("5511999999999", types.DefaultUserServer)
 	lid := types.NewJID("123456789", types.HiddenUserServer)
