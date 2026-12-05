@@ -488,6 +488,7 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | --- | --- |
 | `first_message_time`, `last_message_time` | The archive's real boundaries. Anything asked about before the first is unanswerable, not empty. With `after`/`before` set they are the window's boundaries instead |
 | `total_messages` | Messages stored |
+| `removed` | Absent locally removed keys: `messages`, `first_removed_at`, `last_removed_at`, `by_path`; scoped by the removed message's own time |
 | `chats_total`, `chats_with_messages`, `chats_without_messages` | Chats the bridge knows vs. chats it has any message for. A large `chats_without_messages` means metadata synced but history did not |
 | `messages_by_month` | `{"2026-06": 1234, …}` — where coverage thins out |
 | `audio` | The voice-note transcription backlog in the same scope (below) |
@@ -497,9 +498,9 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | `allow_list_applied` | `true` when `WHATSAPP_ALLOWED_CHATS` restricted every number above |
 | `hint` | How to read the result and what to do next |
 
-A gap covers every chat in scope: the bridge stored nothing at all in that
-window, which normally means it was down or never synced that period — not that
-everybody went quiet. Use it before concluding "this chat has been quiet":
+A gap covers every chat in scope: the archive currently holds no rows in that
+window. Check `removed` for local cleanup; otherwise it may have been down or
+never synced that period. Use it before concluding "this chat has been quiet":
 `list_messages` returns the same empty result either way.
 
 With `after`/`before` set, the bounds count as gap edges: an empty stretch

@@ -492,8 +492,8 @@ def coverage(
     chats_without_messages, messages_by_month ({"2026-06": 1234}) to see where
     coverage thins out, gaps (periods longer than gap_hours with no message in
     *any* chat in scope, biggest first, as {"from", "to", "hours"}) and scope,
-    the window and chat filter that produced them. A gap means the bridge stored
-    nothing at all then, not that your contacts were silent.
+    the window and chat filter that produced them. A gap means the archive
+    currently holds no rows then; it does not prove your contacts were silent.
 
     audio is the voice-note side of the same scope: {messages, cached,
     transcribed, errors, unavailable, refused, backlog, backlog_cached, cached_examined} —
