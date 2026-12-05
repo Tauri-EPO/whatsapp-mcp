@@ -13,9 +13,6 @@ import (
 
 const phoneDeletionBatch = 256
 
-// Optional context instrumentation observes a drained page before its write.
-type phoneDeletionBatchObserverKey struct{}
-
 type phoneRemovalObservation struct {
 	kind, id, origin       string
 	chat, wireChat, sender types.JID
@@ -132,7 +129,9 @@ func (b *Bridge) markPhoneRemoval(v phoneRemovalObservation, client *whatsmeow.C
 	// Split the timestamp tie from later timestamps so SQLite can seek the
 	// existing (chat_jid,timestamp,rowid) index even for many same-second rows.
 	// Update by the primary key, avoiding a full chat scan for every page.
-	var marked int64
+	batchSize:=b.phoneDeletionBatchSize
+ if batchSize<=0 || batchSize>phoneDeletionBatch {batchSize=phoneDeletionBatch}
+ var marked int64
 	for _, chat := range names {
 		var cursor string
 		var lastRow int64
@@ -144,14 +143,14 @@ func (b *Bridge) markPhoneRemoval(v phoneRemovalObservation, client *whatsmeow.C
 				rows, err := b.Store.db.QueryContext(ctx, `WITH same_time AS (
  SELECT id,CAST(timestamp AS TEXT) stamp,rowid FROM messages
  WHERE chat_jid=:chat AND timestamp=:cursor AND rowid>:row AND phone_deleted_at IS NULL
- ORDER BY rowid LIMIT 256
+ ORDER BY rowid LIMIT :batch
 ), later AS (
  SELECT id,CAST(timestamp AS TEXT) stamp,rowid FROM messages
  WHERE chat_jid=:chat AND timestamp>:cursor AND timestamp<=:bound AND phone_deleted_at IS NULL
- ORDER BY timestamp,rowid LIMIT 256
+ ORDER BY timestamp,rowid LIMIT :batch
 )
- SELECT * FROM same_time UNION ALL SELECT * FROM later ORDER BY stamp,rowid LIMIT 256`,
-					sql.Named("chat", chat), sql.Named("cursor", cursor), sql.Named("row", lastRow), sql.Named("bound", dbTime(v.bound)))
+ SELECT * FROM same_time UNION ALL SELECT * FROM later ORDER BY stamp,rowid LIMIT :batch`,
+					sql.Named("chat", chat), sql.Named("cursor", cursor), sql.Named("row", lastRow), sql.Named("bound", dbTime(v.bound)),sql.Named("batch",batchSize))
 				if err != nil {
 					return err
 				}
@@ -173,8 +172,8 @@ func (b *Bridge) markPhoneRemoval(v phoneRemovalObservation, client *whatsmeow.C
 				break
 			}
 			cursor, lastRow = nextCursor, nextRow
-			if observe, _ := ctx.Value(phoneDeletionBatchObserverKey{}).(func(int)); observe != nil {
-				observe(len(ids))
+			if b.phoneDeletionBeforeBatch != nil {
+				b.phoneDeletionBeforeBatch(len(ids))
 			}
 			encoded, err := json.Marshal(ids)
 			if err != nil {
@@ -194,7 +193,7 @@ func (b *Bridge) markPhoneRemoval(v phoneRemovalObservation, client *whatsmeow.C
 				return marked, err
 			}
 			marked += count
-			if len(ids) < phoneDeletionBatch {
+			if len(ids) < batchSize {
 				break
 			}
 		}

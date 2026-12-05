@@ -51,7 +51,7 @@ func TestPhoneDeletedSchemaUpgradeAndUpsert(t *testing.T) {
 	}
 }
 
-func TestPhoneDeletedBounded200kChat(t *testing.T) {
+func TestPhoneDeletedBoundedPaging(t *testing.T) {
 	t.Setenv(storeDirEnv, t.TempDir())
 	store, err := NewMessageStore()
 	if err != nil {
@@ -63,27 +63,28 @@ func TestPhoneDeletedBounded200kChat(t *testing.T) {
 	if err := store.StoreChat("222@s.whatsapp.net", "Alice", stamp); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<200000)
+	if _, err := store.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<2048)
 	 INSERT INTO messages(id,chat_jid,timestamp,is_from_me) SELECT printf('ROW%06d',n),'222@s.whatsapp.net',?,0 FROM batch`, dbTime(stamp)); err != nil {
 		t.Fatal(err)
 	}
 	b := testBridge(t, nil, store, testLogger())
 	pages := 0
-	b.ctx = context.WithValue(b.ctx, phoneDeletionBatchObserverKey{}, func(size int) {
+	b.phoneDeletionBatchSize=16
+ b.phoneDeletionBeforeBatch=func(size int) {
 		pages++
-		if size > 256 || store.db.Stats().InUse != 0 {
+		if size > 16 || store.db.Stats().InUse != 0 {
 			t.Fatal("unbounded page or undrained cursor", size, store.db.Stats())
 		}
-	})
+	}
 	chat := types.NewJID("222", types.DefaultUserServer)
 	v := phoneRemovalObservation{kind: "clear_chat", chat: chat, at: stamp.Add(time.Second), bound: stamp}
 	start := time.Now()
 	marked, err := b.markPhoneRemoval(v, nil)
 	elapsed := time.Since(start)
-	if err != nil || marked != 200000 || pages != 782 {
+	if err != nil || marked != 2048 || pages != 128 {
 		t.Fatal(marked, pages, err)
 	}
-	t.Logf("200000 rows marked in %s across %d bounded commits (production synchronous FULL)", elapsed, pages)
+	t.Logf("2048 rows marked in %s across %d bounded commits (production synchronous FULL)", elapsed, pages)
 	if marked, err := b.markPhoneRemoval(v, nil); err != nil || marked != 0 {
 		t.Fatal("replay rewrote marks", marked, err)
 	}
@@ -377,7 +378,7 @@ func TestPhoneDeletedWorkerReturnsBeforeMarking(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered, release, returned, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	b.ctx = context.WithValue(b.ctx, phoneDeletionBatchObserverKey{}, func(int) { close(entered); <-release })
+	b.phoneDeletionBeforeBatch=func(int) { close(entered); <-release }
 	b.peerReceiptProcessed = func() { close(done) }
 	go func() { b.handleEvent(&events.ClearChat{JID: chat, Timestamp: at}, nil); close(returned) }()
 	select {
@@ -425,7 +426,7 @@ func TestPhoneDeletedBatchRetriesBusy(t *testing.T) {
 	}
 	defer func() { _ = other.Close() }()
 	var lock *sql.Tx
-	b.ctx = context.WithValue(b.ctx, phoneDeletionBatchObserverKey{}, func(int) {
+	b.phoneDeletionBeforeBatch=func(int) {
 		lock, err = other.Begin()
 		if err == nil {
 			_, err = lock.Exec("UPDATE messages SET content='kept' WHERE id='MARK'")
@@ -433,7 +434,7 @@ func TestPhoneDeletedBatchRetriesBusy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	})
+	}
 	retries := 0
 	b.storeRetryWait = func(time.Duration) bool {
 		retries++

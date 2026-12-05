@@ -31,6 +31,9 @@ import (
 type mediaDownloader func(ctx context.Context, messageID, chatJID string) (bool, string, string, string, error)
 
 type Bridge struct {
+ phoneDeletionBatchSize int // Zero uses the production limit of 256.
+ phoneDeletionBeforeBatch func(int) // Tests observe a drained page before writing.
+
 	peerReceiptMu         sync.Mutex
 	peerReceiptQueue      chan peerReceiptJob
 	peerReceiptWait       sync.WaitGroup
