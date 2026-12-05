@@ -741,6 +741,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			return
 		}
 		b.startLabelSync()
+		b.restoreUndecryptableRequests()
 		b.clearConnectionProblem()
 		b.recipientNumbers.clear()
 		b.Log.Infof("✓ Successfully connected to WhatsApp servers")

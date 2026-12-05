@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,4 +58,23 @@ func TestUndecryptableAuthenticatedSendRetries(t *testing.T) {
 	if done,_:=b.requestUndecryptable(info,chat.String());done {t.Fatal("failed attempt settled")}
 	if done,sent:=b.requestUndecryptable(info,chat.String());!done || !sent || calls!=2 {t.Fatal("transient failure not retried")}
 	if b.metrics.undecryptableRequests[1].Load()!=1 || b.undecryptableRequests.tokens>3.01 {t.Fatal("failed attempts must count and spend their token")}
+}
+
+func TestUndecryptableRestartRestoresRecentMarkers(t *testing.T) {
+	ms,_:=lockedProductionStore(t)
+	chat:=types.NewJID("5511999999999",types.DefaultUserServer)
+	seedChats(t,ms,chat.String())
+	for _,id:=range []string{"recent","old","view-once"} {
+		stamp:=time.Now();if id=="old" {stamp=stamp.Add(-25*time.Hour)}
+		if err:=ms.StoreMessage(storedMessage{ID:id,ChatJID:chat.String(),Sender:chat.String(),MediaType:"undecryptable",Timestamp:stamp});err!=nil{t.Fatal(err)}
+	}
+	if _,err:=ms.db.Exec(`UPDATE messages SET undecryptable_rerequest=0 WHERE id='view-once'`);err!=nil{t.Fatal(err)}
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),ms,installRecordingLogger(t)); b.sessionReady=func()bool{return true};b.UndecryptableDelay=-time.Second
+	sent:=make(chan string,1); b.UnavailableRequest=func(_ context.Context,info types.MessageInfo)error{sent<-info.ID;return nil}
+	b.handleEvent(&events.Connected{},nil)
+	select{case id:=<-sent:if id!="recent"{t.Fatal(id)};case <-time.After(5*time.Second):t.Fatal("startup marker not recovered")}
+	for _,query:=range []string{`SELECT EXISTS(SELECT 1 FROM messages WHERE media_type='undecryptable')`,`SELECT COUNT(*) FROM messages WHERE media_type='undecryptable' AND timestamp>'2026-01-01'`,`SELECT id FROM messages WHERE media_type='undecryptable' ORDER BY timestamp DESC,chat_jid,id LIMIT 256`} {
+		rows,err:=ms.db.Query("EXPLAIN QUERY PLAN "+query);if err!=nil{t.Fatal(err)};used:=false
+		for rows.Next(){var a,c,d int;var detail string;if err:=rows.Scan(&a,&c,&d,&detail);err!=nil{t.Fatal(err)};used=used||strings.Contains(detail,"idx_messages_undecryptable")};err=rows.Err();_ = rows.Close();if err!=nil || !used{t.Fatal("marker query did not use partial index",err)}
+	}
 }

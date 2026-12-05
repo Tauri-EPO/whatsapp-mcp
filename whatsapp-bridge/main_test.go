@@ -127,6 +127,7 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			is_from_me BOOLEAN,
             read_receipt_sent INTEGER NOT NULL DEFAULT 0,
 			media_type TEXT,
+ undecryptable_rerequest BOOLEAN NOT NULL DEFAULT 1,
 			filename TEXT,
 			url TEXT,
 			media_key BLOB,
