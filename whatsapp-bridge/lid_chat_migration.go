@@ -124,6 +124,10 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return nil
 	}
 
+	// Direct-chat metadata is preserved below. The remaining chats columns
+	// (group_announce/locked/join_approval_required/topic and their timestamps)
+	// apply only to group JIDs, which never migrate from LID to phone chats.
+
 	if _, err := tx.Exec(`
 		CREATE TEMP TABLE tmp_lid_chat_candidates AS
 		SELECT
@@ -138,7 +142,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 					WHERE msg.chat_jid = m.lid_jid
 				)
 			) AS source_last_message_time,
-			c.last_read_time AS source_last_read_time
+			c.last_read_time AS source_last_read_time,
+			COALESCE(c.ephemeral_expiration,0) AS source_ephemeral_expiration,
+			COALESCE(c.ephemeral_setting_timestamp,0) AS source_ephemeral_setting_timestamp
 		FROM tmp_lid_to_phone m
 		LEFT JOIN chats c ON c.jid = m.lid_jid;
 	`); err != nil {
@@ -164,7 +170,10 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 				substr(c.phone_jid, 1, instr(c.phone_jid, '@') - 1)
 			) AS source_name,
 			MAX(c.source_last_message_time) AS source_last_message_time,
-			MAX(c.source_last_read_time) AS source_last_read_time
+			MAX(c.source_last_read_time) AS source_last_read_time,
+			(SELECT c2.source_ephemeral_expiration FROM tmp_lid_chat_candidates c2
+			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_ephemeral_setting_timestamp DESC,c2.lid_jid ASC LIMIT 1) AS source_ephemeral_expiration,
+			MAX(c.source_ephemeral_setting_timestamp) AS source_ephemeral_setting_timestamp
 		FROM tmp_lid_chat_candidates c
 		GROUP BY c.phone_jid;
 	`); err != nil {
@@ -172,8 +181,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	if _, err := tx.Exec(`
-		INSERT OR IGNORE INTO chats (jid, name, last_message_time, last_read_time)
-		SELECT phone_jid, source_name, source_last_message_time, source_last_read_time
+		INSERT OR IGNORE INTO chats (jid, name, last_message_time, last_read_time, ephemeral_expiration, ephemeral_setting_timestamp)
+		SELECT phone_jid, source_name, source_last_message_time, source_last_read_time, source_ephemeral_expiration, source_ephemeral_setting_timestamp
 		FROM tmp_lid_chat_meta;
 	`); err != nil {
 		return fmt.Errorf("failed to upsert destination chat rows: %w", err)
@@ -233,7 +242,12 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 					WHERE m.phone_jid = chats.jid
 				)
 				ELSE last_read_time
-			END
+			END,
+			ephemeral_expiration = CASE WHEN
+			 (SELECT source_ephemeral_setting_timestamp FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(ephemeral_setting_timestamp,0)
+			 THEN (SELECT source_ephemeral_expiration FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE ephemeral_expiration END,
+			ephemeral_setting_timestamp = MAX(COALESCE(ephemeral_setting_timestamp,0),
+			 (SELECT source_ephemeral_setting_timestamp FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid))
 		WHERE jid IN (SELECT phone_jid FROM tmp_lid_chat_meta);
 	`); err != nil {
 		return fmt.Errorf("failed to merge destination chat metadata: %w", err)

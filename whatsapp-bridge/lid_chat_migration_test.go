@@ -89,6 +89,34 @@ func TestLIDPayloadAdoptionCarriesMissingSenderIdentity(t *testing.T) {
 	}
 }
 
+func TestLIDChatMigrationPreservesEphemeralSetting(t *testing.T) {
+	for _,tc:=range []struct{name string;lidExpiration uint32;lidStamp int64;phoneExpiration uint32;phoneStamp int64;phoneExists bool;wantExpiration uint32;wantStamp int64}{
+		{"new destination",86400,10,0,0,false,86400,10},
+		{"newer LID",86400,30,604800,20,true,86400,30},
+		{"newer phone disabled",86400,20,0,30,true,0,30},
+		{"LID disables",0,40,86400,30,true,0,40},
+	} {
+		t.Run(tc.name,func(t *testing.T){
+			ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+			if err:=ms.UpdateChatEphemeralSettings("111@lid",tc.lidExpiration,tc.lidStamp);err!=nil {t.Fatal(err)}
+			if tc.phoneExists {if err:=ms.UpdateChatEphemeralSettings("222@s.whatsapp.net",tc.phoneExpiration,tc.phoneStamp);err!=nil {t.Fatal(err)}}
+			for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
+			var expiration uint32;var stamp int64
+			if err:=ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration,&stamp);err!=nil || expiration!=tc.wantExpiration || stamp!=tc.wantStamp {t.Fatal("timer pair lost",expiration,stamp,err)}
+		})
+	}
+}
+
+func TestLIDChatMigrationSelectsNewestSourceTimerPair(t *testing.T) {
+	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+	changeLIDMap(t,path,`INSERT INTO whatsmeow_lid_map VALUES ('333','222')`)
+	if err:=ms.UpdateChatEphemeralSettings("111@lid",604800,10);err!=nil {t.Fatal(err)}
+	if err:=ms.UpdateChatEphemeralSettings("333@lid",0,20);err!=nil {t.Fatal(err)}
+	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
+	var expiration,stamp int64
+	if err:=ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration,&stamp);err!=nil || expiration!=0 || stamp!=20 {t.Fatal("mixed source timer pairs",expiration,stamp,err)}
+}
+
 func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
