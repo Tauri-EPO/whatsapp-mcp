@@ -98,6 +98,24 @@ def test_coverage_empty_archive(paired_dbs):
     assert result["messages_by_month"] == {} and result["gaps"] == []
 
 
+def test_coverage_unreadable_delivery_is_activity_not_media(paired_dbs):
+    with paired_dbs.messages() as conn:
+        conn.execute(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type) "
+            "VALUES ('unreadable', ?, '5511999999999', '', '2026-08-05 12:00:00', 0, 'undecryptable')",
+            (ALICE,),
+        )
+    result = whatsapp.coverage(chat_jid=ALICE, after="2026-08-05T00:00:00", before="2026-08-06T00:00:00")
+    assert result["undecryptable"] == 1
+    assert result["gaps"] == []
+    page = whatsapp.coverage(chat_jid=ALICE, by_chat=True)
+    assert page["items"][0]["undecryptable"] == 1
+    rows = whatsapp.list_messages(chat_jid=ALICE, include_context=False)
+    assert len(rows) == 1 and rows[0]["media_type"] == "undecryptable" and rows[0]["content"] == ""
+    assert whatsapp.list_messages(chat_jid=ALICE, query="unreadable", include_context=False) == []
+    assert media_inventory.list_media(chat_jid=ALICE)["items"] == []
+
+
 def test_coverage_rejects_bad_arguments(paired_dbs):
     for bad in (0, -1, "soon"):
         with pytest.raises(ToolError) as exc:

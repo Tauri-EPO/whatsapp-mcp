@@ -103,11 +103,13 @@ const insertMessageSQL = `INSERT INTO messages
 				THEN messages.content ELSE excluded.content END,
 			-- The timestamp also names the cached file. Move it with the
 			-- snapshot when a row can accept its first partial credentials.
-			timestamp = CASE WHEN NOT ` + replaceMediaSQL + ` AND messages.media_type IN
+			timestamp = CASE WHEN messages.media_type = 'undecryptable' AND messages.timestamp < excluded.timestamp THEN messages.timestamp
+				WHEN NOT ` + replaceMediaSQL + ` AND messages.media_type IN
 				('image', 'video', 'audio', 'document', 'sticker')
 				THEN messages.timestamp ELSE excluded.timestamp END,
 			is_from_me = excluded.is_from_me,
-			media_type = CASE WHEN ` + replaceMediaSQL + ` THEN COALESCE(NULLIF(excluded.media_type, ''), messages.media_type) ELSE messages.media_type END,
+			media_type = CASE WHEN messages.media_type = 'undecryptable' THEN excluded.media_type
+				WHEN ` + replaceMediaSQL + ` THEN COALESCE(NULLIF(excluded.media_type, ''), messages.media_type) ELSE messages.media_type END,
 			filename = CASE WHEN ` + replaceMediaSQL + ` THEN CASE
 				WHEN excluded.media_type = 'document' AND :complete_media AND excluded.file_sha256 IS NOT messages.file_sha256
 				THEN excluded.filename ELSE COALESCE(NULLIF(excluded.filename, ''), messages.filename) END ELSE messages.filename END,

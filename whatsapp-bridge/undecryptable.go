@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"sync"
+	"time"
+
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+// Read before extraction as media cache names also contain the send time.
+func markerTimestamp(q interface{ QueryRow(string, ...any) *sql.Row }, chat, id string, incoming time.Time) time.Time {
+	var raw any
+	if err := q.QueryRow(`SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id).Scan(&raw); err == nil {
+		if original := anchorTime(raw); !original.IsZero() && original.Before(incoming) {
+			return original
+		}
+	}
+	return incoming
+}
+
+// One bounded set covers both waiting requests and recently attempted IDs.
+// Expiry permits recovery after a long outage without retaining IDs forever.
+type undecryptableRequests struct {
+	mu       sync.Mutex
+	stopped  bool
+	wait     sync.WaitGroup
+	seen     map[string]time.Time
+	tokens   float64
+	refilled time.Time
+}
+
+const (
+	undecryptableRequestCapacity = 256
+	undecryptableRequestBurst    = 5
+	undecryptableRequestsPerHour = 20
+)
+
+func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
+	b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
+	client := b.currentClient()
+	chat := resolveLIDChat(client, v.Info.Chat, v.Info.SenderAlt, v.Info.RecipientAlt, v.Info.IsFromMe)
+	sender := resolveUserJID(client, v.Info.Sender, senderAltForMessage(client, v.Info))
+	reason := 2
+	if v.IsUnavailable {
+		reason = 0
+		if v.UnavailableType == "view_once" {
+			reason = 1
+		}
+	} else if v.DecryptFailMode == events.DecryptFailHide {
+		reason = 3
+	}
+	b.metrics.undecryptable[reason].Add(1)
+	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, storedSender(sender), v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
+	if v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
+		return
+	}
+	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
+	if !b.storeLive("undecryptable marker", v.Info.ID, chat.String(), func() error {
+		if err := b.Store.EnsureChat(chat.String(), name); err != nil {
+			return err
+		}
+		_, err := b.Store.db.Exec(`INSERT INTO messages (id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type)
+			VALUES (?, ?, ?, ?, '', ?, ?, 'undecryptable') ON CONFLICT(id, chat_jid) DO NOTHING`, v.Info.ID, chat.String(), sender.User, sender.Server, dbTime(v.Info.Timestamp), v.Info.IsFromMe)
+		return err
+	}) {
+		return
+	}
+	if err := b.Store.StoreChat(chat.String(), "", v.Info.Timestamp); err != nil {
+		b.Log.Warnf("Failed marker chat time update for %s", chat)
+	}
+	if !v.IsUnavailable {
+		b.queueUndecryptableRequest(v.Info, chat.String())
+	}
+}
+
+func (b *Bridge) isUndecryptable(chat, id string) bool {
+	var found bool
+	err := b.Store.db.QueryRowContext(b.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable')`, chat, id).Scan(&found)
+	return err == nil && found
+}
+
+func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) {
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || b.ctx == nil || b.ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	for key, expiry := range r.seen {
+		if !expiry.After(now) {
+			delete(r.seen, key)
+		}
+	}
+	key := chat + "\x00" + info.ID
+	if _, exists := r.seen[key]; exists || len(r.seen) >= undecryptableRequestCapacity {
+		return
+	}
+	if r.seen == nil {
+		r.seen = make(map[string]time.Time)
+	}
+	r.seen[key] = now.Add(time.Hour)
+	delay := b.UndecryptableDelay
+	if delay == 0 {
+		delay = 30 * time.Second
+	}
+	r.wait.Add(1)
+	go func() {
+		defer r.wait.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		b.requestUndecryptable(info, chat)
+	}()
+}
+
+func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
+	canonical, err := types.ParseJID(chat)
+	if err != nil {
+		return
+	}
+	if b.ctx.Err() != nil || !b.Connected() || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) || !b.isUndecryptable(chat, info.ID) {
+		return
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	now := time.Now()
+	if r.refilled.IsZero() {
+		r.tokens = undecryptableRequestBurst
+	} else {
+		r.tokens = min(undecryptableRequestBurst, r.tokens+now.Sub(r.refilled).Hours()*undecryptableRequestsPerHour)
+	}
+	r.refilled = now
+	allowed := r.tokens >= 1
+	if allowed {
+		r.tokens--
+	}
+	r.mu.Unlock()
+	if !allowed {
+		b.metrics.undecryptableRequests[2].Add(1)
+		return
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
+	defer cancel()
+	send := b.UnavailableRequest
+	if send == nil {
+		send = func(ctx context.Context, info types.MessageInfo) error {
+			client := b.currentClient()
+			_, err := client.SendPeerMessage(ctx, client.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID))
+			return err
+		}
+	}
+	if err := send(ctx, info); err != nil {
+		b.metrics.undecryptableRequests[1].Add(1)
+	} else {
+		b.metrics.undecryptableRequests[0].Add(1)
+	}
+}

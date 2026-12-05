@@ -17,6 +17,9 @@ import (
 const metricsEnv = "WHATSAPP_METRICS"
 
 type metricsRegistry struct {
+	undecryptable         [4]atomic.Int64
+	undecryptableRequests [3]atomic.Int64
+
 	messagesStored     atomic.Int64
 	sessionKeepalives  atomic.Int64
 	historyMessages    atomic.Int64
@@ -79,6 +82,15 @@ func (b *Bridge) renderMetrics() string {
 		return 0
 	}
 	var out []string
+	// Fixed labels are present even before the first failure.
+	out = append(out, "# HELP whatsapp_bridge_undecryptable_total Deliveries this device could not decrypt.", "# TYPE whatsapp_bridge_undecryptable_total counter",
+		"# HELP whatsapp_bridge_undecryptable_rerequests_total Bounded phone recovery attempts.", "# TYPE whatsapp_bridge_undecryptable_rerequests_total counter")
+	for i, reason := range []string{"unavailable", "unavailable_view_once", "decrypt_failed", "decrypt_failed_hidden"} {
+		out = append(out, fmt.Sprintf("whatsapp_bridge_undecryptable_total{reason=%q} %d", reason, m.undecryptable[i].Load()))
+	}
+	for i, result := range []string{"sent", "failed", "rate_limited"} {
+		out = append(out, fmt.Sprintf("whatsapp_bridge_undecryptable_rerequests_total{result=%q} %d", result, m.undecryptableRequests[i].Load()))
+	}
 	add := func(name, help, kind string, value string) {
 		out = append(out, "# HELP "+name+" "+help, "# TYPE "+name+" "+kind, name+" "+value)
 	}

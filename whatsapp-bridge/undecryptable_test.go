@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestUndecryptableCanonicalMarkerAndReplacement(t *testing.T) {
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	for _, address := range []types.JID{phone, lid} {
+		for _, history := range []bool{false, true} {
+			for _, media := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/history=%t/media=%t", address.Server, history, media), func(t *testing.T) {
+					rec := installRecordingLogger(t)
+					b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: phone}}), newTestMessageStore(t), rec)
+					stamp := time.Now().UTC().Truncate(time.Second)
+					info := types.MessageInfo{MessageSource: types.MessageSource{Chat: address, Sender: address}, ID: "marker", Timestamp: stamp}
+					b.handleEvent(&events.UndecryptableMessage{Info: info, IsUnavailable: true}, nil)
+					var kind, content, sender, server string
+					if err := b.Store.db.QueryRow(`SELECT media_type, content, sender, sender_server FROM messages WHERE id='marker' AND chat_jid=?`, phone.String()).Scan(&kind, &content, &sender, &server); err != nil {
+						t.Fatal(err)
+					}
+					if kind != "undecryptable" || content != "" || sender != phone.User || server != phone.Server {
+						t.Fatalf("bad marker: %q %q %q %q", kind, content, sender, server)
+					}
+					if strings.Count(rec.String(), "[WARN]") != 1 || b.metrics.undecryptable[0].Load() != 1 || b.metrics.messagesStored.Load() != 0 {
+						t.Fatal(rec.String())
+					}
+					// Simulate restart: the durable timestamp must suffice alone.
+					b.origTimes = newOriginalTimestamps()
+					payload := &waE2E.Message{Conversation: proto.String("hello")}
+					wantKind := ""
+					if media {
+						payload = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("hello")}}
+						wantKind = "image"
+					}
+					later := stamp.Add(time.Hour)
+					if history {
+						b.handleHistorySync(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(phone.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID), FromMe: proto.Bool(false)}, MessageTimestamp: proto.Uint64(uint64(later.Unix())), Message: payload}}}}}}}) //nolint:gosec // positive fixture timestamp
+					} else {
+						info.Timestamp = later
+						b.handleMessage(&events.Message{Info: info, Message: payload})
+					}
+					var raw any
+					if err := b.Store.db.QueryRow(`SELECT media_type, content, timestamp FROM messages WHERE id='marker' AND chat_jid=?`, phone.String()).Scan(&kind, &content, &raw); err != nil {
+						t.Fatal(err)
+					}
+					if kind != wantKind || content != "hello" || !anchorTime(raw).Equal(stamp) {
+						t.Fatalf("replacement %q %q %v", kind, content, raw)
+					}
+					b.handleUndecryptable(&events.UndecryptableMessage{Info: info, IsUnavailable: true})
+					if err := b.Store.db.QueryRow(`SELECT media_type FROM messages WHERE id='marker' AND chat_jid=?`, phone.String()).Scan(&kind); err != nil || kind != wantKind {
+						t.Fatalf("duplicate changed real row: %q %v", kind, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestUndecryptableRequests(t *testing.T) {
+	for _, mode := range []string{"sent", "unavailable", "hidden", "replaced", "disconnected", "denied", "limited", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+			phone := types.NewJID("5511999999999", types.DefaultUserServer)
+			info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "request", Timestamp: time.Now()}
+			b.Connected = func() bool { return mode != "disconnected" }
+			b.UndecryptableDelay = time.Hour // explicitly invoke the post-delay check below
+			calls := 0
+			b.UnavailableRequest = func(_ context.Context, got types.MessageInfo) error {
+				calls++
+				if got.Chat != phone {
+					t.Error("wire chat changed")
+				}
+				if mode == "failed" {
+					return fmt.Errorf("test failure")
+				}
+				return nil
+			}
+			v := &events.UndecryptableMessage{Info: info, IsUnavailable: mode == "unavailable"}
+			if mode == "hidden" {
+				v.DecryptFailMode = events.DecryptFailHide
+			}
+			b.handleUndecryptable(v)
+			b.handleUndecryptable(v)
+			if mode == "unavailable" || mode == "hidden" {
+				if len(b.undecryptableRequests.seen) != 0 {
+					t.Fatal("queued excluded request")
+				}
+				return
+			}
+			if len(b.undecryptableRequests.seen) != 1 {
+				t.Fatal("request not deduplicated")
+			}
+			if mode == "replaced" {
+				if _, err := b.Store.db.Exec(`UPDATE messages SET media_type='', content='hello'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "denied" {
+				b.Policy = chatPolicyHandle{resolve: func() chatPolicy { return parseChatPolicy("120363000000000001@g.us") }}
+			}
+			if mode == "limited" {
+				b.undecryptableRequests.refilled = time.Now()
+				b.undecryptableRequests.tokens = 0
+			}
+			b.requestUndecryptable(info, phone.String())
+			want := 0
+			if mode == "sent" || mode == "failed" {
+				want = 1
+			}
+			if calls != want {
+				t.Fatalf("calls %d want %d", calls, want)
+			}
+			index := map[string]int{"sent": 0, "failed": 1, "limited": 2}
+			if i, ok := index[mode]; ok && b.metrics.undecryptableRequests[i].Load() != 1 {
+				t.Fatal("missing result metric")
+			}
+		})
+	}
+}
+
+func TestUndecryptableDelayedRequest(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	b.Connected = func() bool { return true }
+	b.UndecryptableDelay = time.Nanosecond
+	sent := make(chan struct{}, 1)
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { sent <- struct{}{}; return nil }
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "delay", Timestamp: time.Now()}})
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not run")
+	}
+}

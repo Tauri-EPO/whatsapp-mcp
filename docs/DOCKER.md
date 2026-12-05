@@ -1071,6 +1071,10 @@ authentication on that endpoint, so keep it inside a network you trust.
         - targets: ["home-server:8080"]   # only if the bridge port is published
   ```
 
+  Unreadable deliveries expose `whatsapp_bridge_undecryptable_total{reason}`
+  and bounded phone recovery attempts expose
+  `whatsapp_bridge_undecryptable_rerequests_total{result}` (including zero labels).
+
   Bridge database pools expose `whatsapp_bridge_db_in_use` (gauge),
   `whatsapp_bridge_db_wait_total` and `whatsapp_bridge_db_wait_seconds_total`
   (counters), labelled only by `pool="messages"`, `"session"` or `"contacts"`.

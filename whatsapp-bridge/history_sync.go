@@ -301,6 +301,10 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 						continue
 					}
 					msgTimestamp := time.Unix(int64(ts), 0) //nolint:gosec // WhatsApp seconds-since-epoch fit int64
+					msgTimestamp = markerTimestamp(batch.tx, chatJID, msgID, msgTimestamp)
+					if msgTimestamp.Unix() != int64(ts) && ex.mediaType != "document" && ex.mediaType != "" { //nolint:gosec // WhatsApp seconds-since-epoch fit int64
+						_, ex.filename, _, _, _, _, _ = extractMediaInfo(ex.inner, msgTimestamp, msgID)
+					}
 					if !preserveExisting && ex.location != nil && ex.location.Live {
 						if ex.location.update() {
 							key := locationSampleKey{id: msgID, sender: storedSenderJID, fromMe: isFromMe}

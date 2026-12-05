@@ -171,7 +171,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// Recover the true send-time if this message first arrived undecryptable and is
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
-	msgTimestamp := msg.Info.Timestamp
+	msgTimestamp := markerTimestamp(messageStore.db, chatJID, msg.Info.ID, msg.Info.Timestamp)
 	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))
@@ -608,7 +608,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		// The first (failed) delivery carries the original send-time. WhatsApp
 		// re-sends after our retry receipt, but that copy's `t` is the resend
 		// time — so stash the original now and reuse it in handleMessage.
-		b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
+		b.handleUndecryptable(v)
 
 	case *events.HistorySync:
 		// Process history sync events

@@ -681,3 +681,23 @@ cd whatsapp-bridge
 
 Do not remove `whatsapp-bridge/store/messages.db` for this recovery unless you
 also want to delete the local message archive.
+
+## Messages arrived but could not be read
+
+For a suspected gap, inspect `coverage` and `list_messages`: rows with
+`media_type: "undecryptable"` and empty content record an unreadable delivery.
+`coverage.undecryptable` (also in each `by_chat` item) distinguishes these rows
+from readable history; their timestamps count as activity in gap detection.
+The content-free WARN line names the canonical chat, ID, sender and failure flags.
+`whatsapp_bridge_undecryptable_total{reason}` separates `unavailable`,
+`unavailable_view_once`, `decrypt_failed` and `decrypt_failed_hidden`.
+`whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent`, `failed`
+and `rate_limited` phone requests. Hidden failures have no marker or request.
+For decryption failures the bridge waits 30 seconds, then asks a connected phone
+only if the marker remains, within the chat allow-list and a burst of five,
+refilling at twenty requests per hour. Whatsmeow already requests unavailable
+stanzas itself. This session upkeep also runs in read-only mode.
+
+In chats with disappearing messages, once the phone timer deletes a message,
+neither a resend request nor `request_history` can recover it. Check the phone
+promptly when a marker appears.

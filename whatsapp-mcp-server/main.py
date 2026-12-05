@@ -476,6 +476,10 @@ def coverage(
 ) -> dict[str, Any]:
     """What the local archive actually contains, and the periods it is missing.
 
+    undecryptable counts deliveries this device could not read (also per chat).
+    A period holding only these markers is not an empty gap, but is not readable
+    history either. The phone may still have the messages.
+
     Call this before concluding "this chat has been quiet" or "nothing happened
     that week". The archive only holds what the phone pushed at pair time plus
     what arrived since, so it can start late, skip a period the bridge was down,
@@ -928,6 +932,9 @@ def list_messages(
     mentions_me: bool = False,
 ) -> dict[str, Any]:
     """Get WhatsApp messages matching specified criteria with optional context.
+
+    media_type="undecryptable" with empty content means a message arrived but
+    this device could not read it; the phone may still have it.
 
     Returns {"items": [...], "next_cursor": str|null, "has_more": bool}. To page,
     pass next_cursor back as `cursor` (same filters and sort_by); stop when

@@ -267,7 +267,10 @@ type Bridge struct {
 	PurgeScanLimit int
 
 	// origTimes caches send-times of undecryptable first deliveries (see originalTimestamps).
-	origTimes *originalTimestamps
+	origTimes             *originalTimestamps
+	UndecryptableDelay    time.Duration
+	UnavailableRequest    func(context.Context, types.MessageInfo) error
+	undecryptableRequests undecryptableRequests
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub
 	// mediaRetryCooldown keeps a failed media retry from being sent to the
@@ -450,6 +453,9 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	}
 	b.labelSyncOnce.Do(func() {})
 	b.cancel()
+	b.undecryptableRequests.mu.Lock()
+	b.undecryptableRequests.stopped = true
+	b.undecryptableRequests.mu.Unlock()
 	b.peerReceiptMu.Lock()
 	b.peerReceiptStopped = true
 	b.peerReceiptMu.Unlock()
@@ -479,6 +485,7 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		b.peerReceiptWait.Wait()
+		b.undecryptableRequests.wait.Wait()
 		if shares != nil {
 			shares.stop()
 		}
