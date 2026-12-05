@@ -172,16 +172,8 @@ func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
 	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid) VALUES ('stay','111@lid'),('move','333@lid')`); err != nil {
 		t.Fatal(err)
 	}
-	// Change the map through the attached session DB, then close the connection.
-	if _, err := ms.db.Exec(`ATTACH DATABASE ? AS changed`, path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ms.db.Exec(`UPDATE changed.whatsmeow_lid_map SET pn='444' WHERE lid='111'; INSERT INTO changed.whatsmeow_lid_map VALUES ('333','222')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ms.db.Exec(`DETACH DATABASE changed`); err != nil {
-		t.Fatal(err)
-	}
+	// Mutate the session file on its own bounded handle; no pooled ATTACH state.
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444' WHERE lid='111'; INSERT INTO whatsmeow_lid_map VALUES ('333','222')`)
 	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
 		t.Fatal(err)
 	}
