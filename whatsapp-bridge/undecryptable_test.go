@@ -686,6 +686,39 @@ func TestUndecryptablePolicyCountsEntryOnceAcrossRestore(t *testing.T) {
 	}
 }
 
+func TestUndecryptableSettingsReadFailureRemainsPending(t *testing.T) {
+	b := newSettingsBridge(t)
+	b.UndecryptableDelay = time.Hour
+	recorder := installRecordingLogger(t)
+	b.Log = recorder
+	b.sessionReady = func() bool { return true }
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	if _, err := b.Store.db.Exec(`ALTER TABLE runtime_settings RENAME TO temporarily_unreadable_settings`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"settings-first", "settings-second"} {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(id, chat, time.Now())})
+	}
+	b.undecryptableRequests.mu.Lock()
+	job, found := b.undecryptableRequests.jobs[chat.String()+"\x00settings-first"]
+	queued := len(b.undecryptableRequests.jobs)
+	b.undecryptableRequests.mu.Unlock()
+	if !found || queued != 2 || b.requestUndecryptable(&job) || b.requestUndecryptable(&job) {
+		t.Fatal("settings error discarded request", found, queued)
+	}
+	if b.metrics.undecryptableRequests[5].Load() != 0 || strings.Count(recorder.String(), "recovery policy lookup failed") != 1 {
+		t.Fatal("read error treated as denial or warning repeated", recorder.String())
+	}
+	if _, err := b.Store.db.Exec(`ALTER TABLE temporarily_unreadable_settings RENAME TO runtime_settings`); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
+	if !b.requestUndecryptable(&job) || calls != 1 || b.metrics.undecryptableRequests[5].Load() != 0 {
+		t.Fatal("recovery did not resume", calls)
+	}
+}
+
 func TestUndecryptableFailedAccountCleanupBlocksRestore(t *testing.T) {
 	b, _ := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
