@@ -767,6 +767,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			return
 		}
 		b.startLabelSync()
+		b.retryBlockedUndecryptableAccount()
 		b.restoreUndecryptableRequests()
 		b.clearConnectionProblem()
 		b.recipientNumbers.clear()

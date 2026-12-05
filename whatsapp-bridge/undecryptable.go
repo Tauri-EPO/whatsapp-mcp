@@ -70,6 +70,11 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	if b.Store == nil || v.Info.ID == "" || v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || !undecryptableConversation(chat) {
 		return
 	}
+	if b.undecryptableBlocked.Load() {
+		b.metrics.undecryptableRequests[3].Add(1)
+		b.warnUndecryptable("Undecryptable evidence dropped while account cleanup is pending")
+		return
+	}
 	ctx := context.WithoutCancel(b.ctx)
 	alias := b.undecryptableAlias(ctx, chat, v.Info.Chat)
 	reader := &undecryptableReader{store: b.Store, ctx: ctx, aliases: map[string]string{chat.String(): alias}}
@@ -625,6 +630,11 @@ func (b *Bridge) undecryptableRequestLoop() {
 	r := &b.undecryptableRequests
 	defer r.wait.Done()
 	for b.ctx.Err() == nil {
+		if b.undecryptableBlocked.Load() {
+			b.clientGate.RLock()
+			b.retryBlockedUndecryptableAccount()
+			b.clientGate.RUnlock()
+		}
 		r.mu.Lock()
 		restore := r.restore && b.undecryptableReady()
 		if restore {
@@ -700,15 +710,30 @@ func (b *Bridge) undecryptablePolicyAllowed(chat, wire types.JID) (toolAllowed, 
 	}
 	snapshot, err := b.settingsSnapshot(b.ctx)
 	if err != nil {
-		b.settingsWarnMu.Lock()
-		if time.Since(b.undecryptablePolicyWarned) >= time.Minute {
-			b.undecryptablePolicyWarned = time.Now()
-			b.Log.Warnf("Undecryptable recovery policy lookup failed; pending requests will retry: %v", err)
-		}
-		b.settingsWarnMu.Unlock()
+		b.warnUndecryptable("Undecryptable recovery policy lookup failed; pending requests will retry: %v", err)
 		return false, false, err
 	}
 	return snapshot.policy.allowsTool("request_history"), b.webhookIdentityAllowed(snapshot.chats, chat, wire), nil
+}
+func (b *Bridge) warnUndecryptable(format string, args ...any) {
+	b.settingsWarnMu.Lock()
+	defer b.settingsWarnMu.Unlock()
+	if time.Since(b.undecryptableWarned) >= time.Minute {
+		b.undecryptableWarned = time.Now()
+		b.Log.Warnf(format, args...)
+	}
+}
+
+// The callback or worker caller holds the client gate.
+func (b *Bridge) retryBlockedUndecryptableAccount() {
+	if !b.undecryptableBlocked.Load() || b.operatorLogout.Load() || b.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
+	defer cancel()
+	if err := b.clearUndecryptableAccount(ctx); err != nil {
+		b.warnUndecryptable("Undecryptable account cleanup still pending: %v", err)
+	}
 }
 func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	if b.undecryptableBlocked.Load() {
@@ -846,9 +871,6 @@ func (b *Bridge) recordUndecryptableRequest(job *undecryptableRequest) bool {
 	return err == nil
 }
 func (b *Bridge) restoreUndecryptableRequests() {
-	if b.undecryptableBlocked.Load() {
-		return
-	}
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()

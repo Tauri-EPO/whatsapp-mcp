@@ -816,6 +816,63 @@ func TestUndecryptableFailedAccountCleanupBlocksRestore(t *testing.T) {
 	}
 }
 
+func TestUndecryptableBlockedCleanupRetriesAndDropsNewEvidence(t *testing.T) {
+	for _, tick := range []bool{false, true} {
+		t.Run(fmt.Sprint(tick), func(t *testing.T) {
+			b, rec := unreadableBridge(t, &mockLIDStore{})
+			var expected atomic.Bool
+			cleaned := make(chan struct{}, 1)
+			b.undecryptableWait = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) bool {
+				if expected.Load() && !b.undecryptableBlocked.Load() {
+					select {
+					case cleaned <- struct{}{}:
+					default:
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return false
+				case <-wake:
+					return true
+				}
+			}
+			chat := types.NewJID("5511999999999", types.DefaultUserServer)
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("old-account", chat, time.Now())})
+			if _, err := b.Store.db.Exec(`CREATE TRIGGER block_cleanup BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'account busy'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.clearUndecryptableAccount(context.Background()); err == nil {
+				t.Fatal("expected failed account cleanup")
+			}
+			for range 2 {
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("new-account", chat, time.Now())})
+			}
+			if unreadableCount(t, b.Store) != 1 || b.metrics.undecryptableRequests[3].Load() != 2 || strings.Count(rec.String(), "evidence dropped while account cleanup")+strings.Count(rec.String(), "account cleanup still pending") != 1 {
+				t.Fatal("blocked cleanup mixed accounts or repeated warnings", rec.String())
+			}
+			if _, err := b.Store.db.Exec(`DROP TRIGGER block_cleanup`); err != nil {
+				t.Fatal(err)
+			}
+			expected.Store(true)
+			if tick {
+				// The previous worker may already be waiting. Waking the queue
+				// drives its normal tick without another Connected event.
+				b.restoreUndecryptableRequests()
+				select {
+				case <-cleaned:
+				case <-time.After(5 * time.Second):
+					t.Fatal("worker tick did not retry account cleanup")
+				}
+			} else {
+				b.handleClientEvent(b.currentClient(), &events.Connected{}, nil)
+			}
+			if b.undecryptableBlocked.Load() || unreadableCount(t, b.Store) != 0 {
+				t.Fatal("cleanup retry left recovery fenced")
+			}
+		})
+	}
+}
+
 func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
 	for _, reaction := range []bool{false, true} {
 		t.Run(fmt.Sprint(reaction), func(t *testing.T) {
