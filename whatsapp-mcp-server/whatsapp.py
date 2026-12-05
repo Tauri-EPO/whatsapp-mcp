@@ -6305,12 +6305,23 @@ def _removal_aliases(cur: sqlite3.Cursor, extra: Sequence[str] = ()) -> dict[str
         aliases[phone] = canonical
         if server == "s.whatsapp.net" and user in counterparts:
             aliases[f"{counterparts[user]}@lid"] = canonical
+    phones = {jid.split("@", 1)[0] for jid in aliases if jid.endswith("@s.whatsapp.net")}
+    _cached_lid_counterparts(sorted(phones))
+    for phone in phones:
+        hit, lids = _cache_get("pn_to_lid", phone)
+        if hit and lids:
+            for lid in lids:
+                aliases[f"{lid}@lid"] = aliases[f"{phone}@s.whatsapp.net"]
     return aliases
 
 
 def _coverage_removed(
-    cur: sqlite3.Cursor, clause: str, params: Sequence[Any], *,
-    aliases: dict[str, str] | None = None, chat_limit: int | None = 50,
+    cur: sqlite3.Cursor,
+    clause: str,
+    params: Sequence[Any],
+    *,
+    aliases: dict[str, str] | None = None,
+    chat_limit: int | None = 50,
 ) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
     result: dict[str, Any] = {
@@ -6453,7 +6464,11 @@ def _coverage_by_chat(
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases)])
         removal_counts = _coverage_removed(
-            cur, removal_where, [*window_params, *page_aliases], aliases=identities, chat_limit=None,
+            cur,
+            removal_where,
+            [*window_params, *page_aliases],
+            aliases=identities,
+            chat_limit=None,
         )["by_chat"]
     items = []
     for jid, name, first_time, last_time, stored, depth_of, _overall_first in rows:
@@ -6891,8 +6906,8 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
         )
     explanation = (
         "Gaps may contain rows removed locally; inspect removed and removed.by_chat for the audit. "
-        if removed["messages"] else
-        "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
+        if removed["messages"]
+        else "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
     )
     return (
         "Gaps cover every chat in scope: no rows currently between 'from' and 'to'. "

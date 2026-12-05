@@ -41,7 +41,9 @@ func TestMessageRemovalOperations(t *testing.T) {
 				t.Fatalf("tombstones=%d err=%v", count, err)
 			}
 			wantPrimary, wantOrphan := int64(1), int64(1)
-			if path == "chat_delete" { wantPrimary, wantOrphan = 2, 0 }
+			if path == "chat_delete" {
+				wantPrimary, wantOrphan = 2, 0
+			}
 			if store.removals.counts[index].Load() != wantPrimary || store.removals.counts[3].Load() != wantOrphan {
 				t.Fatal("wrong counters")
 			}
@@ -53,54 +55,88 @@ func TestMessageRemovalOperations(t *testing.T) {
 }
 
 func TestChatRangeRemovalKeepsPointerPath(t *testing.T) {
- store := newTestMessageStore(t)
- const chat = "5511999999999@s.whatsapp.net"
- seedMessage(t, store, "kept-target", chat, true)
- seedMessage(t, store, "pointer", chat, false)
- if _, err := store.db.Exec(`UPDATE messages SET media_type=CASE id WHEN 'kept-target' THEN 'image' ELSE 'reaction' END, target_message_id='kept-target'`); err != nil { t.Fatal(err) }
- if _, err := store.deleteChatRows(context.Background(), []string{chat}, time.Now().Add(time.Hour), nil); err != nil { t.Fatal(err) }
- var path string
- if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='pointer'`).Scan(&path); err != nil || path != "chat_delete" { t.Fatalf("path=%s err=%v", path, err) }
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	seedMessage(t, store, "kept-target", chat, true)
+	seedMessage(t, store, "pointer", chat, false)
+	if _, err := store.db.Exec(`UPDATE messages SET media_type=CASE id WHEN 'kept-target' THEN 'image' ELSE 'reaction' END, target_message_id='kept-target'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.deleteChatRows(context.Background(), []string{chat}, time.Now().Add(time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='pointer'`).Scan(&path); err != nil || path != "chat_delete" {
+		t.Fatalf("path=%s err=%v", path, err)
+	}
 }
 
 func TestRemovalSummariesPerChat(t *testing.T) {
- for _, path := range []string{"chat_delete", "delete_for_me"} {
-  t.Run(path, func(t *testing.T) {
-   store := newTestMessageStore(t)
-   chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
-   var keys []mediaRow
-   for i, chat := range chats { for n := 0; n <= i; n++ {
-    id := fmt.Sprintf("id-%d", n); seedMessage(t, store, id, chat, true)
-    keys = append(keys, mediaRow{ID:id, ChatJID:chat})
-   } }
-   rec := installRecordingLogger(t)
-   var err error
-   if path == "chat_delete" { _, err = store.deleteChatRows(context.Background(), chats, time.Now().Add(time.Hour), nil) } else { _, err = store.deleteMessageRows(context.Background(), keys) }
-   if err != nil { t.Fatal(err) }
-   for i, chat := range chats { if !strings.Contains(rec.String(), fmt.Sprintf("chat=%s count=%d", chat, i+1)) { t.Fatal(rec.String()) } }
-   if strings.Count(rec.String(), "[INFO]") != 2 || strings.Contains(rec.String(), "hello") { t.Fatal(rec.String()) }
-   index := 1; if path == "delete_for_me" { index = 2 }
-   if store.removals.counts[index].Load() != 3 { t.Fatal("counter differs from chat totals") }
-  })
- }
+	for _, path := range []string{"chat_delete", "delete_for_me"} {
+		t.Run(path, func(t *testing.T) {
+			store := newTestMessageStore(t)
+			chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
+			var keys []mediaRow
+			for i, chat := range chats {
+				for n := 0; n <= i; n++ {
+					id := fmt.Sprintf("id-%d", n)
+					seedMessage(t, store, id, chat, true)
+					keys = append(keys, mediaRow{ID: id, ChatJID: chat})
+				}
+			}
+			rec := installRecordingLogger(t)
+			var err error
+			if path == "chat_delete" {
+				_, err = store.deleteChatRows(context.Background(), chats, time.Now().Add(time.Hour), nil)
+			} else {
+				_, err = store.deleteMessageRows(context.Background(), keys)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, chat := range chats {
+				if !strings.Contains(rec.String(), fmt.Sprintf("chat=%s count=%d", chat, i+1)) {
+					t.Fatal(rec.String())
+				}
+			}
+			if strings.Count(rec.String(), "[INFO]") != 2 || strings.Contains(rec.String(), "hello") {
+				t.Fatal(rec.String())
+			}
+			index := 1
+			if path == "delete_for_me" {
+				index = 2
+			}
+			if store.removals.counts[index].Load() != 3 {
+				t.Fatal("counter differs from chat totals")
+			}
+		})
+	}
 }
 
 func TestMessageRemovalUnknownTimestamp(t *testing.T) {
- for _, path := range []string{"local_delete", "delete_for_me"} {
-  t.Run(path, func(t *testing.T) {
-   store := newTestMessageStore(t)
-   const chat = "5511999999999@s.whatsapp.net"
-   seedMessage(t, store, "unknown-time", chat, true)
-   if _, err := store.db.Exec(`UPDATE messages SET timestamp=NULL WHERE id='unknown-time'`); err != nil { t.Fatal(err) }
-   var err error
-   if path == "local_delete" { err = store.DeleteMessageRow("unknown-time", chat) } else {
-    _, err = store.deleteMessageRows(context.Background(), []mediaRow{{ID:"unknown-time", ChatJID:chat}})
-   }
-   if err != nil { t.Fatal(err) }
-   var n int
-   if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id='unknown-time' AND message_timestamp IS NULL`).Scan(&n); err != nil || n != 1 { t.Fatalf("unknown time lost: %d %v", n, err) }
-  })
- }
+	for _, path := range []string{"local_delete", "delete_for_me"} {
+		t.Run(path, func(t *testing.T) {
+			store := newTestMessageStore(t)
+			const chat = "5511999999999@s.whatsapp.net"
+			seedMessage(t, store, "unknown-time", chat, true)
+			if _, err := store.db.Exec(`UPDATE messages SET timestamp=NULL WHERE id='unknown-time'`); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if path == "local_delete" {
+				err = store.DeleteMessageRow("unknown-time", chat)
+			} else {
+				_, err = store.deleteMessageRows(context.Background(), []mediaRow{{ID: "unknown-time", ChatJID: chat}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id='unknown-time' AND message_timestamp IS NULL`).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("unknown time lost: %d %v", n, err)
+			}
+		})
+	}
 }
 
 func TestMessageRemovalBoundedIDsAndRepeat(t *testing.T) {

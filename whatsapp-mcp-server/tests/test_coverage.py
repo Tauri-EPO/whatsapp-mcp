@@ -650,8 +650,13 @@ def test_removal_restored_under_twin_without_chat_row(removals, reverse):
     removed_chat, live_chat = (BOB, lid) if reverse else (lid, BOB)
     with removals.messages() as conn:
         conn.execute("INSERT OR IGNORE INTO chats(jid) VALUES (?)", (live_chat,))
-        conn.execute("INSERT INTO message_removals VALUES ('restored-twin', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
-        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-twin', ?, '2026-07-25')", (live_chat,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('restored-twin', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (removed_chat,),
+        )
+        conn.execute(
+            "INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-twin', ?, '2026-07-25')", (live_chat,)
+        )
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
@@ -660,7 +665,9 @@ def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
 
     lid = f"{BOB_LID}@lid"
     with removals.messages() as conn:
-        conn.execute("INSERT INTO message_removals VALUES ('lid-only', ?, '2026-09-01', 'local_delete', '2026-07-25')", (lid,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('lid-only', ?, '2026-09-01', 'local_delete', '2026-07-25')", (lid,)
+        )
     monkeypatch.setenv("WHATSAPP_ALLOWED_CHATS", BOB)
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
     rows = whatsapp.coverage(by_chat=True)["items"]
@@ -670,7 +677,9 @@ def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
 
 def test_removal_unknown_message_time(removals):
     with removals.messages() as conn:
-        conn.execute("INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', 'local_delete', NULL)", (ALICE,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('unknown-time', ?, '2026-09-04', 'local_delete', NULL)", (ALICE,)
+        )
     result = whatsapp.coverage()["removed"]
     assert result["messages"] == 3 and result["last_removed_at"] == "2026-09-04"
     assert whatsapp.coverage(after="2026-07-01")["removed"]["messages"] == 2
@@ -686,14 +695,27 @@ def test_removal_hint_names_local_cleanup(removals, after):
 def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
     statements = []
     connect = whatsapp._connect_messages_db
+
     def traced():
         conn = connect()
         conn.set_trace_callback(statements.append)
         return conn
+
     monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
     assert len(whatsapp.coverage(by_chat=True)["items"]) > 1
     assert sum("sqlite_master" in sql and "name='message_removals'" in sql for sql in statements) == 1
     assert sum("FROM message_removals" in sql for sql in statements) == 2  # identity scan and grouped page query
+
+
+def test_removal_breakdown_is_bounded_and_largest_first(removals):
+    with removals.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            [(f"extra-{i}-{n}", f"empty-{i}@example.invalid") for i in range(51) for n in range(i % 4 + 1)],
+        )
+    result = whatsapp.coverage()["removed"]
+    assert len(result["by_chat"]) == 50 and result["truncated"]
+    assert list(result["by_chat"].values()) == sorted(result["by_chat"].values(), reverse=True)
 
 
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
