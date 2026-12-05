@@ -6475,7 +6475,7 @@ def _coverage_removed(
             ROW_NUMBER() OVER (
             PARTITION BY id, canonical ORDER BY
               CASE path WHEN 'chat_delete' THEN 0 WHEN 'delete_for_me' THEN 1
-                        WHEN 'orphan' THEN 2 ELSE 3 END,
+                        WHEN 'orphan' THEN 2 WHEN 'local_delete' THEN 3 ELSE 4 END,
               removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows
             WHERE (id, canonical) IN (SELECT id, canonical FROM duplicates)),
         combined AS (
@@ -7070,7 +7070,7 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
             "Inspect removed.by_chat for local_delete removals. "
             "Only local_delete removals may return through request_history. "
         )
-    erased = removed["messages"] - removed["by_path"]["local_delete"]
+    erased = sum(removed["by_path"][path] for path in ("chat_delete", "delete_for_me", "orphan"))
     if erased:
         explanation += (
             f"{erased} messages were deleted on WhatsApp through delete_chat / delete_messages_for_me "

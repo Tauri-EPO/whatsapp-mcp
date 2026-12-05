@@ -485,7 +485,8 @@ def coverage(
     removed reports messages, first_removed_at, last_removed_at and by_path for
     local removals with no live row; each by_chat item has a removed count.
     Counts deduplicate message IDs within a canonical conversation across aliases;
-    erasure paths win over local_delete. Accepted chat deletion supersedes older
+    erasure paths win over local_delete. Unknown future paths remain counts in
+    by_path only, without a recovery claim or a chat breakdown. Accepted chat deletion supersedes older
     local-only removals through the anchor, and delete-for-me supersedes its IDs.
     removed.first_message_time / last_message_time give only local_delete messages'
     own time range (unknown times ignored), separate from when deletion ran.

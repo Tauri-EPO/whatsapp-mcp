@@ -1238,3 +1238,31 @@ def test_removal_ranking_work_only_visits_duplicate_copies(identity_archive):
             assert visits == 2  # SQLite runs ranking only for the two copies.
     finally:
         reader.close()
+
+
+@pytest.mark.parametrize("known", [None, "local_delete", "orphan", "delete_for_me", "chat_delete"])
+def test_removal_unknown_path_makes_no_recovery_claim(identity_archive, known):
+    with identity_archive.messages() as conn:
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('same-id', ?, '2026-09-02', 'future_path', '2026-07-25')",
+            (IDENTITY_SPELLINGS[0],),
+        )
+        if known:
+            conn.execute(
+                "INSERT INTO message_removals VALUES ('same-id', ?, '2026-09-01', ?, '2026-07-25')",
+                (IDENTITY_SPELLINGS[2], known),
+            )
+    result = whatsapp.coverage()
+    removed = result["removed"]
+    assert removed["messages"] == 1
+    assert removed["by_path"].get(known or "future_path") == 1
+    if known is None:
+        assert removed["by_chat"] == {}
+        assert removed["first_message_time"] is None
+        assert "cannot be refilled" not in result["hint"]
+        assert "removals may return" not in result["hint"]
+    elif known == "local_delete":
+        assert sum(removed["by_chat"].values()) == 1
+    else:
+        assert removed["by_chat"] == {}
+        assert "1 messages were deleted on WhatsApp" in result["hint"]
