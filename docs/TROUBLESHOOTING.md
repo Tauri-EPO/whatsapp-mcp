@@ -82,6 +82,22 @@ WhatsApp's own descriptions of sending behaviour, not the bridge's diagnosis.
 
 ## LID migration collisions and phone removals
 
+Cached files stay in `store/<lid>@lid/` when their message rows move to a phone
+chat. Nothing needs moving: local reads and downloads try the phone directory
+first, then the legacy directories recorded in `lid_chat_migrations`, without
+asking the live LID map or downloading cached bytes again. New downloads write
+only to the phone directory. Purge removes both copies when the same file is in
+both directories; inventory, usage and quota prefer the phone copy and count it
+once. Retention still ages physical files in place.
+
+A later mapping guard can leave newer rows in the LID chat alongside earlier
+migrated rows. Directory-wide operations assign a legacy file to the recorded
+phone chat only when that chat has its message ID and the LID chat does not;
+otherwise it stays with the LID chat. With no retained LID rows, the whole legacy
+directory belongs to the recorded phone chat. An unrecorded LID directory stays
+with its LID chat. Symlinked directories and files are refused. S3 objects use
+content hashes; their message references already move with the archived rows.
+
 Startup moves poll definitions and votes with migrated messages. It also
 recovers old LID-keyed poll rows only when the destination archive holds that
 poll's message. The phone definition wins a collision; votes use resolved bare
@@ -142,8 +158,8 @@ sender, its sender identity, namespace and ownership flag travel with the
 adopted payload. The newest recorded disappearing-message setting also
 survives the chat merge, including an explicit disabling. The timestamp
 travels with the snapshot because it names cached media files. S3 references
-follow the matching hash; local cached files stay in their legacy directory,
-as before, so a download may need to fetch them again. Collision totals are
+follow the matching hash; local cached files stay reachable in their recorded
+legacy directory. Collision totals are
 logged rather than exposed as a metric: the startup migration has no registry.
 
 `Skipping LID chat ...: mapping changed` means a previously migrated LID now

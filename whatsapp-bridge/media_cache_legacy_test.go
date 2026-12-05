@@ -1,0 +1,226 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+const legacyCacheChat = "111@lid"
+const phoneCacheChat = "222@s.whatsapp.net"
+
+func migratedCacheFixture(t *testing.T) (*Bridge, mediaRow, string) {
+	t.Helper()
+	t.Setenv(storeDirEnv, t.TempDir())
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	b.Connected = func() bool { return true }
+	stamp := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := ms.StoreChat(legacyCacheChat, "Alice", stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "CACHED", ChatJID: legacyCacheChat, MediaType: "image", Timestamp: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	name := mediaFileName("image", stamp, "CACHED", "")
+	dir := filepath.Join(storeDir(), legacyCacheChat)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, name)
+	if err := os.WriteFile(file, []byte("legacy bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(lidCollisionMapping(t), testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	row, err := ms.MediaRow("CACHED", phoneCacheChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, row, file
+}
+
+func TestMigratedCacheDownloadAndRead(t *testing.T) {
+	b, row, file := migratedCacheFixture(t)
+	// No CDN credentials or connected SDK: a network fetch cannot succeed.
+	rec := httptest.NewRecorder()
+	b.handleDownload()(rec, downloadRequest("", `{"message_id":"CACHED","chat_jid":"222@s.whatsapp.net"}`))
+	var response DownloadMediaResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != 200 || !response.Success || response.Path != file {
+		t.Fatal(rec.Code, rec.Body.String(), err)
+	}
+	f, _, err := b.mediaStorage().Open(context.Background(), row, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(data) != "legacy bytes" {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestMigratedCachePurgeAndDuplicates(t *testing.T) {
+	for _, criteria := range []bool{false, true} {
+		for _, duplicate := range []bool{false, true} {
+			t.Run(strings.Join([]string{map[bool]string{true: "criteria", false: "id"}[criteria], map[bool]string{true: "duplicate", false: "legacy"}[duplicate]}, "/"), func(t *testing.T) {
+				b, row, legacy := migratedCacheFixture(t)
+				phone := filepath.Join(storeDir(), phoneCacheChat, filepath.Base(legacy))
+				if duplicate {
+					if err := os.MkdirAll(filepath.Dir(phone), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(phone, []byte("phone"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				usage, err := b.mediaStorage().Usage(t.Context())
+				wantBytes := int64(len("legacy bytes"))
+				if duplicate {
+					wantBytes = 5
+				}
+				if err != nil || usage.Files != 1 || usage.Bytes != wantBytes {
+					t.Fatal(usage, err)
+				}
+				entry, err := b.mediaStorage().Lookup(t.Context(), row)
+				if err != nil || entry == nil || (duplicate && entry.Bytes != 5) {
+					t.Fatal(entry, err)
+				}
+				body := `{"items":[{"message_id":"CACHED","chat_jid":"222@s.whatsapp.net"}],"dry_run":false}`
+				if criteria {
+					body = `{"chat_jid":"222@s.whatsapp.net","dry_run":false}`
+				}
+				code, result := purgeCall(t, b, body)
+				if code != 200 || result.PurgedFiles != 1 || fileExists(legacy) || fileExists(phone) {
+					t.Fatal(code, result)
+				}
+			})
+		}
+	}
+}
+
+func TestMigratedCacheMixedDirectoryOwnership(t *testing.T) {
+	b, row, migrated := migratedCacheFixture(t)
+	stamp := time.Now().Truncate(time.Second)
+	if err := b.Store.StoreChat(legacyCacheChat, "Alice", stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.StoreMessage(storedMessage{ID: "RETAINED", ChatJID: legacyCacheChat, MediaType: "image", Timestamp: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	retained := filepath.Join(filepath.Dir(migrated), mediaFileName("image", stamp, "RETAINED", ""))
+	if err := os.WriteFile(retained, []byte("retained"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := lidCollisionMapping(t)
+	changeLIDMap(t, changed, `UPDATE whatsmeow_lid_map SET pn='444' WHERE lid='111'`)
+	if err := b.Store.MigrateLegacyLIDChatsToPhoneJIDs(changed, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	if err := b.eachCachedMedia(t.Context(), func(chat string, _ *cachedMedia) { counts[chat]++ }); err != nil || counts[phoneCacheChat] != 1 || counts[legacyCacheChat] != 1 {
+		t.Fatal(counts, err)
+	}
+	if entry, err := b.mediaStorage().Lookup(t.Context(), row); err != nil || entry == nil {
+		t.Fatal(entry, err)
+	}
+	b.Store.db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := b.eachCachedMedia(ctx, func(_ string, _ *cachedMedia) {
+		var count int
+		if err := b.Store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&count); err != nil {
+			t.Error("ownership cursor was not drained before disk callbacks", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	b.handleOperatorMediaUsage(rec, httptest.NewRequest("GET", "/operator/v1/media/usage", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), phoneCacheChat) || !strings.Contains(rec.Body.String(), legacyCacheChat) {
+		t.Fatal("operator attribution lost a namespace", rec.Code, rec.Body.String())
+	}
+	code, result := purgeCall(t, b, `{"chat_jid":"222@s.whatsapp.net","dry_run":false}`)
+	if code != 200 || result.PurgedFiles != 1 || fileExists(migrated) || !fileExists(retained) {
+		t.Fatal(code, result)
+	}
+}
+
+func TestMigratedCacheRetentionAndEviction(t *testing.T) {
+	for _, eviction := range []bool{false, true} {
+		t.Run(map[bool]string{true: "eviction", false: "retention"}[eviction], func(t *testing.T) {
+			b, _, file := migratedCacheFixture(t)
+			old := time.Now().Add(-48 * time.Hour)
+			if err := os.Chtimes(file, old, old); err != nil {
+				t.Fatal(err)
+			}
+			if eviction {
+				b.MediaQuotaBytes, b.MediaEvictTypes = 12, []string{"image"}
+				_, release, err := b.acquireMediaQuota(t.Context(), 1)
+				release()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				removed, _, failed := b.mediaStorage().Sweep(t.Context(), 24*time.Hour, nil, time.Now())
+				if removed != 1 || failed != 0 {
+					t.Fatal(removed, failed)
+				}
+			}
+			if fileExists(file) {
+				t.Fatal("legacy cache file survived cleanup")
+			}
+		})
+	}
+}
+
+func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
+	for _, kind := range []string{"unrecorded", "file_link", "directory_link"} {
+		t.Run(kind, func(t *testing.T) {
+			b, row, file := migratedCacheFixture(t)
+			if kind == "unrecorded" {
+				if _, err := b.Store.db.Exec(`DELETE FROM lid_chat_migrations`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink fixture requires Unix")
+				}
+				target := filepath.Join(t.TempDir(), "outside")
+				if kind == "directory_link" {
+					if err := os.Rename(filepath.Dir(file), target); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, filepath.Dir(file)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.Rename(file, target); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, file); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if entry, _ := b.mediaStorage().Lookup(t.Context(), row); entry != nil {
+				t.Fatal("unowned or linked file accepted", entry)
+			}
+			_, err := b.mediaStorage().Delete(t.Context(), []mediaRow{row}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fileExists(file) {
+				t.Fatal("unowned or linked file removed")
+			}
+		})
+	}
+}

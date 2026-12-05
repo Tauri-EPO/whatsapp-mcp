@@ -374,7 +374,12 @@ func (b *Bridge) handleMediaPurge() http.HandlerFunc {
 		}
 
 		var rows []mediaRow
-		finder := &cachedMediaFinder{root: b.StoreRoot}
+		legacy, err := b.Store.mediaCacheLegacy(r.Context(), len(req.Items) == 0)
+		if err != nil {
+			writeError(w, 503, "Media ownership unavailable")
+			return
+		}
+		finder := &cachedMediaFinder{root: b.StoreRoot, legacy: legacy}
 		defer finder.Close()
 		storage := b.mediaStorage()
 		if b.MediaStorage == nil {

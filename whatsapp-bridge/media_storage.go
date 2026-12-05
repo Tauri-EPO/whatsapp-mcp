@@ -113,13 +113,22 @@ func (s localMediaStorage) OpenRange(ctx context.Context, row mediaRow, offset, 
 type localMediaStorage struct {
 	root   *os.Root
 	finder *cachedMediaFinder
+	store  *MessageStore
+	legacy *mediaCacheLegacy
+}
+
+func (s localMediaStorage) cacheLegacy(ctx context.Context, wide bool) (*mediaCacheLegacy, error) {
+	if s.legacy != nil {
+		return s.legacy, nil
+	}
+	return s.store.mediaCacheLegacy(ctx, wide)
 }
 
 func (b *Bridge) mediaStorage() mediaStorage {
 	if b.MediaStorage != nil {
 		return b.MediaStorage
 	}
-	return localMediaStorage{root: b.StoreRoot}
+	return localMediaStorage{root: b.StoreRoot, store: b.Store}
 }
 
 func (localMediaStorage) Backend() string { return "local" }
@@ -128,29 +137,39 @@ func (s localMediaStorage) Lookup(ctx context.Context, row mediaRow) (*mediaCach
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	found, err := findCachedMedia(s.root, chatMediaRel(row.ChatJID), mediaFileNames(row.MediaType, row.Timestamp, row.ID, row.Filename))
+	legacy, err := s.cacheLegacy(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	found, err := legacy.find(s.root, chatMediaRel(row.ChatJID), mediaFileNames(row.MediaType, row.Timestamp, row.ID, row.Filename))
 	if found == nil {
 		return nil, err
 	}
 	defer found.Close()
-	return &mediaCacheEntry{Name: found.name, Path: path.Join(chatMediaRel(row.ChatJID), found.name), Bytes: found.info.Size()}, nil
+	return &mediaCacheEntry{Name: found.name, Path: path.Join(found.chat, found.name), Bytes: found.info.Size()}, nil
 }
 
 func (s localMediaStorage) Open(ctx context.Context, row mediaRow, name string) (io.ReadCloser, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if name == "" {
-		entry, err := s.Lookup(ctx, row)
-		if err != nil {
-			return nil, 0, err
-		}
-		if entry == nil {
-			return nil, 0, os.ErrNotExist
-		}
-		name = entry.Name
+	legacy, err := s.cacheLegacy(ctx, false)
+	if err != nil {
+		return nil, 0, err
 	}
-	return openStoreMedia(s.root, chatMediaRel(row.ChatJID), name)
+	names := mediaFileNames(row.MediaType, row.Timestamp, row.ID, row.Filename)
+	if name != "" {
+		names = []string{name}
+	}
+	found, err := legacy.find(s.root, chatMediaRel(row.ChatJID), names)
+	if found == nil {
+		if err == nil {
+			err = os.ErrNotExist
+		}
+		return nil, 0, err
+	}
+	defer found.Close()
+	return openStoreMedia(s.root, found.chat, found.name)
 }
 
 func (s localMediaStorage) Write(ctx context.Context, row mediaRow, fill func(string) (int64, error)) (int64, error) {
@@ -174,7 +193,11 @@ func (s localMediaStorage) Write(ctx context.Context, row mediaRow, fill func(st
 func (s localMediaStorage) Delete(ctx context.Context, rows []mediaRow, dry bool) ([]PurgeResult, error) {
 	finder := s.finder
 	if finder == nil {
-		finder = &cachedMediaFinder{root: s.root}
+		legacy, err := s.cacheLegacy(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		finder = &cachedMediaFinder{root: s.root, legacy: legacy}
 		defer finder.Close()
 	}
 	results := make([]PurgeResult, 0, len(rows))
@@ -189,7 +212,11 @@ func (s localMediaStorage) Delete(ctx context.Context, rows []mediaRow, dry bool
 
 func (s localMediaStorage) Usage(ctx context.Context) (mediaCacheUsage, error) {
 	var usage mediaCacheUsage
-	err := eachCachedMediaContext(ctx, s.root, func(chat string, file *cachedMedia) {
+	legacy, err := s.cacheLegacy(ctx, true)
+	if err != nil {
+		return usage, err
+	}
+	err = legacy.each(ctx, s.root, func(chat string, file *cachedMedia) {
 		usage.Bytes += file.info.Size()
 		usage.Files++
 		if chat == "status@broadcast" {

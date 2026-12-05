@@ -119,6 +119,14 @@ type exportCounts struct{ skippedMedia int64 }
 
 func (b *Bridge) exportWalk(ctx context.Context, messages, notes, contacts *sql.Tx, media bool, intent []byte, counts ...*exportCounts) archiveWalk {
 	return func(emit func(archiveEntry) error) error {
+		var legacy *mediaCacheLegacy
+		if media && exportTableExists(ctx, messages, "lid_chat_migrations") {
+			var err error
+			legacy, err = readMediaCacheLegacy(ctx, messages, false)
+			if err != nil {
+				return err
+			}
+		}
 		if len(counts) > 0 {
 			counts[0].skippedMedia = 0
 		}
@@ -151,7 +159,7 @@ func (b *Bridge) exportWalk(ctx context.Context, messages, notes, contacts *sql.
 					}
 					row["media_ref"] = nil
 					if media {
-						found, err := b.exportMedia(row)
+						found, err := b.exportMedia(row, legacy)
 						if err != nil {
 							if errors.Is(err, errMediaPath) {
 								if len(counts) > 0 {
@@ -196,7 +204,7 @@ func (b *Bridge) exportWalk(ctx context.Context, messages, notes, contacts *sql.
 			if err := rows.Scan(&id, &chat, &kind, &timestamp, &filename); err != nil {
 				return err
 			}
-			found, err := b.exportMedia(map[string]any{"id": id, "chat": chat, "media_type": kind, "timestamp": timestamp, "filename": filename})
+			found, err := b.exportMedia(map[string]any{"id": id, "chat": chat, "media_type": kind, "timestamp": timestamp, "filename": filename}, legacy)
 			if err != nil {
 				if errors.Is(err, errMediaPath) {
 					continue
@@ -231,7 +239,7 @@ func (b *Bridge) exportWalk(ctx context.Context, messages, notes, contacts *sql.
 	}
 }
 
-func (b *Bridge) exportMedia(row map[string]any) (*cachedMedia, error) {
+func (b *Bridge) exportMedia(row map[string]any, legacy ...*mediaCacheLegacy) (*cachedMedia, error) {
 	kind, _ := row["media_type"].(string)
 	switch kind {
 	case "image", "video", "audio", "document", "sticker":
@@ -249,7 +257,16 @@ func (b *Bridge) exportMedia(row map[string]any) (*cachedMedia, error) {
 		return nil, errMediaPath
 	}
 	filename, _ := row["filename"].(string)
-	return findCachedMedia(b.StoreRoot, chatMediaRel(chat), mediaFileNames(kind, timestamp, id, filename))
+	var snapshot *mediaCacheLegacy
+	if len(legacy) > 0 {
+		snapshot = legacy[0]
+	} else {
+		snapshot, err = b.Store.mediaCacheLegacy(b.ctx, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return snapshot.find(b.StoreRoot, chatMediaRel(chat), mediaFileNames(kind, timestamp, id, filename))
 }
 
 func exportManifest(created time.Time, counts ...*exportCounts) func(io.Writer, archiveWalk) (int64, error) {

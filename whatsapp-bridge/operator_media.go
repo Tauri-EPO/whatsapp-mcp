@@ -58,7 +58,7 @@ func (b *Bridge) handleOperatorMediaUsage(w http.ResponseWriter, r *http.Request
 	}
 	byChat := map[string]int64{}
 	var total int64
-	err := eachCachedMediaContext(r.Context(), b.StoreRoot, func(chat string, file *cachedMedia) {
+	err := b.eachCachedMedia(r.Context(), func(chat string, file *cachedMedia) {
 		if r.Context().Err() != nil {
 			return
 		}
@@ -228,7 +228,7 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 	// directories and user-created names can never enter the orphan deletion.
 	orphans := map[string]bool{}
 	if req.Type == "status" {
-		if err := eachCachedMediaContext(ctx, b.StoreRoot, func(chat string, file *cachedMedia) {
+		if err := b.eachCachedMedia(ctx, func(chat string, file *cachedMedia) {
 			if chat == "status@broadcast" {
 				orphans[file.name] = true
 			}
@@ -236,10 +236,14 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 			return result, err
 		}
 	}
-	finder := &cachedMediaFinder{root: b.StoreRoot}
+	legacy, err := b.Store.mediaCacheLegacy(ctx, true)
+	if err != nil {
+		return result, err
+	}
+	finder := &cachedMediaFinder{root: b.StoreRoot, legacy: legacy}
 	defer finder.Close()
 	examined := 0
-	_, err := b.Store.EachMediaRowMatchingContext(ctx, req.Chat, time.Time{}, purgeCursor{}, kind, chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
+	_, err = b.Store.EachMediaRowMatchingContext(ctx, req.Chat, time.Time{}, purgeCursor{}, kind, chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
 		examined++
 		if progress != nil && examined%256 == 0 {
 			progress(result)
@@ -300,7 +304,7 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 		return result, ctx.Err()
 	}
 	if req.Type == "status" {
-		err = eachCachedMediaContext(ctx, b.StoreRoot, func(chat string, file *cachedMedia) {
+		err = b.eachCachedMedia(ctx, func(chat string, file *cachedMedia) {
 			if ctx.Err() != nil || chat != "status@broadcast" || !orphans[file.name] || (!before.IsZero() && !file.info.ModTime().Before(before)) {
 				return
 			}

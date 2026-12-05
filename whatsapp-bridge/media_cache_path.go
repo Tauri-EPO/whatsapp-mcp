@@ -92,9 +92,14 @@ type cachedMedia struct {
 	name     string
 	info     os.FileInfo
 	borrowed bool
+	chat     string
+	copies   []*cachedMedia
 }
 
 func (c *cachedMedia) Close() {
+	for _, copy := range c.copies {
+		copy.Close()
+	}
 	if !c.borrowed {
 		_ = c.dir.Close()
 	}
@@ -103,7 +108,15 @@ func (c *cachedMedia) Close() {
 // Remove deletes the file through the directory handle it was found in, so a
 // chat directory swapped for a link after the lookup cannot send the delete
 // somewhere else.
-func (c *cachedMedia) Remove() error { return c.dir.Remove(c.name) }
+func (c *cachedMedia) Remove() error {
+	err := c.dir.Remove(c.name)
+	for _, copy := range c.copies {
+		if copyErr := copy.Remove(); copyErr != nil && !errors.Is(copyErr, fs.ErrNotExist) {
+			err = errors.Join(err, copyErr)
+		}
+	}
+	return err
+}
 
 // findCachedMedia returns the first of names that is cached in chatDir. Nothing
 // cached is (nil, nil). When no name is cached and something other than absence
@@ -124,6 +137,9 @@ func findCachedMedia(root *os.Root, chatDir string, names []string) (*cachedMedi
 		return nil, err
 	}
 	found, err := findCachedMediaInDir(dir, names)
+	if found != nil {
+		found.chat = chatDir
+	}
 	if found == nil {
 		_ = dir.Close()
 	}
@@ -153,9 +169,10 @@ func findCachedMediaInDir(dir *os.Root, names []string) (*cachedMedia, error) {
 // retains no file or policy decisions; each row still performs Lstat. A
 // directory swap cannot redirect a delete to the replacement directory.
 type cachedMediaFinder struct {
-	root *os.Root
-	dir  *os.Root
-	chat string
+	root   *os.Root
+	dir    *os.Root
+	chat   string
+	legacy *mediaCacheLegacy
 }
 
 func (f *cachedMediaFinder) Close() {
@@ -166,6 +183,9 @@ func (f *cachedMediaFinder) Close() {
 }
 
 func (f *cachedMediaFinder) find(chat string, names []string) (*cachedMedia, error) {
+	if f.legacy != nil {
+		return f.legacy.find(f.root, chat, names)
+	}
 	for _, name := range names {
 		if err := checkMediaPathComponents(chat, name); err != nil {
 			return nil, err

@@ -66,7 +66,11 @@ func (b *Bridge) cacheOutboundMedia(ctx context.Context, sent sentMessage, media
 			return 0, err
 		}
 		rel := path.Join(chat, filename)
-		cached, err := findCachedMedia(root, chat, []string{filename})
+		legacy, err := b.Store.mediaCacheLegacy(b.ctx, false)
+		if err != nil {
+			return 0, err
+		}
+		cached, err := legacy.find(root, chat, []string{filename})
 		if err != nil {
 			return 0, err
 		}
