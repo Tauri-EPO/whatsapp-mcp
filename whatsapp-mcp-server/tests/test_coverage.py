@@ -677,6 +677,28 @@ def test_removal_restored_under_ninth_digit_spelling(removals, reverse):
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
+IDENTITY_SPELLINGS = (ALICE, "551199999999@s.whatsapp.net", "123456789012345@lid")
+
+
+@pytest.fixture
+def identity_archive(paired_dbs):
+    with paired_dbs.messages() as conn:
+        conn.execute("CREATE TABLE message_removals(id TEXT, chat_jid TEXT, removed_at TEXT, path TEXT, message_timestamp TEXT)")
+        conn.executemany("INSERT OR IGNORE INTO chats(jid) VALUES (?)", [(jid,) for jid in IDENTITY_SPELLINGS])
+    with paired_dbs.whatsmeow() as conn:
+        conn.execute("INSERT INTO whatsmeow_lid_map VALUES ('123456789012345', '5511999999999')")
+    return paired_dbs
+
+
+@pytest.mark.parametrize("removed_chat", IDENTITY_SPELLINGS)
+@pytest.mark.parametrize("live_chat", IDENTITY_SPELLINGS)
+def test_removal_identity_restoration_matrix(identity_archive, removed_chat, live_chat):
+    with identity_archive.messages() as conn:
+        conn.execute("INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (live_chat,))
+    assert whatsapp.coverage()["removed"]["messages"] == 0
+
+
 def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypatch):
     from tests.conftest import BOB_LID
 

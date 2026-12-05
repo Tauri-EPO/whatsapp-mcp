@@ -6289,16 +6289,28 @@ def _coverage_scope(
     return scope, window, params
 
 
-def _removal_aliases(
+@dataclass(frozen=True)
+class _RemovalIdentities:
+    canonical: dict[str, str]
+    owners: dict[str, str]
+
+
+def _removal_identities(
     cur: sqlite3.Cursor,
     extra: Sequence[str] | None = None,
     *,
     clause: str = "1=1",
     params: Sequence[Any] = (),
-) -> dict[str, str]:
-    """Confirmed identity pairs, including chats that no longer have a row."""
+    twins: ChatTwins = NO_CHAT_TWINS,
+) -> _RemovalIdentities:
+    """One identity graph for restoration, aggregate grouping and page ownership.
+
+    Close confirmed LID edges and both Brazilian phone spellings in either
+    direction, independent of which spellings currently have rows. Stored
+    listing members retain ownership; absent spellings get one listing owner.
+    """
     if extra is None:
-        chats = {
+        seeds = {
             row[0]
             for row in cur.execute(
                 f"SELECT DISTINCT chat_jid FROM (SELECT chat_jid, message_timestamp AS timestamp FROM message_removals) messages WHERE {clause}",  # nosec B608 # coverage supplies fixed scope predicates; all scope values are bound
@@ -6308,28 +6320,59 @@ def _removal_aliases(
     else:
         # A page already knows its admitted chats; never scan the audit table
         # again merely to discover identities outside that page.
-        chats = set(extra)
-    users = [jid.split("@", 1)[0] for jid in chats if jid.endswith(("@lid", "@s.whatsapp.net"))]
-    counterparts = _cached_lid_counterparts(users)
-    phone_pairs = _paired_phone_chats(cur)
-    aliases = {}
-    for jid in chats:
-        user, _, server = jid.partition("@")
-        phone = f"{counterparts[user]}@s.whatsapp.net" if server == "lid" and user in counterparts else jid
-        canonical = phone_pairs.get(phone, phone)
-        aliases[jid] = canonical
-        aliases[phone] = canonical
-        aliases[canonical] = canonical
-        if server == "s.whatsapp.net" and user in counterparts:
-            aliases[f"{counterparts[user]}@lid"] = canonical
-    phones = {jid.split("@", 1)[0] for jid in aliases if jid.endswith("@s.whatsapp.net")}
-    _cached_lid_counterparts(sorted(phones))
-    for phone in phones:
-        hit, lids = _cache_get("pn_to_lid", phone)
-        if hit and lids:
-            for lid in lids:
-                aliases[f"{lid}@lid"] = aliases[f"{phone}@s.whatsapp.net"]
-    return aliases
+        seeds = set(extra)
+    graph: dict[str, set[str]] = {jid: set() for jid in seeds}
+    visited: set[str] = set()
+    while pending := set(graph) - visited:
+        users = sorted({jid.partition("@")[0] for jid in pending if jid.endswith(("@lid", "@s.whatsapp.net"))})
+        counterparts = lid_map_counterparts(users)
+        for jid in pending:
+            visited.add(jid)
+            user, _, server = jid.partition("@")
+            neighbors = []
+            if server == "s.whatsapp.net":
+                if alternate := other_phone_spelling(jid):
+                    neighbors.append(alternate)
+                hit, lids = _cache_get("pn_to_lid", user)
+                if hit and lids:
+                    neighbors.extend(f"{lid}@lid" for lid in lids)
+            elif server == "lid" and user in counterparts:
+                neighbors.append(f"{counterparts[user]}@s.whatsapp.net")
+            for other in neighbors:
+                graph[jid].add(other)
+                graph.setdefault(other, set()).add(jid)
+
+    policy = CHAT_POLICY.effective()
+    stored: set[str] = set()
+    for chunk in _in_chunks(sorted(graph)):
+        stored.update(jid for (jid,) in cur.execute(
+            f"SELECT jid FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # only fixed placeholders; graph members are bound
+            chunk,
+        ) if policy.allows(jid))
+    canonical: dict[str, str] = {}
+    owners = {jid: twins.listing_jid(jid) for jid in stored}
+    remaining = set(graph)
+    while remaining:
+        members: set[str] = set()
+        pending_members = {min(remaining)}
+        while pending_members:
+            member = pending_members.pop()
+            if member in members:
+                continue
+            members.add(member)
+            pending_members.update(graph[member] - members)
+        remaining.difference_update(members)
+        listed = {owners[jid] for jid in members if jid in stored}
+        reported = {twin.jid if (twin := twins.merged_row(jid)) else jid for jid in listed}
+        candidates = reported or members
+        phones = [jid for jid in candidates if jid.endswith("@s.whatsapp.net")]
+        key = min(phones or candidates, key=lambda jid: (len(jid), jid))
+        default_owner = owners.get(key) or (min(listed) if listed else None)
+        for member in members:
+            canonical[member] = key
+            if member not in owners and default_owner is not None:
+                owners[member] = default_owner
+    return _RemovalIdentities(canonical, owners)
 
 
 def _coverage_removed(
@@ -6337,7 +6380,8 @@ def _coverage_removed(
     clause: str,
     params: Sequence[Any],
     *,
-    aliases: dict[str, str] | None = None,
+    identities: _RemovalIdentities | None = None,
+    twins: ChatTwins = NO_CHAT_TWINS,
     chat_limit: int | None = 50,
 ) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
@@ -6349,10 +6393,10 @@ def _coverage_removed(
         "by_chat": {},
         "truncated": False,
     }
-    if aliases is None:
+    if identities is None:
         if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
             return result
-        aliases = _removal_aliases(cur, clause=clause, params=params)
+        identities = _removal_identities(cur, clause=clause, params=params, twins=twins)
     cur.execute(
         f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
         scoped AS (SELECT * FROM
@@ -6365,7 +6409,7 @@ def _coverage_removed(
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
         (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
-        (json.dumps(aliases), *params, chat_limit + 1 if chat_limit is not None else -1),
+        (json.dumps(identities.canonical), *params, chat_limit + 1 if chat_limit is not None else -1),
     )
     for kind, path, count, first, last in cur.fetchall():
         if kind == "chat":
@@ -6476,25 +6520,9 @@ def _coverage_by_chat(
         for jid, *_ in rows:
             twin = merged[jid]
             page_members.extend(twin.aliases if twin else [jid])
-        identities = _removal_aliases(cur, page_members)
-        stored = {row[0] for row in cur.execute("SELECT jid FROM chats")}
-        owners = {member: twins.listing_jid(member) for member in stored}
-        for alias, canonical in identities.items():
-            if alias not in owners:
-                candidates = sorted(
-                    {twins.listing_jid(member) for member in stored if identities.get(member, member) == canonical}
-                )
-                if canonical in stored:
-                    owners[alias] = twins.listing_jid(canonical)
-                elif candidates:
-                    owners[alias] = candidates[0]
+        identities = _removal_identities(cur, page_members, twins=twins)
         for jid, *_ in rows:
-            twin = merged[jid]
-            members = twin.aliases if twin else [jid]
-            canonical = {identities.get(member, member) for member in members}
-            aliases_by_jid[jid] = [
-                alias for alias, owner in identities.items() if owner in canonical and owners.get(alias) == jid
-            ]
+            aliases_by_jid[jid] = [alias for alias, owner in identities.owners.items() if owner == jid]
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
         removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])
@@ -6502,7 +6530,7 @@ def _coverage_by_chat(
             cur,
             removal_where,
             [*window_params, *page_aliases, *policy_params],
-            aliases=identities,
+            identities=identities,
             chat_limit=None,
         )["by_chat"]
     items = []
@@ -6819,7 +6847,7 @@ def coverage(
             tuple(msg_params),
         )
         total_messages, first_time, last_time = cur.fetchone()
-        removed = _coverage_removed(cur, msg_clause, msg_params)
+        removed = _coverage_removed(cur, msg_clause, msg_params, twins=twins)
 
         cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_clause}", tuple(chat_params))  # nosec B608 # fixed chat/policy/hidden-twin clauses; chat_params binds their values
         chats_total = int(cur.fetchone()[0] or 0)
