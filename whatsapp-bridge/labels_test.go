@@ -363,7 +363,7 @@ func TestLabelsUnusedFullSyncEventsAreIgnored(t *testing.T) {
 	}
 	b.handleEvent(&events.LabelEdit{}, nil)
 	b.handleEvent(&events.LabelAssociationChat{}, nil)
-	if got := log.String(); strings.Contains(strings.ToLower(got), "label") {
+	if got := log.String(); got != "" {
 		t.Fatal(got)
 	}
 	for _, table := range []string{"labels", "chat_labels", "messages", "chats"} {
