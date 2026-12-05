@@ -135,6 +135,7 @@ func TestUndecryptableRequests(t *testing.T) {
 func TestUndecryptableDelayedRequest(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 	b.Connected = func() bool { return true }
+	b.ReadOnly = readOnlyPolicy{enabled: true}
 	b.UndecryptableDelay = time.Nanosecond
 	sent := make(chan struct{}, 1)
 	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { sent <- struct{}{}; return nil }
@@ -144,5 +145,27 @@ func TestUndecryptableDelayedRequest(t *testing.T) {
 	case <-sent:
 	case <-time.After(5 * time.Second):
 		t.Fatal("request did not run")
+	}
+}
+
+func TestUndecryptableBurstAndFixedMetrics(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	b.Connected = func() bool { return true }
+	b.UndecryptableDelay = time.Hour
+	calls := 0
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	for i := range 6 {
+		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: fmt.Sprintf("burst-%d", i), Timestamp: time.Now()}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		b.requestUndecryptable(info, phone.String())
+	}
+	if calls != 5 || b.metrics.undecryptableRequests[2].Load() != 1 {
+		t.Fatalf("burst calls=%d", calls)
+	}
+	for _, label := range []string{`reason="unavailable"`, `reason="unavailable_view_once"`, `reason="decrypt_failed"`, `reason="decrypt_failed_hidden"`, `result="sent"`, `result="failed"`, `result="rate_limited"`} {
+		if !strings.Contains(b.renderMetrics(), label) {
+			t.Errorf("missing metric label %s", label)
+		}
 	}
 }
