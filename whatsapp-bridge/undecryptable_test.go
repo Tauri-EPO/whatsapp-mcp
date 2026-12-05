@@ -535,6 +535,42 @@ func TestUndecryptableWireIdentityAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestUndecryptableRevokeAuthor(t *testing.T) {
+	for _, mode := range []string{"other-user", "wrong-namespace", "wrong-direction", "matching", "twin-author"} {
+		t.Run(mode, func(t *testing.T) {
+			mapping := &mockLIDStore{}
+			b, _ := unreadableBridge(t, mapping)
+			chat := types.NewJID("120363000000000001", types.GroupServer)
+			phone := types.NewJID("5511999999999", types.DefaultUserServer)
+			lid := types.NewJID("123456789", types.HiddenUserServer)
+			original := unreadableInfo("target", chat, time.Now())
+			original.Sender = phone
+			if mode == "twin-author" {
+				original.Sender = lid
+			}
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: original})
+			revoke := unreadableInfo("revoke", chat, time.Now())
+			revoke.Sender = phone
+			switch mode {
+			case "other-user":
+				revoke.Sender = types.NewJID("123456789", types.DefaultUserServer)
+			case "wrong-namespace":
+				revoke.Sender = types.NewJID(phone.User, types.HiddenUserServer)
+			case "wrong-direction":
+				revoke.IsFromMe = true
+			case "twin-author":
+				mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+				mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+			}
+			b.handleMessage(&events.Message{Info: revoke, Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{ID: proto.String(original.ID)}}}})
+			cleared := mode == "matching" || mode == "twin-author"
+			if (unreadableCount(t, b.Store) == 0) != cleared {
+				t.Fatal("unauthorized or missed revoke", mode)
+			}
+		})
+	}
+}
+
 func TestUndecryptableInvalidWireAndStaleEntries(t *testing.T) {
 	for _, mode := range []string{"invalid", "recovered", "twin-recovered"} {
 		t.Run(mode, func(t *testing.T) {

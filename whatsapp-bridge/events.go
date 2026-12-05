@@ -68,7 +68,6 @@ func (b *Bridge) handleMessageRevoke(msg *waE2E.Message, chatJID string, eventTi
 	}
 	deletedAt := time.Unix(eventTimestamp, 0)
 	b.storeLive("retracted message", targetID, chatJID, func() error { return b.Store.MarkMessageDeleted(targetID, chatJID, deletedAt) })
-	b.clearUndecryptableEntry(chatJID, targetID)
 }
 
 // Handle regular incoming messages with media support
@@ -214,6 +213,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	updateChatEphemeralSettingsFromProtocolMessage(messageStore, chatJID, msg.Message, msg.Info.Timestamp.Unix(), logger)
 	b.handleMessageRevoke(msg.Message, chatJID, msg.Info.Timestamp.Unix())
+	b.clearUndecryptableRevoke(msg.Message, chatJID, storedSenderJID, msg.Info.IsFromMe)
 
 	// Backfill ephemeral state from any regular message's ContextInfo.
 	// EPHEMERAL_SETTING ProtocolMessages and GroupInfo events only fire on

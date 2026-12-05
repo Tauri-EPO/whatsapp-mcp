@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -95,6 +96,9 @@ type undecryptableReader struct {
 type undecryptableEntry struct {
 	chat      string
 	timestamp time.Time
+	sender    string
+	server    sql.NullString
+	own       bool
 }
 type undecryptableMessageKey struct{ id, chat, alias string }
 
@@ -112,7 +116,7 @@ func (r *undecryptableReader) matching(id, chat, alias string) []undecryptableEn
 	if !r.active || id == "" {
 		return nil
 	}
-	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp FROM undecryptable_messages WHERE id=?`, id)
+	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp,sender,sender_server,is_from_me FROM undecryptable_messages WHERE id=?`, id)
 	if err != nil {
 		r.store.undecryptableWarning("entry read", id, chat, err)
 		return nil
@@ -121,7 +125,7 @@ func (r *undecryptableReader) matching(id, chat, alias string) []undecryptableEn
 	for rows.Next() {
 		var entry undecryptableEntry
 		var raw any
-		if err = rows.Scan(&entry.chat, &raw); err != nil {
+		if err = rows.Scan(&entry.chat, &raw, &entry.sender, &entry.server, &entry.own); err != nil {
 			break
 		}
 		entry.timestamp = anchorTime(raw)
@@ -179,6 +183,41 @@ func (b *Bridge) clearUndecryptableEntry(chat, id string) {
 	}
 	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
 	reader.clear(id, chat, "")
+}
+
+// A group member cannot cancel another member's recovery by naming its ID.
+// This applies only to the side table; archived revoke behavior stays unchanged.
+func (b *Bridge) clearUndecryptableRevoke(message *waE2E.Message, chat, sender string, own bool) {
+	protocol := message.GetProtocolMessage()
+	if protocol == nil || protocol.GetType() != waE2E.ProtocolMessage_REVOKE {
+		return
+	}
+	id := protocol.GetKey().GetID()
+	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
+	entries := reader.matching(id, chat, "")
+	if len(entries) == 0 {
+		return
+	}
+	user, namespace := splitSenderJID(sender)
+	server, _ := namespace.(string)
+	alias, err := b.pendingMetadataAlt(reader.ctx, sender)
+	if err != nil {
+		b.Store.undecryptableWarning("revoke author lookup", id, chat, err)
+	}
+	aliasUser, aliasNamespace := splitSenderJID(alias)
+	aliasServer, _ := aliasNamespace.(string)
+	for _, entry := range entries {
+		matches := entry.sender == user && entry.server.Valid == (namespace != nil) && entry.server.String == server
+		if alias != "" && entry.sender == aliasUser && entry.server.Valid == (aliasNamespace != nil) && entry.server.String == aliasServer {
+			matches = true
+		}
+		if entry.own == own && matches {
+			// Recheck the observed author in the DELETE as well as before taking the lock.
+			if _, err := b.Store.db.ExecContext(reader.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, id, entry.chat, entry.sender, entry.server, own); err != nil {
+				b.Store.undecryptableWarning("revoke cleanup", id, entry.chat, err)
+			}
+		}
+	}
 }
 
 type undecryptableRequests struct {
