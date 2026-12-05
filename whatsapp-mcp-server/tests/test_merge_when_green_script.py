@@ -182,7 +182,7 @@ def test_an_update_that_had_nothing_to_do_is_not_waited_on(tmp_path):
     assert len(_calls(calls, "merge")) == 1
 
 
-@pytest.mark.parametrize("polls", ["3", "0", "x"])
+@pytest.mark.parametrize("polls", ["3", "0", "08", "x"])
 def test_the_wait_for_a_new_head_is_bounded_whatever_the_setting(tmp_path, polls):
     """A head that never moves on a branch that goes on reading as behind: the
     script goes back to the main loop, which updates again and gives up by rounds."""
@@ -263,6 +263,15 @@ def test_the_required_list_can_be_replaced_or_emptied(tmp_path):
     done, calls = _run(unrestricted, "12", FAKE_CHECKS=only, MERGE_REQUIRED_CHECKS="")
     assert done.returncode == 0, done.stderr
     assert len(_calls(calls, "merge")) == 1
+
+
+def test_a_required_list_written_one_name_per_line_requires_every_line(tmp_path):
+    done, calls = _run(
+        tmp_path, "12", FAKE_CHECKS="pass:Python Lint", MERGE_REQUIRED_CHECKS="Python Lint\nGo Build\nDocker Build"
+    )
+    assert done.returncode == 3
+    assert "Go Build, Docker Build" in done.stderr
+    assert not _calls(calls, "merge")
 
 
 def test_the_checks_the_script_waits_for_are_jobs_the_workflows_run():

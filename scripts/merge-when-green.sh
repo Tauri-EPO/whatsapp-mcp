@@ -41,9 +41,10 @@ TIMEOUT="${MERGE_TIMEOUT_SECONDS:-5400}"    # the whole run
 API_RETRIES="${MERGE_API_RETRIES:-3}"
 HEAD_POLLS="${MERGE_HEAD_POLLS:-6}"         # polls for an updated branch to show its new head
 [[ "$HEAD_POLLS" =~ ^[0-9]+$ ]] || HEAD_POLLS=6
+HEAD_POLLS=$((10#$HEAD_POLLS)) # "08" is not octal
 # The checks the "protect main" ruleset requires, comma-separated (AGENTS.md
-# section 6); spaces around a name are ignored. Keep it equal to the ruleset;
-# set it empty to require none.
+# section 6) or one per line; spaces around a name are ignored. Keep it equal
+# to the ruleset; set it empty to require none.
 REQUIRED="${MERGE_REQUIRED_CHECKS-Python Lint,Go Build,Docker Build,Bandit Security Scan}"
 
 if [[ $# -lt 1 || ! "$1" =~ ^[0-9]+$ ]]; then
@@ -106,7 +107,7 @@ verdict() {
     return
   fi
   missing=""
-  IFS=',' read -r -a names <<<"$REQUIRED"
+  IFS=',' read -r -a names <<<"${REQUIRED//$'\n'/,}"
   for name in "${names[@]+"${names[@]}"}"; do
     name="${name#"${name%%[![:space:]]*}"}"
     name="${name%"${name##*[![:space:]]}"}"
