@@ -9,6 +9,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -840,5 +841,50 @@ func TestPhoneDeletedForMeDispatchDoesNotReadLIDStore(t *testing.T) {
 	var marked int
 	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
 		t.Fatal(marked, err)
+	}
+}
+
+func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, nil, ms, testLogger())
+	at := time.Now()
+	chat := types.NewJID("222", types.DefaultUserServer)
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprint(i), ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	committed := make(chan struct{}, 200)
+	done := make(chan struct{}, 200)
+	var during atomic.Int64
+	b.phoneDeletionAfterBatch = func() {
+		if b.metrics.phoneDeleteForMe.Load() < 200 {
+			during.Add(1)
+		}
+		committed <- struct{}{}
+	}
+	b.phoneRemovalProcessed = func() { done <- struct{}{} }
+	emit := func(i int) {
+		b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: fmt.Sprint(i), Timestamp: at}, nil)
+	}
+	emit(0)
+	<-committed
+	// Nothing parks this worker: it keeps committing marking/completion writes
+	// concurrently with admission of the remaining observed deletions.
+	for i := 1; i < 200; i++ {
+		emit(i)
+	}
+	for range 200 {
+		<-done
+	}
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 200 {
+		t.Fatal(marked, err)
+	}
+	if b.metrics.storeFailures.Load() != 0 || during.Load() < 2 {
+		t.Fatal("lost admission or no concurrent progress", b.metrics.storeFailures.Load(), during.Load())
 	}
 }

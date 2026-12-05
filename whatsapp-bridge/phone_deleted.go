@@ -15,6 +15,7 @@ import (
 )
 
 const phoneDeletionBatch = 256
+const phoneRemovalAdmission = time.Second
 
 type phoneRemovalObservation struct {
 	kind, id, origin       string
@@ -184,18 +185,18 @@ const pendingPhoneRemovalsSchema = `CREATE TABLE IF NOT EXISTS pending_phone_rem
  PRIMARY KEY(kind,chat_jid,message_id,is_from_me)
 );`
 
-// The event goroutine never sleeps behind a SQLite busy timeout or a retry.
+// Admission tolerates transient writer locks within one fixed wall-clock budget.
 // A busy writer/pool may refuse admission; the caller logs that one loss. Once
 // admitted, work lives in SQLite independently of the current SDK client.
 func (b *Bridge) enqueuePhoneRemoval(v phoneRemovalObservation) error {
-	ctx, cancel := context.WithTimeout(b.ctx, 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(b.ctx, phoneRemovalAdmission)
 	defer cancel()
 	conn, err := b.Store.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+	if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout=1000"); err != nil {
 		return err
 	}
 	defer func() {
