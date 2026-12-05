@@ -25,7 +25,10 @@ const lidCallMovesSQL = `SELECT c.rowid AS source_rowid,lm.pn||'@s.whatsapp.net'
  AND lm.pn!='' AND c.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
  AND EXISTS(SELECT 1 FROM chats dest WHERE dest.jid=lm.pn||'@s.whatsapp.net')`
 
-const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
+// Filter computed identities before materializing: a migrated archive creates
+// no temporary vote rows, while bare voters with namespace proof still work.
+const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,selected_json,voted_at FROM (
+ SELECT v.rowid AS source_rowid,v.poll_message_id,
  CASE WHEN cm.pn IS NOT NULL AND cm.pn!=''
  AND EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net')
  THEN cm.pn||'@s.whatsapp.net' ELSE v.chat_jid END AS chat_jid,
@@ -35,12 +38,14 @@ const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
  OR EXISTS(SELECT 1 FROM messages author
  WHERE author.chat_jid=v.chat_jid AND author.media_type='poll_vote'
  AND author.sender=v.voter AND author.sender_server='lid' AND author.target_message_id=v.poll_message_id))
- THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at
+ THEN vm.pn ELSE v.voter END AS voter,v.selected_json,v.voted_at,
+ v.chat_jid AS original_chat,v.voter AS original_voter
  FROM poll_votes v
  LEFT JOIN %s.whatsmeow_lid_map cm ON cm.lid=CASE WHEN v.chat_jid LIKE '%%@lid' THEN substr(v.chat_jid,1,length(v.chat_jid)-4) END
  LEFT JOIN %s.whatsmeow_lid_map vm ON vm.lid=CASE WHEN v.voter LIKE '%%@lid' THEN substr(v.voter,1,length(v.voter)-4) ELSE v.voter END
  WHERE v.chat_jid NOT IN (%s)
- AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))`
+ AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))
+ ) WHERE chat_jid IS NOT original_chat OR voter IS NOT original_voter`
 
 // A newer vote wins, but an equal-time undecodable copy cannot erase a
 // decoded selection. This only merges archived copies, not separate live events.
@@ -79,10 +84,6 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	// that chat, even if an undecodable vote never had a pointer message.
 	// A known phone user always stays in its own namespace.
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_votes AS ` + fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, alias, alias, alias, guardedLIDChatsSQL)); err != nil {
-		return counts, err
-	}
-	if _, err := tx.Exec(`DELETE FROM tmp_lid_votes WHERE EXISTS(
- SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter IS tmp_lid_votes.voter);`); err != nil {
 		return counts, err
 	}
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM tmp_lid_votes`).Scan(&counts.votes); err != nil {

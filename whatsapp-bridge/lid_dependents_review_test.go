@@ -109,6 +109,41 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDMigratedArchiveMaterializesNoVoteRows(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net'); INSERT INTO messages(id,chat_jid) VALUES ('POLL','222@s.whatsapp.net');
+ WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<200)
+ INSERT INTO poll_votes SELECT 'POLL'||x,'222@s.whatsapp.net','222','[]',NULL FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	tx, finish, err := ms.beginMessageMigration("materialized")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if _, err := tx.Exec(`ATTACH DATABASE ? AS materialized`, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareLIDMigrationGuard(tx, "materialized"); err != nil {
+		t.Fatal(err)
+	}
+	query := fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, "materialized", "materialized", "materialized", guardedLIDChatsSQL)
+	if _, err := tx.Exec(`CREATE TEMP TABLE materialized_votes AS ` + query); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM materialized_votes`).Scan(&count); err != nil || count != 0 {
+		t.Fatal("canonical votes materialized", count, err)
+	}
+	if _, err := tx.Exec(`INSERT INTO poll_votes VALUES ('POLL','111@lid','111','[]',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (` + query + `)`).Scan(&count); err != nil || count != 1 {
+		t.Fatal("changed peer vote not selected", count, err)
+	}
+}
+
 func TestLiveVoteSameSecondCanBecomeUndecodable(t *testing.T) {
 	ms := newTestMessageStore(t)
 	stamp := time.Now().Truncate(time.Second)
