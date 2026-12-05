@@ -38,8 +38,11 @@ func TestPhoneRemovalsObserveOnly(t *testing.T) {
 				}
 			}
 			text := log.String()
-			wantInfo:=1;if kind=="delete_for_me" {wantInfo=0}
- if strings.Count(text, "[INFO]") != wantInfo || !strings.Contains(text, "kind="+kind+" chat="+chat.String()) || strings.Contains(text, "private text") {
+			wantInfo := 1
+			if kind == "delete_for_me" {
+				wantInfo = 0
+			}
+			if strings.Count(text, "[INFO]") != wantInfo || !strings.Contains(text, "kind="+kind+" chat="+chat.String()) || strings.Contains(text, "private text") {
 				t.Fatal(text)
 			}
 			for _, line := range strings.Split(text, "\n") {
@@ -89,8 +92,11 @@ func TestPhoneRemovalOwnPatchEcho(t *testing.T) {
 				t.Fatal(log.String())
 			}
 			b.recordPhoneRemoval(kind, chat, id, false)
-			wantInfo:=1;if kind=="delete_for_me" {wantInfo=0}
- if strings.Count(log.String(), "[INFO]") != wantInfo || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 1 {
+			wantInfo := 1
+			if kind == "delete_for_me" {
+				wantInfo = 0
+			}
+			if strings.Count(log.String(), "[INFO]") != wantInfo || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 1 {
 				t.Fatal(log.String())
 			}
 		})
@@ -159,7 +165,9 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 	for i := 0; i < ownRemovalCap+1; i++ {
 		b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now.Add(time.Duration(i)*time.Nanosecond), false)
 	}
-	if b.removalEcho(phoneRemovalKey{"delete_chat","0",""},now.Add(time.Hour)) {t.Fatal("oldest key was not evicted")}
+	if b.removalEcho(phoneRemovalKey{"delete_chat", "0", ""}, now.Add(time.Hour)) {
+		t.Fatal("oldest key was not evicted")
+	}
 	if len(b.ownRemovals) != ownRemovalCap {
 		t.Fatal(len(b.ownRemovals))
 	}
@@ -169,16 +177,20 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 }
 
 func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
-	for _,sendErr:=range []error{nil,context.DeadlineExceeded,fmt.Errorf("failed to fetch app state after sending update: %w",context.DeadlineExceeded)} {
-		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
-		chat:=types.NewJID("222",types.DefaultUserServer)
-		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return sendErr}
-		before:=time.Now()
-		patch:=appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}}
-		_ = b.sendRemovalAppState(context.Background(),patch)
-		key:=phoneRemovalKey{"delete_chat",chat.String(),""}
-		if !b.removalEcho(key,before.Add(3*time.Hour)) {t.Fatal("delayed own echo expired",sendErr)}
-		if b.removalEcho(key,before.Add(4*time.Hour)) {t.Fatal("echo was not consumed")}
+	for _, sendErr := range []error{nil, context.DeadlineExceeded, fmt.Errorf("failed to fetch app state after sending update: %w", context.DeadlineExceeded)} {
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+		chat := types.NewJID("222", types.DefaultUserServer)
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		before := time.Now()
+		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+		_ = b.sendRemovalAppState(context.Background(), patch)
+		key := phoneRemovalKey{"delete_chat", chat.String(), ""}
+		if !b.removalEcho(key, before.Add(3*time.Hour)) {
+			t.Fatal("delayed own echo expired", sendErr)
+		}
+		if b.removalEcho(key, before.Add(4*time.Hour)) {
+			t.Fatal("echo was not consumed")
+		}
 	}
 }
 
@@ -209,10 +221,16 @@ func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
 }
 
 func TestBulkPhoneDeleteForMeUsesDebugOnly(t *testing.T) {
-	log:= &recordingLogger{}
-	b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),log)
-	chat:=types.NewJID("222",types.DefaultUserServer)
-	for i:=range 300 {b.handleEvent(&events.DeleteForMe{ChatJID:chat,MessageID:fmt.Sprintf("DELETE-%d",i)},nil)}
-	if strings.Contains(log.String(),"[INFO]") || strings.Count(log.String(),"[DEBUG]")!=300 || b.metrics.phoneDeleteForMe.Load()!=300 {t.Fatal("bulk removal log/counter mismatch")}
-	if !strings.Contains(log.String(),"message_id=DELETE-299") {t.Fatal("debug line missing message ID")}
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	chat := types.NewJID("222", types.DefaultUserServer)
+	for i := range 300 {
+		b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: fmt.Sprintf("DELETE-%d", i)}, nil)
+	}
+	if strings.Contains(log.String(), "[INFO]") || strings.Count(log.String(), "[DEBUG]") != 300 || b.metrics.phoneDeleteForMe.Load() != 300 {
+		t.Fatal("bulk removal log/counter mismatch")
+	}
+	if !strings.Contains(log.String(), "message_id=DELETE-299") {
+		t.Fatal("debug line missing message ID")
+	}
 }

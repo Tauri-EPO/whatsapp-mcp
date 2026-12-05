@@ -101,12 +101,17 @@ others. Its rows remain readable using the LID chat JID.
 Startup also preserves that LID's sender identity and namespace in every chat,
 including groups; it excludes guarded senders before building the rewrite map.
 Pending chat keys use the same guard, and pending sender/recipient identities
-are carried unchanged. Verified migrations move polls and votes, calls, chat
-labels, receipt nonoriginals and send-contact keys in the same transaction,
-with existing phone keys winning collisions. Historical send-budget totals
+are carried unchanged. Verified chat migrations rekey polls, votes, calls,
+receipt nonoriginals and send-contact keys in the same transaction. Leftovers
+from older migrations move only if the destination phone chat already exists;
+these rows never create chats or guard records. Existing phone keys win
+collisions, except votes follow the live store rule: the newest voted_at wins
+(a same-time incoming vote can replace the stored one). Chat-label associations
+stay in their source namespace; readers select the newest action across twins,
+including removal tombstones and LID-only views. Historical send-budget totals
 are unchanged. Check the contact's number change and the session's mapping
-before deciding whether archive rows
-should be reassigned. The warning repeats once per startup per guarded chat.
+before deciding whether archive rows should be reassigned. The warning repeats
+once per startup per guarded chat.
 If the operator confirms the new mapping is correct and wants the retained
 archive reassigned, stop the bridge and take a backup of the store first.
 Using SQLite on that instance's `messages.db`, remove only the confirmed pair's
@@ -125,17 +130,17 @@ separate and does not use this startup guard.
 Deleting a message, deleting a chat or clearing a chat on the phone **retains
 archive rows**. Chat deletion and clearing each produce a content-free INFO
 log; individual delete-for-me events produce one DEBUG line including the
-message ID, so a bulk deletion does not flood INFO. Every observed event increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
+message ID, so a bulk deletion does not flood INFO. Every observed event
+increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
-are ignored. Echoes of this bridge's accepted or uncertain deletion patches are suppressed
-by a cache capped at 512 canonical chat/kind/message keys, evicting the oldest
+are ignored. Echoes of this bridge's accepted or uncertain deletion patches
+are suppressed by a cache capped at 512 canonical chat/kind/message keys, evicting the oldest
 when full. Keys remain until consumed, with a 24-hour safety expiry; a bridge
 restart loses this in-memory cache, so a later echo may then count as a phone
-removal. Unmatched
-actions remain observations. Only a definite rejection discards an unconsumed
-key early; a timeout can still yield a bridge echo on a later fetch. Mirroring phone
-deletions into the archive remains an undecided product policy.
+removal. Unmatched actions remain observations. Only a definite rejection
+discards an unconsumed key early; a timeout can still yield a bridge echo on a later fetch. Mirroring
+phone deletions into the archive remains an undecided product policy.
 
 ## Rolling back the media-length migration
 

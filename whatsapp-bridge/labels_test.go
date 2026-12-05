@@ -375,25 +375,44 @@ func TestLabelsUnusedFullSyncEventsAreIgnored(t *testing.T) {
 }
 
 func TestLIDMigrationPreservesLabelRemovalAcrossRestarts(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-	log:= &recordingLogger{}
-	b:=testBridge(t,newTestClient(nil),ms,log)
-	lid:=types.NewJID("111",types.HiddenUserServer)
-	at:=time.Now().Truncate(time.Second)
-	if err:=ms.StoreChat(lid.String(),"Alice",at);err!=nil {t.Fatal(err)}
-	if err:=ms.storeLabel(labelEvent("1","Alice",at,false));err!=nil {t.Fatal(err)}
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), ms, log)
+	lid := types.NewJID("111", types.HiddenUserServer)
+	at := time.Now().Truncate(time.Second)
+	if err := ms.StoreChat(lid.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.storeLabel(labelEvent("1", "Alice", at, false)); err != nil {
+		t.Fatal(err)
+	}
 	// An older phone-keyed application must not beat a later LID tombstone.
-	if err:=ms.storeChatLabel("222@s.whatsapp.net",&events.LabelAssociationChat{LabelID:"1",Timestamp:at.Add(-time.Second),Action:&waSyncAction.LabelAssociationAction{Labeled:proto.Bool(true)}});err!=nil {t.Fatal(err)}
-	b.recordChatLabel(&events.LabelAssociationChat{JID:lid,LabelID:"1",Timestamp:at,Action:&waSyncAction.LabelAssociationAction{Labeled:proto.Bool(true)}})
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,log);err!=nil {t.Fatal(err)}
-	if got,err:=ms.listLabels([]string{lid.String()},false);err!=nil || len(got)!=1 {t.Fatal("LID-only label hidden",got,err)}
-	b.recordChatLabel(&events.LabelAssociationChat{JID:lid,LabelID:"1",Timestamp:at.Add(time.Second),Action:&waSyncAction.LabelAssociationAction{Labeled:proto.Bool(false)}})
-	for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,log);err!=nil {t.Fatal(err)}}
-	for _,chats:=range [][]string{{lid.String()},{"222@s.whatsapp.net",lid.String()}} {
-		if got,err:=ms.listLabels(chats,false);err!=nil || len(got)!=0 {t.Fatal("removed label resurrected",got,err)}
+	if err := ms.storeChatLabel("222@s.whatsapp.net", &events.LabelAssociationChat{LabelID: "1", Timestamp: at.Add(-time.Second), Action: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(true)}}); err != nil {
+		t.Fatal(err)
+	}
+	b.recordChatLabel(&events.LabelAssociationChat{JID: lid, LabelID: "1", Timestamp: at, Action: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(true)}})
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ms.listLabels([]string{lid.String()}, false); err != nil || len(got) != 1 {
+		t.Fatal("LID-only label hidden", got, err)
+	}
+	b.recordChatLabel(&events.LabelAssociationChat{JID: lid, LabelID: "1", Timestamp: at.Add(time.Second), Action: &waSyncAction.LabelAssociationAction{Labeled: proto.Bool(false)}})
+	for range 2 {
+		if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, chats := range [][]string{{lid.String()}, {"222@s.whatsapp.net", lid.String()}} {
+		if got, err := ms.listLabels(chats, false); err != nil || len(got) != 0 {
+			t.Fatal("removed label resurrected", got, err)
+		}
 	}
 	var labeled int
-	if err:=ms.db.QueryRow(`SELECT labeled FROM chat_labels WHERE chat_jid='111@lid' AND label_id='1'`).Scan(&labeled);err!=nil || labeled!=0 {t.Fatal("LID tombstone lost",labeled,err)}
+	if err := ms.db.QueryRow(`SELECT labeled FROM chat_labels WHERE chat_jid='111@lid' AND label_id='1'`).Scan(&labeled); err != nil || labeled != 0 {
+		t.Fatal("LID tombstone lost", labeled, err)
+	}
 }
 
 func TestLabelDeletionWinsEqualTimestampReplay(t *testing.T) {

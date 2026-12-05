@@ -108,7 +108,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 
-	if err:=prepareLIDChatDependents(tx,alias);err!=nil {return fmt.Errorf("prepare LID dependent mappings: %w",err)}
+	if err := prepareLIDChatDependents(tx, alias); err != nil {
+		return fmt.Errorf("prepare LID dependent mappings: %w", err)
+	}
 
 	var mappedChats int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_to_phone;").Scan(&mappedChats); err != nil {
@@ -116,8 +118,12 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	if mappedChats == 0 {
-		if err:=migrateLIDChatDependents(tx);err!=nil {return fmt.Errorf("migrate LID leftovers: %w",err)}
-		if _,err:=tx.Exec("DROP TABLE tmp_lid_dependent_map");err!=nil {return err}
+		if err := migrateLIDChatDependents(tx); err != nil {
+			return fmt.Errorf("migrate LID leftovers: %w", err)
+		}
+		if _, err := tx.Exec("DROP TABLE tmp_lid_dependent_map"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 			return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
 		}
@@ -355,7 +361,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 
-	if _,err:=tx.Exec("DROP TABLE tmp_lid_dependent_map");err!=nil {return err}
+	if _, err := tx.Exec("DROP TABLE tmp_lid_dependent_map"); err != nil {
+		return err
+	}
 
 	if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 		return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
@@ -470,14 +478,19 @@ func guardedLIDChatsSQL(mapping string) string {
 // Adopt a source payload only as a whole, into a credential-free empty stub.
 const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
 
-// These tables have no chat/message FK cascade. Rekey them before source chat
-// deletion; an existing phone key wins and source-only rows survive. The mapping
-// table has already excluded every guarded chat. Historical send quota totals
+// These tables have no chat/message FK cascade. Rekey current migrations and
+// eligible leftovers; phone keys win except votes follow the live recency rule.
+// Labels deliberately keep their namespace and action ordering across twins.
+// The mapping excludes guarded chats. Historical send quota totals
 // are accounting records and remain unchanged when send_contacts deduplicates.
 func migrateLIDChatDependents(tx *sql.Tx) error {
- var count int
- if err:=tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_dependent_map").Scan(&count);err!=nil {return err}
- if count==0 {return nil}
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_dependent_map").Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
 	for _, statement := range []string{
 		`INSERT OR IGNORE INTO polls (message_id,chat_jid,question,options_json,selectable_count,created_at)
 		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_dependent_map map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
@@ -514,9 +527,9 @@ const lidDependentChatsSQL = `SELECT chat_jid FROM polls WHERE chat_jid LIKE '%@
  UNION SELECT chat_jid FROM send_contacts WHERE chat_jid LIKE '%@lid'`
 
 func lidDependentMappingsSQL(alias string) string {
- return `WITH dependent_chats AS (`+lidDependentChatsSQL+`)
+	return `WITH dependent_chats AS (` + lidDependentChatsSQL + `)
  SELECT source.chat_jid,lm.pn||'@s.whatsapp.net' FROM dependent_chats source
- CROSS JOIN `+alias+`.whatsmeow_lid_map lm CROSS JOIN chats dest
+ CROSS JOIN ` + alias + `.whatsmeow_lid_map lm CROSS JOIN chats dest
  WHERE lm.lid=substr(source.chat_jid,1,length(source.chat_jid)-4)
  AND lm.lid!='' AND lm.pn!='' AND dest.jid=lm.pn||'@s.whatsapp.net'
  AND NOT EXISTS (SELECT 1 FROM lid_chat_migrations old
@@ -524,8 +537,10 @@ func lidDependentMappingsSQL(alias string) string {
 }
 
 func prepareLIDChatDependents(tx *sql.Tx, alias string) error {
- if _,err:=tx.Exec(`CREATE TEMP TABLE tmp_lid_dependent_map(lid_jid TEXT PRIMARY KEY,phone_jid TEXT NOT NULL);
- INSERT INTO tmp_lid_dependent_map SELECT lid_jid,phone_jid FROM tmp_lid_to_phone`);err!=nil {return err}
- _,err:=tx.Exec(`INSERT OR IGNORE INTO tmp_lid_dependent_map `+lidDependentMappingsSQL(alias))
- return err
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_dependent_map(lid_jid TEXT PRIMARY KEY,phone_jid TEXT NOT NULL);
+ INSERT INTO tmp_lid_dependent_map SELECT lid_jid,phone_jid FROM tmp_lid_to_phone`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO tmp_lid_dependent_map ` + lidDependentMappingsSQL(alias))
+	return err
 }
