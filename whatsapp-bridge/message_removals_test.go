@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMessageRemovalOperations(t *testing.T) {
+	paths := removalPaths()
+	for index, path := range paths[:3] {
+		t.Run(path, func(t *testing.T) {
+			store := newTestMessageStore(t)
+			const chat = "5511999999999@s.whatsapp.net"
+			seedMessage(t, store, "original", chat, true)
+			seedMessage(t, store, "pointer", chat, false)
+			if _, err := store.db.Exec(`UPDATE messages SET media_type='reaction', target_message_id='original' WHERE id='pointer'`); err != nil {
+				t.Fatal(err)
+			}
+			rec := installRecordingLogger(t)
+			var err error
+			switch path {
+			case "local_delete":
+				err = store.DeleteMessageRow("original", chat)
+			case "chat_delete":
+				_, err = store.deleteChatRows(context.Background(), []string{chat}, time.Now().Add(time.Hour), nil)
+			case "delete_for_me":
+				_, err = store.deleteMessageRows(context.Background(), []mediaRow{{ID: "original", ChatJID: chat}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&count); err != nil || count != 2 {
+				t.Fatalf("tombstones=%d err=%v", count, err)
+			}
+			if store.removals.counts[index].Load() != 1 || store.removals.counts[3].Load() != 1 {
+				t.Fatal("wrong counters")
+			}
+			if strings.Count(rec.String(), "[INFO]") != 1 || strings.Contains(rec.String(), "hello") {
+				t.Fatal(rec.String())
+			}
+		})
+	}
+}
+
+func TestMessageRemovalBoundedIDsAndRepeat(t *testing.T) {
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	for i := range 25 {
+		seedMessage(t, store, fmt.Sprintf("id-%02d", i), chat, true)
+	}
+	rec := installRecordingLogger(t)
+	if _, err := store.deleteChatRows(context.Background(), []string{chat}, time.Now().Add(time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec.String(), "+5 more") || strings.Contains(rec.String(), "id-24") {
+		t.Fatal(rec.String())
+	}
+	seedMessage(t, store, "id-00", chat, true)
+	if err := store.DeleteMessageRow("id-00", chat); err != nil {
+		t.Fatal(err)
+	}
+	var path, removed, stamp string
+	if err := store.db.QueryRow(`SELECT path, CAST(removed_at AS TEXT), CAST(message_timestamp AS TEXT) FROM message_removals WHERE id='id-00'`).Scan(&path, &removed, &stamp); err != nil {
+		t.Fatal(err)
+	}
+	if path != "local_delete" || len(removed) != len(dbTime(time.Now())) || len(stamp) != len(dbTime(time.Now())) {
+		t.Fatalf("path=%s times=%s %s", path, removed, stamp)
+	}
+}
+
+func TestMessageRemovalRollbackAndMissing(t *testing.T) {
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	seedMessage(t, store, "original", chat, true)
+	rec := installRecordingLogger(t)
+	if err := store.DeleteMessageRow("missing", chat); err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`CREATE TRIGGER refuse_removal BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteMessageRow("original", chat); err == nil {
+		t.Fatal("expected rollback")
+	}
+	var count int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("tombstones=%d err=%v", count, err)
+	}
+	if store.removals.counts[0].Load() != 0 || strings.Contains(rec.String(), "[INFO]") {
+		t.Fatal("rollback published effects")
+	}
+}
+
+func TestMessageRemovalBulkSelectionAndRevoke(t *testing.T) {
+	store := newTestMessageStore(t)
+	const chat = "5511999999999@s.whatsapp.net"
+	at := time.Now().UTC().Truncate(time.Second)
+	for _, id := range []string{"old", "new", "kept", "gone"} {
+		seedMessage(t, store, id, chat, true)
+	}
+	if _, err := store.db.Exec(`UPDATE messages SET timestamp=?`, dbTime(at)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE messages SET timestamp=? WHERE id='new'`, dbTime(at.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE messages SET media_type='image' WHERE id IN ('kept','gone')`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.deleteChatRows(context.Background(), []string{chat}, at, []mediaRow{{ID: "gone", ChatJID: chat}})
+	if err != nil || n != 2 {
+		t.Fatalf("removed=%d err=%v", n, err)
+	}
+	var count int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id IN ('new','kept')`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("kept rows tombstoned: %d %v", count, err)
+	}
+	if err := store.MarkMessageDeleted("new", chat, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateChatEphemeralSettings(chat, 1, at.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id='new' AND deleted_at IS NOT NULL`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("revoke removed row: %d %v", count, err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id='new'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("revoke tombstoned: %d %v", count, err)
+	}
+}
+
+// Reviewed statements live in the helper, or move rows to the phone chat.
+func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pattern := regexp.MustCompile(`(?i)DELETE\s+FROM\s+messages\b`)
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := pattern.FindAllIndex(source, -1)
+		allowed := 0
+		switch file {
+		case "message_removals.go":
+			allowed = 1 // audited transactional helper
+		case "store.go":
+			allowed = 1 // LID migration moves rows, rather than removing messages
+		}
+		if len(matches) != allowed {
+			t.Errorf("%s: record the removal with recordMessageRemoval or add the site here with a reason (got %d sites, reviewed %d)", file, len(matches), allowed)
+		}
+	}
+}

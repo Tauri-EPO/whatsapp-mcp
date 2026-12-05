@@ -186,35 +186,46 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	audit := &removalAudit{}
 	bound := dbTime(upTo)
 	in := placeholders(len(chats))
-	res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE chat_jid IN `+in+` AND timestamp <= ? AND COALESCE(media_type, '') NOT IN `+cacheableMediaTypes, stringArgs(chats, bound)...) //nolint:gosec // Only "?" placeholders and a literal list are concatenated; every value is bound.
+	predicate := `chat_jid IN ` + in + ` AND timestamp <= ? AND COALESCE(media_type, '') NOT IN ` + cacheableMediaTypes
+	removed, err := recordMessageRemoval(ctx, tx, audit, "chat_delete", predicate+` AND COALESCE(media_type, '') NOT IN ('reaction','poll_vote')`, stringArgs(chats, bound)...)
 	if err != nil {
 		return 0, err
 	}
-	removed, _ := res.RowsAffected()
-	n, err := deleteMessageKeys(ctx, tx, media)
+	orphans, err := recordMessageRemoval(ctx, tx, audit, "orphan", predicate+` AND media_type IN ('reaction','poll_vote')`, stringArgs(chats, bound)...)
+	if err != nil {
+		return 0, err
+	}
+	removed += orphans
+	n, err := deleteMessageKeys(ctx, tx, media, audit, "chat_delete")
 	if err != nil {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM calls WHERE chat_jid IN `+in+` AND timestamp <= ?`, stringArgs(chats, bound)...); err != nil { //nolint:gosec // Placeholders only.
 		return 0, err
 	}
-	if err := deleteChatOrphans(ctx, tx, chats, nil); err != nil {
+	if err := deleteChatOrphans(ctx, tx, chats, nil, audit); err != nil {
 		return 0, err
 	}
-	return removed + n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if len(chats) > 0 {
+		store.publishRemovals(audit, "chat_delete", chats[0])
+	}
+	return removed + n, nil
 }
 
 // deleteMessageKeys removes the listed (id, chat) rows inside tx.
-func deleteMessageKeys(ctx context.Context, tx *sql.Tx, rows []mediaRow) (int64, error) {
+func deleteMessageKeys(ctx context.Context, tx *sql.Tx, rows []mediaRow, audit *removalAudit, path string) (int64, error) {
 	var removed int64
 	for _, row := range rows {
-		res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE id = ? AND chat_jid = ?`, row.ID, row.ChatJID)
+		n, err := recordMessageRemoval(ctx, tx, audit, path, "id = ? AND chat_jid = ?", row.ID, row.ChatJID)
 		if err != nil {
 			return 0, err
 		}
-		n, _ := res.RowsAffected()
 		removed += n
 	}
 	return removed, nil
@@ -224,7 +235,7 @@ func deleteMessageKeys(ctx context.Context, tx *sql.Tx, rows []mediaRow) (int64,
 // referenced: reaction and vote pointer rows aimed at deletedIDs (filename is
 // the pre-migration spelling of the target), polls and votes whose poll
 // message is gone, and the chat row once no message is left under it.
-func deleteChatOrphans(ctx context.Context, tx *sql.Tx, chats, deletedIDs []string) error {
+func deleteChatOrphans(ctx context.Context, tx *sql.Tx, chats, deletedIDs []string, audit *removalAudit) error {
 	in := placeholders(len(chats))
 	for _, table := range []string{"pending_receipts", "receipt_nonoriginals"} {
 		query := `DELETE FROM ` + table + ` WHERE chat_jid IN ` + in //nolint:gosec // Table names are this fixed list; only placeholders enter SQL, all values are bound.
@@ -238,8 +249,8 @@ func deleteChatOrphans(ctx context.Context, tx *sql.Tx, chats, deletedIDs []stri
 		}
 	}
 	if len(deletedIDs) > 0 {
-		query := `DELETE FROM messages WHERE chat_jid IN ` + in + ` AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) IN ` + placeholders(len(deletedIDs)) //nolint:gosec // Only "?" placeholders and literals are concatenated; every value is bound.
-		if _, err := tx.ExecContext(ctx, query, stringArgs(append(append([]string(nil), chats...), deletedIDs...))...); err != nil {
+		predicate := `chat_jid IN ` + in + ` AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) IN ` + placeholders(len(deletedIDs)) //nolint:gosec // Only "?" placeholders and literals are concatenated; every value is bound.
+		if _, err := recordMessageRemoval(ctx, tx, audit, "orphan", predicate, stringArgs(append(append([]string(nil), chats...), deletedIDs...))...); err != nil {
 			return err
 		}
 	}

@@ -45,13 +45,17 @@ type revokeFunc func(ctx context.Context, chat types.JID, id types.MessageID) er
 // DeleteMessageRow removes a message from the local archive. Returns
 // sql.ErrNoRows when nothing matched.
 func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
-	return store.Batch(func(batch *messageBatch) error {
-		res, err := batch.tx.Exec(`DELETE FROM messages WHERE id = ? AND chat_jid = ?`, messageID, chatJID)
+	audit := &removalAudit{}
+	err := store.Batch(func(batch *messageBatch) error {
+		n, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "local_delete", "id = ? AND chat_jid = ?", messageID, chatJID)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n == 0 {
 			return sql.ErrNoRows
+		}
+		if _, err := recordMessageRemoval(batch.ctx, batch.tx.Tx, audit, "orphan", "chat_jid = ? AND media_type IN ('reaction','poll_vote') AND COALESCE(target_message_id, filename) = ?", chatJID, messageID); err != nil {
+			return err
 		}
 		for _, table := range []string{"pending_receipts", "receipt_nonoriginals"} {
 			if _, err := batch.tx.Exec(`DELETE FROM `+table+` WHERE message_id=? AND chat_jid=?`, messageID, chatJID); err != nil {
@@ -60,6 +64,10 @@ func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		store.publishRemovals(audit, "local_delete", chatJID)
+	}
+	return err
 }
 
 func writeDeleteResponse(w http.ResponseWriter, status int, resp DeleteMessageResponse) {

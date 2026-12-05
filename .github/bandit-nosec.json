@@ -481,6 +481,12 @@
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_coverage_removed",
+    "fingerprint": "84e529dc9247b382ad0e19552f0c6c8f297fd83e5a00bf2400b1f3bc9f4970d6",
+    "reason": "coverage supplies internal scope predicates; all values are bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_by_chat",
     "fingerprint": "e70175ec3fb5464ba34e1f3afdac73bfeaf0f187044a0c7a567cf334fcabcb0c",
     "reason": "coverage builds fixed scope/policy clauses; chat_params binds their values"

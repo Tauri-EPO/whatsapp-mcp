@@ -460,6 +460,15 @@ The listing never makes a tool callable: a tool named here is still absent from 
 
 ### `coverage`
 
+`removed` reports locally removed messages still absent from the archive: `messages`,
+`first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,
+`delete_for_me`, `orphan`). Each `by_chat` item also has a `removed` count.
+The same chat policy and message-time bounds apply; a row stored again is excluded.
+A gap overlapping removed messages was emptied locally, rather than missing history;
+`request_history` may bring those messages back from the phone. Older bridge databases
+without this audit table report zero removals.
+
+
 What the archive actually contains, and the periods it is missing. Read-only,
 computed from `messages.db` alone, so it answers while the bridge is down.
 

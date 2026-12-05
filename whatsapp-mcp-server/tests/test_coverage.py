@@ -157,7 +157,8 @@ def test_coverage_gaps_are_unchanged_without_a_window(archive):
 def test_coverage_hint_stops_claiming_never_synced_under_a_window(archive):
     """The unbounded reading of first_message_time is false once a bound is set."""
     unbounded = whatsapp.coverage()
-    assert "were never synced either" in unbounded["hint"]
+    assert "may never have synced" in unbounded["hint"]
+    assert "Check removed" in unbounded["hint"]
 
     windowed = whatsapp.coverage(after="2026-07-01")
     assert "were never synced either" not in windowed["hint"]
@@ -586,3 +587,45 @@ def test_coverage_audio_spends_the_row_ceiling_on_the_backlog(audio_archive, mon
 def test_coverage_by_chat_has_no_audio_block(audio_archive):
     """The per-chat queue answers a different question and pays for no scan."""
     assert "audio" not in whatsapp.coverage(by_chat=True)
+
+
+@pytest.fixture
+def removals(archive):
+    with archive.messages() as conn:
+        conn.execute(
+            "CREATE TABLE message_removals(id TEXT, chat_jid TEXT, removed_at TEXT, path TEXT, message_timestamp TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, ?, ?, ?)",
+            [
+                ("gone", ALICE, "2026-09-01 00:00:00+00:00", "local_delete", "2026-07-25 12:00:00+00:00"),
+                ("other", BOB, "2026-09-02 00:00:00+00:00", "chat_delete", "2026-08-10 12:00:00+00:00"),
+                ("m1", ALICE, "2026-09-03 00:00:00+00:00", "delete_for_me", "2026-07-25 12:00:00+00:00"),
+            ],
+        )
+    return archive
+
+
+def test_coverage_old_bridge(archive):
+    assert whatsapp.coverage()["removed"] == {
+        "messages": 0,
+        "first_removed_at": None,
+        "last_removed_at": None,
+        "by_path": {"local_delete": 0, "chat_delete": 0, "delete_for_me": 0, "orphan": 0},
+    }
+    assert all(row["removed"] == 0 for row in whatsapp.coverage(by_chat=True)["items"])
+
+
+def test_coverage_removal_scope_and_restored_rows(removals, monkeypatch):
+    result = whatsapp.coverage()["removed"]
+    assert result["messages"] == 2
+    assert result["by_path"]["delete_for_me"] == 0
+    assert result["first_removed_at"].startswith("2026-09-01")
+    assert result["last_removed_at"].startswith("2026-09-02")
+    assert whatsapp.coverage(after="2026-07-01", before="2026-08-01")["removed"]["messages"] == 1
+    assert whatsapp.coverage(chat_jid=ALICE)["removed"]["messages"] == 1
+    assert {row["chat_jid"]: row["removed"] for row in whatsapp.coverage(by_chat=True)["items"]}[ALICE] == 1
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([ALICE]))
+    assert whatsapp.coverage()["removed"]["messages"] == 1
+    with pytest.raises(ToolError, match="allow-list"):
+        whatsapp.coverage(chat_jid=BOB)

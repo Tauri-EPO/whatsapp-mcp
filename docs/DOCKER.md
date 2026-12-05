@@ -1071,6 +1071,10 @@ authentication on that endpoint, so keep it inside a network you trust.
         - targets: ["home-server:8080"]   # only if the bridge port is published
   ```
 
+  Local row removals expose `whatsapp_bridge_messages_removed_total{path}`
+  with `local_delete`, `chat_delete`, `delete_for_me` and `orphan` labels;
+  only committed removals count. See [the audit diagnosis](TROUBLESHOOTING.md#messages-that-used-to-be-in-the-archive-are-gone).
+
   Bridge database pools expose `whatsapp_bridge_db_in_use` (gauge),
   `whatsapp_bridge_db_wait_total` and `whatsapp_bridge_db_wait_seconds_total`
   (counters), labelled only by `pool="messages"`, `"session"` or `"contacts"`.

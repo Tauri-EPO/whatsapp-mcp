@@ -482,6 +482,11 @@ def coverage(
     and hold chats with metadata but no messages at all. Those holes are
     invisible in list_messages, which simply returns nothing.
 
+    removed reports messages, first_removed_at, last_removed_at and by_path for
+    local removals with no live row; each by_chat item has a removed count.
+    A gap overlapping removed messages was emptied locally, rather than missing
+    history. request_history may bring those messages back from the phone.
+
     Returns first_message_time and last_message_time (the archive's real
     boundaries), total_messages, chats_total / chats_with_messages /
     chats_without_messages, messages_by_month ({"2026-06": 1234}) to see where
@@ -928,6 +933,8 @@ def list_messages(
     mentions_me: bool = False,
 ) -> dict[str, Any]:
     """Get WhatsApp messages matching specified criteria with optional context.
+
+    Use coverage to diagnose rows removed from the local archive.
 
     Returns {"items": [...], "next_cursor": str|null, "has_more": bool}. To page,
     pass next_cursor back as `cursor` (same filters and sort_by); stop when

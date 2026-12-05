@@ -229,7 +229,8 @@ func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRo
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	removed, err := deleteMessageKeys(ctx, tx, rows)
+	audit := &removalAudit{}
+	removed, err := deleteMessageKeys(ctx, tx, rows, audit, "delete_for_me")
 	if err != nil {
 		return 0, err
 	}
@@ -238,9 +239,15 @@ func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRo
 		byChat[row.ChatJID] = append(byChat[row.ChatJID], row.ID)
 	}
 	for chat, ids := range byChat {
-		if err := deleteChatOrphans(ctx, tx, []string{chat}, ids); err != nil {
+		if err := deleteChatOrphans(ctx, tx, []string{chat}, ids, audit); err != nil {
 			return 0, err
 		}
 	}
-	return removed, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if len(rows) > 0 {
+		store.publishRemovals(audit, "delete_for_me", rows[0].ChatJID)
+	}
+	return removed, nil
 }

@@ -136,6 +136,14 @@ func (b *Bridge) renderMetrics() string {
 		add("whatsapp_bridge_media_quota_bytes", "Instance media cache ceiling.", "gauge", fmt.Sprint(quota))
 		b.observeMediaQuotaIfKnown(quota, mediaBytes, usageKnown)
 	}
+	out = append(out, "# HELP whatsapp_bridge_messages_removed_total Messages removed from the local archive.", "# TYPE whatsapp_bridge_messages_removed_total counter")
+	for i, path := range removalPaths() {
+		var n int64
+		if b.Store != nil {
+			n = b.Store.removals.counts[i].Load()
+		}
+		out = append(out, fmt.Sprintf(`whatsapp_bridge_messages_removed_total{path=%q} %d`, path, n))
+	}
 	add("whatsapp_bridge_messages_stored_total", "Inbound/outbound messages written from live events.", "counter", fmt.Sprint(m.messagesStored.Load()))
 	add("whatsapp_bridge_session_keepalives_total", "Times the device was marked available and unavailable again so WhatsApp counts it as in use.", "counter", fmt.Sprint(m.sessionKeepalives.Load()))
 	add("whatsapp_bridge_history_messages_total", "Messages written from history sync.", "counter", fmt.Sprint(m.historyMessages.Load()))

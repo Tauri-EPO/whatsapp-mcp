@@ -6289,6 +6289,31 @@ def _coverage_scope(
     return scope, window, params
 
 
+def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -> dict[str, Any]:
+    """Metadata only, excluding any key history has stored again."""
+    result: dict[str, Any] = {
+        "messages": 0,
+        "first_removed_at": None,
+        "last_removed_at": None,
+        "by_path": dict.fromkeys(("local_delete", "chat_delete", "delete_for_me", "orphan"), 0),
+    }
+    if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
+        return result
+    cur.execute(
+        f"""SELECT path, COUNT(*), MIN(removed_at), MAX(removed_at)
+        FROM (SELECT r.*, r.message_timestamp AS timestamp FROM message_removals r
+              WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND live.chat_jid=r.chat_jid)) messages
+        WHERE {clause} GROUP BY path""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
+        tuple(params),
+    )
+    for path, count, first, last in cur.fetchall():
+        result["messages"] += count
+        result["by_path"][path] = count
+        result["first_removed_at"] = min(result["first_removed_at"] or first, first)
+        result["last_removed_at"] = max(result["last_removed_at"] or last, last)
+    return result
+
+
 def _coverage_fingerprint(scope: dict[str, Any]) -> str:
     """Digest of the scope, carried in the by_chat cursor.
 
@@ -6394,6 +6419,10 @@ def _coverage_by_chat(
             "messages": int(stored or 0),
             "stub_only": depth_of == 1,
         }
+        aliases = list(twin.aliases) if twin is not None else [jid]
+        policy, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", aliases), policy])
+        item["removed"] = _coverage_removed(cur, removal_where, [*window_params, *aliases, *policy_params])["messages"]
         if twin is not None:
             item["aliases"] = list(twin.aliases)
         items.append(item)
@@ -6689,6 +6718,7 @@ def coverage(
             tuple(msg_params),
         )
         total_messages, first_time, last_time = cur.fetchone()
+        removed = _coverage_removed(cur, msg_clause, msg_params)
 
         cur.execute(f"SELECT COUNT(*) FROM chats WHERE {chat_clause}", tuple(chat_params))  # nosec B608 # fixed chat/policy/hidden-twin clauses; chat_params binds their values
         chats_total = int(cur.fetchone()[0] or 0)
@@ -6767,6 +6797,7 @@ def coverage(
         "first_message_time": first_time,
         "last_message_time": last_time,
         "total_messages": int(total_messages or 0),
+        "removed": removed,
         "chats_total": chats_total,
         "chats_with_messages": chats_total - chats_without_messages,
         "chats_without_messages": chats_without_messages,
@@ -6797,7 +6828,7 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int]) -> str:
         "after/before are set, so first_message_time, chats_without_messages and the gaps describe that window "
         "alone — they say nothing about what the archive holds outside it. Drop the bounds to ask that."
         if windowed
-        else "Chats in chats_without_messages, and anything before first_message_time, were never synced either. "
+        else "Chats in chats_without_messages, and anything before first_message_time, may never have synced. Check removed for locally emptied history. "
         "Narrow with after/before/chat_jid to keep old sync artefacts out of the list."
     )
     backlog = ""

@@ -681,3 +681,37 @@ cd whatsapp-bridge
 
 Do not remove `whatsapp-bridge/store/messages.db` for this recovery unless you
 also want to delete the local message archive.
+# Messages that used to be in the archive are gone
+
+Use `coverage(chat_jid="5511999999999@s.whatsapp.net")` and inspect `removed`.
+A gap overlapping these removals was emptied locally; `request_history` may
+bring the messages back from the phone. The audit starts with this bridge
+version and cannot explain earlier removals or a swapped database file.
+
+`whatsapp_bridge_messages_removed_total{path="local_delete"}` counts committed
+removals since process startup. All four path labels appear, including zeroes.
+One INFO line per operation reports `Message removal: path=… chat=… count=… orphan=…`;
+IDs appear only at DEBUG, capped at the first 20 plus a remaining count.
+
+| Path | Meaning |
+|---|---|
+| `local_delete` | `/api/delete` with `for_everyone=false`, local archive only |
+| `chat_delete` | Local cleanup after an accepted `/api/chat/delete` |
+| `delete_for_me` | Local cleanup after an accepted `/api/delete-for-me` |
+| `orphan` | Reaction or poll-vote pointer whose target was removed |
+
+The bridge-owned `message_removals` table holds IDs, chat JIDs, times and the
+removal path only: no content, sender or media. It is included in operator
+exports and snapshots. Repeating a removal replaces that key's earlier audit;
+restoring the message retains its audit but coverage excludes live keys.
+
+Read absent keys without modifying the database:
+
+```sh
+sqlite3 -readonly store/messages.db "SELECT r.id, r.chat_jid, r.message_timestamp, r.removed_at, r.path FROM message_removals r WHERE r.chat_jid='5511999999999@s.whatsapp.net' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=r.id AND m.chat_jid=r.chat_jid) ORDER BY r.removed_at;"
+```
+
+Revoke keeps the live row with `deleted_at`; disappearing-message settings do
+not run a row-deletion timer. Legacy LID migration moves rows to the phone chat
+and does not tombstone them. Media retention deletes cached bytes, not messages.
+
