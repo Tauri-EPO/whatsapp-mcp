@@ -252,7 +252,9 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 	v.chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
 	if b.removalEcho(phoneRemovalKey{kind, v.chat.String(), id}, time.Now(), fullSync, v) {
 		if fullSync {
-			b.Log.Debugf("Phone removal replay: kind=%s chat=%s", kind, chat)
+			if kind=="delete_for_me" {
+ b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s",kind,chat,id)
+ } else {b.Log.Debugf("Phone removal replay: kind=%s chat=%s",kind,chat)}
 		}
 		return
 	}
