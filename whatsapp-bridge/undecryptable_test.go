@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -533,6 +535,37 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 	if strings.Index(metrics, `whatsapp_bridge_undecryptable_total{reason="decrypt_failed_hidden"}`) > strings.Index(metrics, "# HELP whatsapp_bridge_undecryptable_rerequests_total") {
 		t.Fatal("interleaved metric families")
+	}
+}
+
+func TestUndecryptableLogoutCleanupCannotPreventSessionWipe(t *testing.T) {
+	b := newSettingsBridge(t)
+	rec := installRecordingLogger(t)
+	b.Log = rec
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("wipe", chat, time.Now())})
+	if _, err := b.Store.db.Exec(`CREATE TRIGGER fail_logout_evidence BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'evidence cleanup fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	wiped := false
+	b.logoutClient = func(context.Context) error { return nil }
+	b.wipeSession = func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		wiped = true
+		return nil
+	}
+	p := newOperatorPairing(b.ctx, b, newFakeOperatorClient(), func() (operatorPairingClient, error) { return newFakeOperatorClient(), nil }, func() bool { return true }, b.Connected, io.Discard, make(chan bool, 1))
+	b.operatorPairing = p
+	w := httptest.NewRecorder()
+	p.logout(w, httptest.NewRequest("POST", "/operator/v1/logout", strings.NewReader(`{"after":"idle"}`)))
+	var saved bool
+	if err := b.Store.db.QueryRow(`SELECT local_session_wiped FROM operator_state WHERE id=1`).Scan(&saved); err != nil || !saved || !wiped || !b.operatorSessionWiped.Load() || w.Code != http.StatusOK {
+		t.Fatal("evidence failure prevented session wipe", saved, wiped, w.Code, w.Body.String(), err)
+	}
+	if !strings.Contains(rec.String(), "account cleanup after session wipe failed") {
+		t.Fatal(rec.String())
 	}
 }
 
