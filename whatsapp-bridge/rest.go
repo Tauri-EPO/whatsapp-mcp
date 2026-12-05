@@ -245,11 +245,11 @@ func (b *Bridge) newRESTMux(port int, token string) *http.ServeMux {
 	mux.HandleFunc("/api/chat/archive", mutate(requireMethod(http.MethodPost, handleArchiveChat(chatAppState))))
 	// Delete a whole chat on the phone, then mirror it locally (chat_delete.go).
 	mux.HandleFunc("/api/chat/delete", mutate(requireMethod(http.MethodPost, handleDeleteChat(chatDeleteDeps{
-		archiveDeps: chatAppState, cleanup: b.deleteChatLocal,
+		archiveDeps: chatAppState, cleanup: b.deleteChatWithPhoneMarks,
 	}))))
 	// Delete for me: hand-built deleteMessageForMe patch, DMs only (delete_for_me.go).
 	mux.HandleFunc("/api/delete-for-me", mutate(requireMethod(http.MethodPost, handleDeleteForMe(deleteForMeDeps{
-		archiveDeps: chatAppState, cleanup: b.deleteForMeLocal,
+		archiveDeps: chatAppState, cleanup: b.deleteForMeWithPhoneMarks,
 	}))))
 
 	// Block / unblock a contact and read the blocklist (block.go).

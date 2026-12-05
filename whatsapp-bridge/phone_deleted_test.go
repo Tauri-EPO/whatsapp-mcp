@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+ "net/http"
+ "net/http/httptest"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types/events"
@@ -1135,3 +1137,65 @@ func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
  for _,line:=range strings.Split(log.String(),"\n") {if !strings.Contains(line,"[DEBUG]")&&strings.Contains(line,"PRIVATE-ID"){t.Fatal(line)}}
  if b.metrics.storeFailures.Load()!=1||b.metrics.phoneDeleteForMe.Load()!=1 {t.Fatal("loss/observation counts",log.String())}
 }
+
+func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
+	for _, kind := range []string{"delete_for_me", "delete_chat"} {
+		t.Run(kind, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			at := time.Now()
+			chat := types.NewJID("222", types.DefaultUserServer)
+			if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+				t.Fatal(err)
+			}
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), ms, log)
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if kind == "delete_for_me" {
+					b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: "MARK", Timestamp: at}, nil)
+				} else {
+					b.handleEvent(&events.DeleteChat{JID: chat, Timestamp: at}, nil)
+				}
+				return nil
+			}
+			done := phoneDeletionCompletion(b)
+			deps := chatDeleteDepsFor(ms, b.sendRemovalAppState, nil)
+			deps.resolve = func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) }
+			deps.twin = func(context.Context, types.JID) (types.JID, error) { return types.EmptyJID, nil }
+			deps.sendRemoval = b.sendRemovalAppState
+			rec := httptest.NewRecorder()
+			// The accepted request exhausts its local cleanup context before its first
+			// write. The wrappers must still queue marks after that cleanup returns.
+			if kind == "delete_chat" {
+				deps.cleanup = func(ctx context.Context, chats []string, bound time.Time) (chatDeleteCleanup, error) {
+					expired, cancel := context.WithCancel(ctx)
+					cancel()
+					return b.deleteChatWithPhoneMarks(expired, chats, bound)
+				}
+				handleDeleteChat(deps)(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"chat_jid":"222@s.whatsapp.net","confirm":true}`)))
+			} else {
+				d := deleteForMeDeps{archiveDeps: deps.archiveDeps, cleanup: func(ctx context.Context, refs []deleteForMeRef) (chatDeleteCleanup, error) {
+					expired, cancel := context.WithCancel(ctx)
+					cancel()
+					return b.deleteForMeWithPhoneMarks(expired, refs)
+				}}
+				handleDeleteForMe(d)(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"chat_jid":"222@s.whatsapp.net","message_ids":["MARK"],"confirm":true}`)))
+			}
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), "local_cleanup_error") {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			<-done
+			var marked int
+			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE id='MARK' AND phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 1 {
+				t.Fatal(marked, err)
+			}
+			if b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneDeleteChat.Load() != 0 || strings.Contains(log.String(), "origin=phone") {
+				t.Fatal(log.String())
+			}
+		})
+	}
+}
+

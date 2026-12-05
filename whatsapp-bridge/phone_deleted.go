@@ -514,3 +514,36 @@ func (b *Bridge) commitPhoneRemovalBatch(v phoneRemovalObservation, query string
 	}
 	return marked, err
 }
+
+// REST invokes these cleanups only after WhatsApp accepted the patch. Enqueue
+// after the local write finishes so marking cannot interfere with that cleanup;
+// rows it removed need no mark, while errors/media failures leave markable rows.
+func (b *Bridge) deleteChatWithPhoneMarks(ctx context.Context, chats []string, upTo time.Time) (chatDeleteCleanup, error) {
+	result, err := b.deleteChatLocal(ctx, chats, upTo)
+	for _, chat := range chats {
+		jid, parseErr := types.ParseJID(chat)
+		if parseErr != nil {
+			continue
+		}
+		b.queuePhoneRemovalMark(phoneRemovalObservation{kind: "delete_chat", wireChat: jid, chat: jid, at: b.phoneRemovalTime(), bound: upTo, origin: "bridge", fullSync: true})
+	}
+	return result, err
+}
+
+func (b *Bridge) deleteForMeWithPhoneMarks(ctx context.Context, refs []deleteForMeRef) (chatDeleteCleanup, error) {
+	result, err := b.deleteForMeLocal(ctx, refs)
+	seen := map[phoneRemovalKey]bool{}
+	for _, ref := range refs {
+		key := phoneRemovalKey{"delete_for_me", ref.row.ChatJID, ref.row.ID}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		jid, parseErr := types.ParseJID(ref.row.ChatJID)
+		if parseErr != nil {
+			continue
+		}
+		b.queuePhoneRemovalMark(phoneRemovalObservation{kind: key.kind, id: key.id, wireChat: jid, chat: jid, own: ref.fromMe, at: b.phoneRemovalTime(), origin: "bridge", fullSync: true})
+	}
+	return result, err
+}
