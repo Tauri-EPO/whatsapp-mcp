@@ -12,7 +12,7 @@ import media_resource
 import transcribe_worker
 import whatsapp
 from errors import ToolError
-from tests.conftest import ALICE
+from tests.conftest import ALICE, BOB, CARLA, FAMILY
 
 LID = "111@lid"
 NAME = "image_20260904_100000_MOVED.jpg"
@@ -188,9 +188,8 @@ def test_transcription_round_and_copy_page_share_ownership(migrated_cache, monke
     paired, cached = migrated_cache
     with paired.messages() as conn:
         conn.execute("UPDATE messages SET media_type='audio',file_sha256=?", (bytes.fromhex("aa" * 32),))
-        for i in range(3):
-            chat = f"555000000000{i}@s.whatsapp.net"
-            conn.execute("INSERT INTO chats(jid,name) VALUES (?,'Alice')", (chat,))
+        for i, chat in enumerate((BOB, CARLA, FAMILY)):
+            conn.execute("INSERT OR IGNORE INTO chats(jid,name) VALUES (?,'Alice')", (chat,))
             conn.execute(
                 "INSERT INTO messages(id,chat_jid,media_type,file_sha256) VALUES ('AUDIO',?,'audio',?)",
                 (chat, bytes([i + 1]) * 32),
