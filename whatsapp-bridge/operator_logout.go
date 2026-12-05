@@ -114,6 +114,13 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 	p.b.pairingState = "logged_out_by_operator"
 	p.b.connectionChangedLocked()
 	p.b.connectionMu.Unlock()
+	p.b.clearOwnRemovals()
+	ctx, cancel = context.WithTimeout(actionCtx, 2*time.Second)
+	err = p.b.clearPhoneRemovals(ctx)
+	cancel()
+	if err != nil {
+		p.b.Log.Errorf("Phone removal account cleanup during operator logout failed; marking blocked: %v", err)
+	}
 	ctx, cancel = context.WithTimeout(actionCtx, 5*time.Second)
 	logoutErr := p.b.performLogout(ctx)
 	// The pinned SDK unlinks remotely before Delete; this error identifies
@@ -159,7 +166,6 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.b.recipientNumbers.clear()
-	p.b.clearOwnRemovals()
 	p.b.notifyConnection("logged_out", "operator", true, true)
 	p.b.Log.Infof("Operator logout removed session snapshots: count=%d", snapshotsRemoved)
 	response := fmt.Sprintf("{\"server_unlinked\":%t,\"local_session_wiped\":true,\"session_snapshots_removed\":%d}\n", serverUnlinked, snapshotsRemoved)

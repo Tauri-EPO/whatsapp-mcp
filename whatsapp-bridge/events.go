@@ -845,6 +845,9 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 		b.recipientNumbers.clear()
 		b.clearOwnRemovals()
+		if err := b.clearPhoneRemovals(context.WithoutCancel(b.ctx)); err != nil {
+			b.Log.Errorf("Phone removal account cleanup after logout failed; marking blocked: %v", err)
+		}
 		code := int(v.Reason)
 		if !v.OnConnect && code == 0 {
 			code = 401

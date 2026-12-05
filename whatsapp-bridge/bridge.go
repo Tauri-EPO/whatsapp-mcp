@@ -31,6 +31,9 @@ import (
 type mediaDownloader func(ctx context.Context, messageID, chatJID string) (bool, string, string, string, error)
 
 type Bridge struct {
+	phoneRemovalAccountMu    sync.RWMutex // Fences bounded writes when the account is retired.
+	phoneRemovalEpoch        uint64
+	phoneRemovalBlocked      bool
 	phoneRemovalNow          func() time.Time // Tests advance retry deadlines without sleeps.
 	phoneRemovalMu           sync.Mutex
 	phoneRemovalWake         chan struct{}

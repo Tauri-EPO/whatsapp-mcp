@@ -151,6 +151,10 @@ func TestOperatorLogoutExitIdleAndServerFailure(t *testing.T) {
 			t.Run(after+"/"+map[bool]string{false: "online", true: "offline"}[offline], func(t *testing.T) {
 				b := newSettingsBridge(t)
 				b.ReadOnly = readOnlyPolicy{enabled: true}
+				chat := types.NewJID("222", types.DefaultUserServer)
+				if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: time.Now(), bound: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
 				client := newFakeOperatorClient()
 				var paired atomic.Bool
 				paired.Store(true)
@@ -200,6 +204,10 @@ func TestOperatorLogoutExitIdleAndServerFailure(t *testing.T) {
 				}
 				if logoutCalls.Load() != 1 || wipeCalls.Load() != 1 {
 					t.Fatal("logout/wipe not called once")
+				}
+				var pending int
+				if err := b.Store.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&pending); err != nil || pending != 0 {
+					t.Fatal("operator logout retained phone-removal work", pending, err)
 				}
 				select {
 				case event := <-events:

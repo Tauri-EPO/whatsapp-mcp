@@ -18,12 +18,15 @@ const phoneDeletionBatch = 256
 const phoneRemovalAdmission = time.Second
 const phoneRemovalMaxFailures = 16
 
+var errPhoneRemovalAccountChanged = errors.New("phone removal account changed")
+
 type phoneRemovalObservation struct {
 	kind, id, origin       string
 	chat, wireChat, sender types.JID
 	own, fullSync          bool
 	at, bound              time.Time
 	pendingRow             int64
+	epoch                  uint64
 }
 
 // A range contains anchors, not every removed ID. The SDK encodes these
@@ -203,6 +206,11 @@ func (b *Bridge) phoneRemovalTime() time.Time {
 // A busy writer/pool may refuse admission; the caller logs that one loss. Once
 // admitted, work lives in SQLite independently of the current SDK client.
 func (b *Bridge) enqueuePhoneRemoval(observations ...phoneRemovalObservation) error {
+	b.phoneRemovalAccountMu.RLock()
+	defer b.phoneRemovalAccountMu.RUnlock()
+	if b.phoneRemovalBlocked {
+		return errPhoneRemovalAccountChanged
+	}
 	ctx, cancel := context.WithTimeout(b.ctx, phoneRemovalAdmission)
 	defer cancel()
 	conn, err := b.Store.db.Conn(ctx)
@@ -272,6 +280,22 @@ func (b *Bridge) startPhoneRemovalWorker() {
 	case b.phoneRemovalWake <- struct{}{}:
 	default:
 	}
+}
+
+// Retirement fences in-flight pages before removing queued work. If SQLite
+// refuses the clear, marking stays blocked until client installation retries it.
+func (b *Bridge) clearPhoneRemovals(ctx context.Context) error {
+	b.phoneRemovalAccountMu.Lock()
+	defer b.phoneRemovalAccountMu.Unlock()
+	b.phoneRemovalEpoch++
+	b.phoneRemovalBlocked = true
+	if b.Store == nil {
+		return nil
+	}
+	return b.retryBusy(func() error {
+		_, err := b.Store.db.ExecContext(ctx, "DELETE FROM pending_phone_removals")
+		return err
+	})
 }
 
 // Idle work waits for a signal; scheduled retry work waits for its earliest
@@ -375,9 +399,16 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 	var chat, at, bound string
 	var version int64
 	var failures int
+	b.phoneRemovalAccountMu.RLock()
+	if b.phoneRemovalBlocked {
+		b.phoneRemovalAccountMu.RUnlock()
+		return false, nil
+	}
+	v.epoch = b.phoneRemovalEpoch
 	err := b.Store.db.QueryRowContext(b.ctx, `SELECT rowid,kind,chat_jid,message_id,is_from_me,
  CAST(bound AS TEXT),CAST(observed_at AS TEXT),full_sync,origin,version,failures
  FROM pending_phone_removals WHERE (retry_at IS NULL OR retry_at<=:now) ORDER BY rowid LIMIT 1`, sql.Named("now", dbTime(b.phoneRemovalTime()))).Scan(&v.pendingRow, &v.kind, &chat, &v.id, &v.own, &bound, &at, &v.fullSync, &v.origin, &version, &failures)
+	b.phoneRemovalAccountMu.RUnlock()
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -386,6 +417,12 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 	}
 	defer func() {
 		if resultErr != nil && b.ctx.Err() == nil {
+			b.phoneRemovalAccountMu.RLock()
+			defer b.phoneRemovalAccountMu.RUnlock()
+			if b.phoneRemovalBlocked || v.epoch != b.phoneRemovalEpoch {
+				worked, resultErr = true, nil
+				return
+			}
 			if err := b.deferPhoneRemoval(v, version, failures, chat, resultErr); err == nil {
 				worked, resultErr = true, nil // Other ready jobs can proceed immediately.
 			}
@@ -411,6 +448,11 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 	var marked int64
 	completed := false
 	err = b.retryBusy(func() error {
+		b.phoneRemovalAccountMu.RLock()
+		defer b.phoneRemovalAccountMu.RUnlock()
+		if b.phoneRemovalBlocked || v.epoch != b.phoneRemovalEpoch {
+			return errPhoneRemovalAccountChanged
+		}
 		tx, err := b.Store.db.BeginTx(b.ctx, nil)
 		if err != nil {
 			return err
@@ -454,6 +496,11 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 func (b *Bridge) commitPhoneRemovalBatch(v phoneRemovalObservation, query string, args ...any) (int64, error) {
 	var marked int64
 	err := b.retryBusy(func() error {
+		b.phoneRemovalAccountMu.RLock()
+		defer b.phoneRemovalAccountMu.RUnlock()
+		if v.pendingRow != 0 && (b.phoneRemovalBlocked || v.epoch != b.phoneRemovalEpoch) {
+			return errPhoneRemovalAccountChanged
+		}
 		tx, err := b.Store.db.BeginTx(b.ctx, nil)
 		if err != nil {
 			return err

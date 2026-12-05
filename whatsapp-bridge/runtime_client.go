@@ -70,6 +70,16 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 		b.resetUndecryptableRequests()
 	}
 	changed := previous != nil && previous.Store != nil && previous.Store.ID != nil && client.Store != nil && client.Store.ID != nil && previous.Store.ID.ToNonAD() != client.Store.ID.ToNonAD()
+	unknownReplacement := previous != client && (previous == nil || previous.Store == nil || previous.Store.ID == nil || client.Store == nil || client.Store.ID == nil)
+	b.phoneRemovalAccountMu.RLock()
+	blocked := b.phoneRemovalBlocked
+	b.phoneRemovalAccountMu.RUnlock()
+	if !paired || changed || unknownReplacement || blocked {
+		if err := b.clearPhoneRemovals(b.ctx); err != nil {
+			b.Log.Errorf("Phone removal account cleanup failed; client installation refused: %v", err)
+			return
+		}
+	}
 	if !paired || changed || b.undecryptableBlocked.Load() {
 		if err := b.clearUndecryptableAccount(b.ctx); err != nil {
 			b.Store.undecryptableWarning("account cleanup", "", "", err)
@@ -99,6 +109,9 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 	}
 	b.runtimeClient.Store(client)
 	b.connectionMu.Unlock()
+	b.phoneRemovalAccountMu.Lock()
+	b.phoneRemovalBlocked = false
+	b.phoneRemovalAccountMu.Unlock()
 	client.AddEventHandler(func(evt interface{}) {
 		b.handleClientEvent(client, evt, reconnect)
 	})

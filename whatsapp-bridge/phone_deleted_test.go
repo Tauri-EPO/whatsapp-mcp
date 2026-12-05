@@ -1088,6 +1088,84 @@ func TestPhoneDeletedObservationAndCompletionShareWireIdentity(t *testing.T) {
 	}
 }
 
+func TestPhoneDeletedAccountTransitions(t *testing.T) {
+	for _, transition := range []string{"logged_out", "different_account", "unknown_replacement", "same_account"} {
+		t.Run(transition, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			old := newTestClient(nil)
+			owner := types.NewJID("222", types.DefaultUserServer)
+			old.Store.ID = &owner
+			b := testBridge(t, old, ms, testLogger())
+			chat := types.NewJID("333", types.DefaultUserServer)
+			at := time.Now()
+			if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "delete_for_me", wireChat: chat, id: "MARK", at: at}); err != nil {
+				t.Fatal(err)
+			}
+			next := newTestClient(nil)
+			if transition != "unknown_replacement" {
+				id := types.NewJID("444", types.DefaultUserServer)
+				if transition == "same_account" {
+					id = owner
+				}
+				next.Store.ID = &id
+			}
+			if transition == "logged_out" {
+				b.handleEvent(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut}, nil)
+			}
+			b.installClient(next, true, make(chan bool, 1))
+			if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+				t.Fatal(err)
+			}
+			worked, err := b.drainPhoneRemoval()
+			want := transition == "same_account"
+			if err != nil || worked != want {
+				t.Fatal(worked, want, err)
+			}
+			var marked int
+			if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || (marked == 1) != want {
+				t.Fatal(marked, want, err)
+			}
+		})
+	}
+}
+
+func TestPhoneDeletedLogoutFencesInFlightPage(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, newTestClient(nil), ms, testLogger())
+	chat := types.NewJID("222", types.DefaultUserServer)
+	at := time.Now()
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: at, bound: at}); err != nil {
+		t.Fatal(err)
+	}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	b.phoneDeletionBeforeBatch = func(int) { close(entered); <-release }
+	go func() { _, err := b.drainPhoneRemoval(); done <- err }()
+	<-entered
+	b.handleEvent(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut}, nil)
+	b.installClient(newTestClient(nil), true, make(chan bool, 1))
+	// Reuse of the cleared table's rowid must not revive the old in-memory page.
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "delete_for_me", wireChat: chat, id: "OTHER", at: at}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var marked int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 0 {
+		t.Fatal(marked, err)
+	}
+}
+
 func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
 	t.Setenv(storeDirEnv, t.TempDir())
 	ms, err := NewMessageStore()

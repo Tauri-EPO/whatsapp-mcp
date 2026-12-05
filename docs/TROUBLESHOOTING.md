@@ -247,7 +247,9 @@ budget, admission fails: one ERROR says `mark was not queued` and the store
 failure counter increments; the observation remains logged/counted, but its
 marking work was not saved.
 
-Admitted work has no queue-size limit and survives restart.
+Admitted work has no queue-size limit and survives restart. Logout, re-pairing
+or replacement with a different/unknown account clears the queue before the
+next account can mark rows; a paired replacement for the same account keeps it.
 A dedicated worker starts at bridge startup and is woken by new work; peer
 receipts retain their separate worker. Admission loss uses ERROR; an individual
 message's identity appears only on an adjacent DEBUG line. Each marking
