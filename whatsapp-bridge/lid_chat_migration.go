@@ -75,6 +75,12 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		  AND (
 		  	EXISTS (SELECT 1 FROM chats c WHERE c.jid = lm.lid || '@lid')
 		  	OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid = lm.lid || '@lid')
+		    OR EXISTS (SELECT 1 FROM polls extra WHERE extra.chat_jid=lm.lid||'@lid')
+		    OR EXISTS (SELECT 1 FROM poll_votes extra WHERE extra.chat_jid=lm.lid||'@lid')
+		    OR EXISTS (SELECT 1 FROM calls extra WHERE extra.chat_jid=lm.lid||'@lid')
+		    OR EXISTS (SELECT 1 FROM chat_labels extra WHERE extra.chat_jid=lm.lid||'@lid')
+		    OR EXISTS (SELECT 1 FROM receipt_nonoriginals extra WHERE extra.chat_jid=lm.lid||'@lid')
+		    OR EXISTS (SELECT 1 FROM send_contacts extra WHERE extra.chat_jid=lm.lid||'@lid')
 		  );
 	`, alias)); err != nil {
 		return fmt.Errorf("failed to build temporary LID mapping table: %w", err)
@@ -323,6 +329,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`); err != nil {
 		return fmt.Errorf("failed to migrate message receipts: %w", err)
 	}
+	if err := migrateLIDChatDependents(tx); err != nil { return fmt.Errorf("migrate LID chat dependents: %w",err) }
+
 	deleteMessagesResult, err := tx.Exec(`
 		DELETE FROM messages
 		WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone);
@@ -456,3 +464,31 @@ func guardedLIDChatsSQL(mapping string) string {
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.
 const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
+
+// These tables have no chat/message FK cascade. Rekey them before source chat
+// deletion; an existing phone key wins and source-only rows survive. The mapping
+// table has already excluded every guarded chat. Historical send quota totals
+// are accounting records and remain unchanged when send_contacts deduplicates.
+func migrateLIDChatDependents(tx *sql.Tx) error {
+ for _,statement:=range []string{
+		`INSERT OR IGNORE INTO polls (message_id,chat_jid,question,options_json,selectable_count,created_at)
+		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM polls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		`INSERT OR IGNORE INTO poll_votes (poll_message_id,chat_jid,voter,selected_json,voted_at)
+		 SELECT source.poll_message_id,map.phone_jid,source.voter,source.selected_json,source.voted_at FROM poll_votes source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM poll_votes WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		`INSERT OR IGNORE INTO calls (call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
+		 SELECT source.call_id,map.phone_jid,source.from_jid,source.timestamp,source.is_from_me,source.call_type,source.is_group,source.result,source.duration_sec,source.ended_at,source.reason FROM calls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM calls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		`INSERT OR IGNORE INTO chat_labels (chat_jid,label_id,labeled,updated_at,action_ms)
+		 SELECT map.phone_jid,source.label_id,source.labeled,source.updated_at,source.action_ms FROM chat_labels source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM chat_labels WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		`INSERT OR IGNORE INTO receipt_nonoriginals (chat_jid,message_id,expires_ms)
+		 SELECT map.phone_jid,source.message_id,source.expires_ms FROM receipt_nonoriginals source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM receipt_nonoriginals WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+		`INSERT OR IGNORE INTO send_contacts (chat_jid)
+		 SELECT map.phone_jid FROM send_contacts source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
+		`DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
+	} {if _,err:=tx.Exec(statement);err!=nil {return err}}
+ return nil
+}
