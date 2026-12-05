@@ -192,3 +192,20 @@ func TestUndecryptableDoesNotEstablishReceiptOriginal(t *testing.T) {
 		t.Fatalf("real receipts=%d err=%v", count, err)
 	}
 }
+
+func TestUndecryptableControlStanzaCleanup(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID:"control", Timestamp:time.Now()}
+	info.Category = "peer"
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	if b.isUndecryptable(phone.String(), info.ID) { t.Fatal("peer marker") }
+	info.Category = ""
+	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{ProtocolMessage:&waE2E.ProtocolMessage{Type:waE2E.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}}})
+	if b.isUndecryptable(phone.String(), info.ID) { t.Fatal("control marker survived decryption") }
+	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{Conversation:proto.String("hello")}})
+	b.clearUndecryptableMarker(phone.String(), info.ID)
+	var content string
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&content); err != nil || content != "hello" { t.Fatal(content,err) }
+}

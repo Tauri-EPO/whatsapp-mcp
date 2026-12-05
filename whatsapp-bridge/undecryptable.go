@@ -54,7 +54,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	}
 	b.metrics.undecryptable[reason].Add(1)
 	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, storedSender(sender), v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
-	if v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
+	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
 		return
 	}
 	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
@@ -162,4 +162,10 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
 	} else {
 		b.metrics.undecryptableRequests[0].Add(1)
 	}
+}
+
+// A decrypted control stanza is not an archive message: discard only its marker,
+// never a real message, so this cleanup needs no removal tombstone.
+func (b *Bridge) clearUndecryptableMarker(chat, id string) {
+ if err := b.retryBusy(func() error { _, err := b.Store.db.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, chat, id); return err }); err != nil { b.Log.Warnf("Failed to clear undecryptable marker %s in %s: %v", id, chat, err) }
 }

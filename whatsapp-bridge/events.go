@@ -228,6 +228,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// poll's ID in `filename` (same convention as reactions). See polls.go.
 	if handled, pollID, voteContent := b.handlePollVote(context.Background(), msg, chatJID, sender, msgTimestamp); handled {
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
+		if voteContent == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
 		if voteContent != "" {
 			storeRow("poll vote", func() error {
 				var err error
@@ -235,6 +236,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				return err
 			})
 		}
+		if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
 		return
 	}
 
@@ -250,6 +252,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if key := reaction.GetKey(); key != nil {
 			reactedToID = key.GetID()
 		}
+		if reactedToID == "" { defer b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
 		if reactedToID != "" {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
@@ -264,6 +267,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 				})
 			})
 			if rowConsumed {
+				b.clearUndecryptableMarker(chatJID, msg.Info.ID)
 				return
 			}
 			forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
@@ -305,6 +309,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 
 	// Receipt events lack stanza types; remember known non-original IDs briefly.
 	if ex.edit != nil || ex.empty() {
+		defer b.clearUndecryptableMarker(chatJID, msg.Info.ID)
 		b.excludeNonOriginalReceipts(chatJID, msg.Info.ID, msg.Info.IsFromMe)
 	}
 	// Skip if there's no content and no media
@@ -380,6 +385,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	}
 	// If the live-location ownership check cannot commit, withhold effects too:
 	// an unverified known key must not escape as an unstored webhook message.
+	if rowConsumed { b.clearUndecryptableMarker(chatJID, msg.Info.ID) }
 	if ex.edit != nil || rowConsumed || (!stored && ex.location != nil && ex.location.Live) {
 		return
 	}
