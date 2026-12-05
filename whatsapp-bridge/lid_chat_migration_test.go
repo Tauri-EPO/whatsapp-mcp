@@ -1,0 +1,155 @@
+package main
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+)
+
+func TestLIDCollisionMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name, phoneContent, phoneKey string
+		edited                       bool
+		merged                       int
+	}{
+		{"fill", "", "", false, 1},
+		{"complete", "phone text", "phone key", false, 0},
+		{"edited", "", "phone key", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			log := &recordingLogger{}
+			for _, chat := range []string{"111@lid", "222@s.whatsapp.net"} {
+				if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, chat); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,content,timestamp) VALUES ('COLLISION',?,'alice','','2026-03-01 10:00:00+00:00')`, chat); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := ms.db.Exec(`UPDATE messages SET content='source text',media_type='document',filename='source.pdf',url='https://example.com/source',media_key=x'01',file_sha256=x'02',file_enc_sha256=x'03',file_length=42,direct_path='/source',media_presentation='{}',media_retry_chat='111@lid',media_retry_sender='111@lid',timestamp='2026-03-01 11:00:00+00:00' WHERE chat_jid='111@lid'`); err != nil {
+				t.Fatal(err)
+			}
+			edit := 0
+			if tc.edited {
+				edit = 1
+			}
+			if _, err := ms.db.Exec(`UPDATE messages SET content=?,media_key=?,message_edit_timestamp=? WHERE chat_jid='222@s.whatsapp.net'`, tc.phoneContent, tc.phoneKey, edit); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var content, snapshot string
+			if err := ms.db.QueryRow(`SELECT content,COALESCE(media_type,'')||'|'||COALESCE(filename,'')||'|'||COALESCE(url,'')||'|'||hex(media_key)||'|'||hex(file_sha256)||'|'||hex(file_enc_sha256)||'|'||COALESCE(file_length,'')||'|'||COALESCE(direct_path,'')||'|'||COALESCE(media_presentation,'')||'|'||timestamp||'|'||COALESCE(media_retry_chat,'')||'|'||COALESCE(media_retry_sender,'') FROM messages WHERE id='COLLISION' AND chat_jid='222@s.whatsapp.net'`).Scan(&content, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "fill" {
+				if content != "source text" || snapshot != "document|source.pdf|https://example.com/source|01|02|03|42|/source|{}|2026-03-01 11:00:00+00:00|111@lid|111@lid" {
+					t.Fatalf("incomplete merge: %q %q", content, snapshot)
+				}
+			} else if content != tc.phoneContent || !strings.Contains(snapshot, "2026-03-01 10:00:00+00:00") || strings.Contains(snapshot, "source") {
+				t.Fatalf("changed complete/edited row: %q %q", content, snapshot)
+			}
+			if queryMessageCount(ms, "111@lid") != 0 {
+				t.Fatal("LID twin survived")
+			}
+			want := "collisions=1 merged=0"
+			if tc.merged == 1 {
+				want = "collisions=1 merged=1"
+			}
+			if !strings.Contains(log.String(), want) {
+				t.Fatal(log.String())
+			}
+		})
+	}
+}
+
+func TestLIDMigrationRefusesChangedMapping(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	log := &recordingLogger{}
+	if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('333@lid')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid) VALUES ('old','111@lid')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid) VALUES ('stay','111@lid'),('move','333@lid')`); err != nil {
+		t.Fatal(err)
+	}
+	// Change the map through the attached session DB, then close the connection.
+	if _, err := ms.db.Exec(`ATTACH DATABASE ? AS changed`, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`UPDATE changed.whatsmeow_lid_map SET pn='444' WHERE lid='111'; INSERT INTO changed.whatsmeow_lid_map VALUES ('333','222')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`DETACH DATABASE changed`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+		t.Fatal(err)
+	}
+	if queryMessageCount(ms, "111@lid") != 1 || queryMessageCount(ms, "444@s.whatsapp.net") != 0 || queryMessageCount(ms, "222@s.whatsapp.net") != 2 {
+		t.Fatal("changed mapping moved rows or blocked another chat")
+	}
+	if strings.Count(log.String(), "[WARN]") != 1 || !strings.Contains(log.String(), "mapping changed") || strings.Contains(log.String(), "444@s.whatsapp.net") {
+		t.Fatal(log.String())
+	}
+	var at string
+	if err := ms.db.QueryRow(`SELECT CAST(migrated_at AS TEXT) FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(at, "+00:00") {
+		t.Fatal(at)
+	}
+}
+
+func lidCollisionMapping(t *testing.T) string {
+	t.Helper()
+	path := receiptSessionMapping(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundPool(db, sessionPoolConns)
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE whatsmeow_lid_map SET lid='111',pn='222'`); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLIDCollisionCacheReference(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	for _, statement := range []string{
+		`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`,
+		`INSERT INTO messages(id,chat_jid,media_key,file_sha256) VALUES ('CACHE','111@lid',x'01',zeroblob(32)),('CACHE','222@s.whatsapp.net',NULL,NULL)`,
+		`INSERT INTO media_cache(sha256,bytes,media_type,backend,stored_at,last_access_at) VALUES (zeroblob(32),42,'document','s3','2026-03-01 10:00:00+00:00','2026-03-01 10:00:00+00:00')`,
+		`INSERT INTO media_cache_refs(id,chat_jid,sha256) VALUES ('CACHE','111@lid',zeroblob(32))`,
+	} {
+		if _, err := ms.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM media_cache_refs r JOIN messages m USING(id,chat_jid) WHERE r.chat_jid='222@s.whatsapp.net' AND r.sha256=m.file_sha256`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("lost matching cache reference: %d %v", n, err)
+	}
+}

@@ -1,12 +1,14 @@
 package main
 
 import (
-"context"
-"fmt"
-"os"
-"strings"
-"time"
-waLog "go.mau.fi/whatsmeow/util/log"
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 // MigrateLegacyLIDChatsToPhoneJIDs rewrites message/chat rows stored under
@@ -76,6 +78,36 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		  );
 	`, alias)); err != nil {
 		return fmt.Errorf("failed to build temporary LID mapping table: %w", err)
+	}
+
+	// Drain warnings before further writes on the transaction connection.
+	rows, err := tx.Query(`SELECT m.lid_jid FROM tmp_lid_to_phone m
+		JOIN lid_chat_migrations old ON old.lid_jid=m.lid_jid
+		WHERE old.phone_jid != m.phone_jid`)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for rows.Next() {
+		var lid string
+		if err := rows.Scan(&lid); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		changed = append(changed, lid)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, lid := range changed {
+		logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", lid)
+	}
+	if _, err := tx.Exec(`DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (
+		SELECT m.lid_jid FROM tmp_lid_to_phone m JOIN lid_chat_migrations old USING(lid_jid)
+		WHERE old.phone_jid != m.phone_jid)`); err != nil {
+		return err
 	}
 
 	var mappedChats int
@@ -209,6 +241,11 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return fmt.Errorf("failed to merge destination chat metadata: %w", err)
 	}
 
+	collisions, merged, err := mergeLIDChatCollisions(tx)
+	if err != nil {
+		return fmt.Errorf("merge LID chat collisions: %w", err)
+	}
+
 	insertResult, err := tx.Exec(`
 		INSERT OR IGNORE INTO messages (
 			id, chat_jid, sender, sender_server, content, timestamp, is_from_me,
@@ -274,7 +311,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		JOIN tmp_lid_to_phone map ON map.lid_jid=r.chat_jid
 		JOIN messages dest ON dest.id=r.id AND dest.chat_jid=map.phone_jid
 		WHERE dest.file_sha256=r.sha256
-		ON CONFLICT(id,chat_jid) DO NOTHING`); err != nil {
+		ON CONFLICT(id,chat_jid) DO UPDATE SET sha256=excluded.sha256`); err != nil {
 		return fmt.Errorf("failed to migrate media cache references: %w", err)
 	}
 	// The DELETE trigger removes source receipts, so carry them to the same
@@ -306,6 +343,12 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 	deletedChats, _ := deleteChatsResult.RowsAffected()
 
+	if _, err := tx.Exec(`INSERT INTO lid_chat_migrations(lid_jid,phone_jid,migrated_at)
+		SELECT lid_jid,phone_jid,? FROM tmp_lid_to_phone WHERE true
+		ON CONFLICT(lid_jid) DO NOTHING`, dbTime(time.Now())); err != nil {
+		return err
+	}
+
 	if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
 		return fmt.Errorf("failed to clean temporary LID mapping table: %w", err)
 	}
@@ -321,12 +364,85 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	logger.Infof(
-		"LID chat migration complete: mapped_chats=%d inserted_messages=%d deleted_lid_messages=%d deleted_lid_chats=%d",
+		"LID chat migration complete: mapped_chats=%d inserted_messages=%d deleted_lid_messages=%d deleted_lid_chats=%d collisions=%d merged=%d",
 		mappedChats,
 		insertedMessages,
 		deletedMessages,
 		deletedChats,
+		collisions, merged,
 	)
 	return nil
 }
 
+const lidChatMigrationsSchema = `CREATE TABLE IF NOT EXISTS lid_chat_migrations (
+	lid_jid TEXT PRIMARY KEY, phone_jid TEXT NOT NULL, migrated_at TIMESTAMP NOT NULL
+)`
+
+// Process source chats in stable order, draining the small mapping cursor first.
+// Every adopted snapshot includes its timestamp (the local cache filename) and
+// retry identity. Local cache files stay in the legacy directory, as before;
+// S3 references are copied below only when the adopted hash matches.
+func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
+	rows, err := tx.Query("SELECT lid_jid,phone_jid FROM tmp_lid_to_phone ORDER BY lid_jid")
+	if err != nil {
+		return 0, 0, err
+	}
+	var pairs [][2]string
+	for rows.Next() {
+		var pair [2]string
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+			_ = rows.Close()
+			return 0, 0, err
+		}
+		pairs = append(pairs, pair)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, pair := range pairs {
+		var n int64
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM messages d JOIN messages s ON s.id=d.id
+			WHERE d.chat_jid=? AND s.chat_jid=?`, pair[1], pair[0]).Scan(&n); err != nil {
+			return 0, 0, err
+		}
+		collisions += n
+		result, err := tx.Exec(`UPDATE messages AS d SET
+content=CASE WHEN COALESCE(d.content,'')='' AND COALESCE(s.content,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.content ELSE d.content END,
+quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
+mentions=CASE WHEN COALESCE(d.mentions,'')='' AND COALESCE(s.mentions,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0 THEN s.mentions ELSE d.mentions END,
+sender_server=CASE WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
+deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
+read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END,
+media_type=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_type ELSE d.media_type END,
+filename=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.filename ELSE d.filename END,
+url=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.url ELSE d.url END,
+media_key=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_key ELSE d.media_key END,
+file_sha256=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_sha256 ELSE d.file_sha256 END,
+file_enc_sha256=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_enc_sha256 ELSE d.file_enc_sha256 END,
+file_length=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.file_length ELSE d.file_length END,
+direct_path=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.direct_path ELSE d.direct_path END,
+media_presentation=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_presentation ELSE d.media_presentation END,
+timestamp=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.timestamp ELSE d.timestamp END,
+media_retry_chat=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_retry_chat ELSE d.media_retry_chat END,
+media_retry_sender=CASE WHEN COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0 THEN s.media_retry_sender ELSE d.media_retry_sender END
+		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
+		AND ((COALESCE(d.content,'')='' AND COALESCE(s.content,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0) OR
+(COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR
+(COALESCE(d.mentions,'')='' AND COALESCE(s.mentions,'')!='' AND COALESCE(d.message_edit_timestamp,0)=0) OR
+(COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR
+(COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR
+(COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1) OR
+(COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0))`, pair[1], pair[0])
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err = result.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		merged += n
+	}
+	return collisions, merged, nil
+}
