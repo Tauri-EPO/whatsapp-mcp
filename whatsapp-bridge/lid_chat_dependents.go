@@ -34,7 +34,7 @@ const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,sel
  THEN cm.pn||'@s.whatsapp.net' ELSE v.chat_jid END AS chat_jid,
  CASE WHEN vm.pn IS NOT NULL AND vm.pn!='' AND vm.lid||'@lid' NOT IN (%s)
  AND NOT EXISTS(SELECT 1 FROM %s.whatsmeow_lid_map known WHERE known.pn=vm.lid)
- AND (v.voter LIKE '%%@lid' OR (v.chat_jid=vm.lid||'@lid' AND v.voter=vm.lid)
+ AND (v.voter LIKE '%%@lid' OR (v.voter=vm.lid AND v.chat_jid IN (vm.lid||'@lid',vm.pn||'@s.whatsapp.net'))
  OR EXISTS(SELECT 1 FROM messages author
  WHERE author.chat_jid=v.chat_jid AND author.media_type='poll_vote'
  AND author.sender=v.voter AND author.target_message_id=v.poll_message_id

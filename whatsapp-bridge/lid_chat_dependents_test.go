@@ -89,6 +89,28 @@ func TestLIDDependentLeftoversRequireMessage(t *testing.T) {
 	}
 }
 
+func TestLIDPhonePeerUndecodableVoteMerges(t *testing.T) {
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	now := time.Now().Truncate(time.Second)
+	if err := ms.StorePoll("POLL", "222@s.whatsapp.net", &pollCreation{Question: "question", Options: []string{"A"}, SelectableCount: 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreUndecodablePollVote("POLL", "222@s.whatsapp.net", "111", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StorePollVote("POLL", "222@s.whatsapp.net", "222", []string{"A"}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ms.PollResults("POLL", "222@s.whatsapp.net")
+	if err != nil || result.TotalVoters != 1 || len(result.Votes) != 1 || result.Votes[0].Voter != "222" || result.Votes[0].Selected[0] != "A" || result.UndecodableVotes != 0 {
+		t.Fatal(result, err)
+	}
+}
+
 func TestLIDDependentAuxiliaryRowsNeverCreateChat(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
