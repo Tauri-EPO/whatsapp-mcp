@@ -74,47 +74,93 @@ func TestLIDCollisionMerge(t *testing.T) {
 }
 
 func TestLIDPayloadAdoptionCarriesMissingSenderIdentity(t *testing.T) {
-	for _,emptySender:=range []any{nil,""} {
-		for _,own:=range []bool{false,true} {
-			t.Run(fmt.Sprintf("sender=%v/own=%v",emptySender,own),func(t *testing.T){
-				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-				if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`);err!=nil {t.Fatal(err)}
-				if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content) VALUES ('IDENTITY','111@lid','5511999999999','s.whatsapp.net',?,'payload')`,own);err!=nil {t.Fatal(err)}
-				if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,is_from_me,content) VALUES ('IDENTITY','222@s.whatsapp.net',?,NULL,'')`,emptySender);err!=nil {t.Fatal(err)}
-				for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
-				var sender,server,content string;var fromMe bool
-				if err:=ms.db.QueryRow(`SELECT sender,sender_server,is_from_me,content FROM messages WHERE id='IDENTITY'`).Scan(&sender,&server,&fromMe,&content);err!=nil || sender!="5511999999999" || server!="s.whatsapp.net" || fromMe!=own || content!="payload" {t.Fatal("adopted payload lost identity",sender,server,fromMe,content,err)}
+	for _, emptySender := range []any{nil, ""} {
+		for _, own := range []bool{false, true} {
+			t.Run(fmt.Sprintf("sender=%v/own=%v", emptySender, own), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				path := lidCollisionMapping(t)
+				if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content) VALUES ('IDENTITY','111@lid','5511999999999','s.whatsapp.net',?,'payload')`, own); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,is_from_me,content) VALUES ('IDENTITY','222@s.whatsapp.net',?,NULL,'')`, emptySender); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var sender, server, content string
+				var fromMe bool
+				if err := ms.db.QueryRow(`SELECT sender,sender_server,is_from_me,content FROM messages WHERE id='IDENTITY'`).Scan(&sender, &server, &fromMe, &content); err != nil || sender != "5511999999999" || server != "s.whatsapp.net" || fromMe != own || content != "payload" {
+					t.Fatal("adopted payload lost identity", sender, server, fromMe, content, err)
+				}
 			})
 		}
 	}
 }
 
 func TestLIDChatMigrationPreservesEphemeralSetting(t *testing.T) {
-	for _,tc:=range []struct{name string;lidExpiration uint32;lidStamp int64;phoneExpiration uint32;phoneStamp int64;phoneExists bool;wantExpiration uint32;wantStamp int64}{
-		{"new destination",86400,10,0,0,false,86400,10},
-		{"newer LID",86400,30,604800,20,true,86400,30},
-		{"newer phone disabled",86400,20,0,30,true,0,30},
-		{"LID disables",0,40,86400,30,true,0,40},
+	for _, tc := range []struct {
+		name            string
+		lidExpiration   uint32
+		lidStamp        int64
+		phoneExpiration uint32
+		phoneStamp      int64
+		phoneExists     bool
+		wantExpiration  uint32
+		wantStamp       int64
+	}{
+		{"new destination", 86400, 10, 0, 0, false, 86400, 10},
+		{"newer LID", 86400, 30, 604800, 20, true, 86400, 30},
+		{"newer phone disabled", 86400, 20, 0, 30, true, 0, 30},
+		{"LID disables", 0, 40, 86400, 30, true, 0, 40},
 	} {
-		t.Run(tc.name,func(t *testing.T){
-			ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-			if err:=ms.UpdateChatEphemeralSettings("111@lid",tc.lidExpiration,tc.lidStamp);err!=nil {t.Fatal(err)}
-			if tc.phoneExists {if err:=ms.UpdateChatEphemeralSettings("222@s.whatsapp.net",tc.phoneExpiration,tc.phoneStamp);err!=nil {t.Fatal(err)}}
-			for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
-			var expiration uint32;var stamp int64
-			if err:=ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration,&stamp);err!=nil || expiration!=tc.wantExpiration || stamp!=tc.wantStamp {t.Fatal("timer pair lost",expiration,stamp,err)}
+		t.Run(tc.name, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			if err := ms.UpdateChatEphemeralSettings("111@lid", tc.lidExpiration, tc.lidStamp); err != nil {
+				t.Fatal(err)
+			}
+			if tc.phoneExists {
+				if err := ms.UpdateChatEphemeralSettings("222@s.whatsapp.net", tc.phoneExpiration, tc.phoneStamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var expiration uint32
+			var stamp int64
+			if err := ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration, &stamp); err != nil || expiration != tc.wantExpiration || stamp != tc.wantStamp {
+				t.Fatal("timer pair lost", expiration, stamp, err)
+			}
 		})
 	}
 }
 
 func TestLIDChatMigrationSelectsNewestSourceTimerPair(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-	changeLIDMap(t,path,`INSERT INTO whatsmeow_lid_map VALUES ('333','222')`)
-	if err:=ms.UpdateChatEphemeralSettings("111@lid",604800,10);err!=nil {t.Fatal(err)}
-	if err:=ms.UpdateChatEphemeralSettings("333@lid",0,20);err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-	var expiration,stamp int64
-	if err:=ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration,&stamp);err!=nil || expiration!=0 || stamp!=20 {t.Fatal("mixed source timer pairs",expiration,stamp,err)}
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	changeLIDMap(t, path, `INSERT INTO whatsmeow_lid_map VALUES ('333','222')`)
+	if err := ms.UpdateChatEphemeralSettings("111@lid", 604800, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.UpdateChatEphemeralSettings("333@lid", 0, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var expiration, stamp int64
+	if err := ms.db.QueryRow(`SELECT ephemeral_expiration,ephemeral_setting_timestamp FROM chats WHERE jid='222@s.whatsapp.net'`).Scan(&expiration, &stamp); err != nil || expiration != 0 || stamp != 20 {
+		t.Fatal("mixed source timer pairs", expiration, stamp, err)
+	}
 }
 
 func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
@@ -163,19 +209,35 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 }
 
 func TestGuardedChatClassifiesOtherSenderNamespaces(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-	for _,stmt:=range []string{
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	for _, stmt := range []string{
 		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
 		`INSERT INTO chats(jid) VALUES ('111@lid'),('5511999999999@s.whatsapp.net')`,
 		`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me) VALUES ('OWN','111@lid','5511999999999',NULL,1),('GUARDED','111@lid','111',NULL,0)`,
-	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
-	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
-	if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateLegacyLIDSendersToPhones(path,testLogger());err!=nil {t.Fatal(err)}
-	if err:=ms.MigrateSenderNamespaces(path,testLogger());err!=nil {t.Fatal(err)}
-	var ownServer string;var guardedServer sql.NullString
-	if err:=ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='OWN'`).Scan(&ownServer);err!=nil || ownServer!="s.whatsapp.net" {t.Fatal("own sender left unclassified",ownServer,err)}
-	if err:=ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GUARDED'`).Scan(&guardedServer);err!=nil || guardedServer.Valid {t.Fatal("guarded sender classified",guardedServer,err)}
+	} {
+		if _, err := ms.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444'`)
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDSendersToPhones(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateSenderNamespaces(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var ownServer string
+	var guardedServer sql.NullString
+	if err := ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='OWN'`).Scan(&ownServer); err != nil || ownServer != "s.whatsapp.net" {
+		t.Fatal("own sender left unclassified", ownServer, err)
+	}
+	if err := ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GUARDED'`).Scan(&guardedServer); err != nil || guardedServer.Valid {
+		t.Fatal("guarded sender classified", guardedServer, err)
+	}
 }
 
 func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
@@ -211,8 +273,14 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if strings.Count(log.String(),"[WARN]")!=2 || strings.Count(log.String(),"Skipping LID sender 111@lid: mapping changed")!=2 {t.Fatal(log.String())}
-	for _,line:=range strings.Split(log.String(),"\n") {if strings.Contains(line,"[WARN]") && (strings.Contains(line,"222") || strings.Contains(line,"444")) {t.Fatal("phone numbers in guard warning")}}
+	if strings.Count(log.String(), "[WARN]") != 2 || strings.Count(log.String(), "Skipping LID sender 111@lid: mapping changed") != 2 {
+		t.Fatal(log.String())
+	}
+	for _, line := range strings.Split(log.String(), "\n") {
+		if strings.Contains(line, "[WARN]") && (strings.Contains(line, "222") || strings.Contains(line, "444")) {
+			t.Fatal("phone numbers in guard warning")
+		}
+	}
 
 	var n int
 	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n); err != nil || n != 2 {

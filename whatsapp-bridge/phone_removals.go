@@ -10,7 +10,7 @@ import (
 
 type phoneRemovalKey struct{ kind, chat, id string }
 type ownRemovalEntry struct {
-	expiry, created    time.Time
+	expiry, created   time.Time
 	sending, observed bool
 }
 
@@ -81,10 +81,10 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	}
 	if len(b.ownRemovals) >= ownRemovalCap {
 		var oldest phoneRemovalKey
-		var expiry time.Time
+		var oldestCreated time.Time
 		for k, entry := range b.ownRemovals {
-			if expiry.IsZero() || entry.created.Before(expiry) {
-				oldest, expiry = k, entry.created
+			if oldestCreated.IsZero() || entry.created.Before(oldestCreated) {
+				oldest, oldestCreated = k, entry.created
 			}
 		}
 		delete(b.ownRemovals, oldest)
@@ -113,14 +113,16 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time) bool {
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
-	mayHaveApplied:=!appStateDefinitelyNotApplied(sendErr)
+	mayHaveApplied := !appStateDefinitelyNotApplied(sendErr)
 	b.ownRemovalMu.Lock()
 	entry, found := b.ownRemovals[key]
 	if !mayHaveApplied || entry.observed {
 		delete(b.ownRemovals, key)
 	} else if found {
 		entry.sending = false
-		if !appStateAccepted(sendErr) {entry.expiry=time.Now().Add(uncertainRemovalTTL)}
+		if !appStateAccepted(sendErr) {
+			entry.expiry = time.Now().Add(uncertainRemovalTTL)
+		}
 		b.ownRemovals[key] = entry
 	}
 	b.ownRemovalMu.Unlock()

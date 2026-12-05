@@ -86,23 +86,37 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	rows, err := tx.Query(`SELECT guarded.lid_jid,
  EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
- FROM (`+guardedLIDChatsSQL(alias+".whatsmeow_lid_map")+`) guarded
+ FROM (` + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + `) guarded
  WHERE EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
  OR EXISTS(SELECT 1 FROM messages m WHERE m.sender=substr(guarded.lid_jid,1,length(guarded.lid_jid)-4)
  AND (m.sender_server IS NULL OR m.sender_server='lid'))`)
-	if err != nil {return err}
-	type guardedWarning struct {lid string;chat bool}
+	if err != nil {
+		return err
+	}
+	type guardedWarning struct {
+		lid  string
+		chat bool
+	}
 	var changed []guardedWarning
 	for rows.Next() {
-	 var warning guardedWarning
-	 if err:=rows.Scan(&warning.lid,&warning.chat);err!=nil {_ = rows.Close();return err}
-	 changed=append(changed,warning)
+		var warning guardedWarning
+		if err := rows.Scan(&warning.lid, &warning.chat); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		changed = append(changed, warning)
 	}
-	err=rows.Err();_ = rows.Close();if err!=nil {return err}
-	for _,warning:=range changed {
-	 if warning.chat {logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat",warning.lid)} else {
-	  logger.Warnf("Skipping LID sender %s: mapping changed; archived sender identity remains unchanged",warning.lid)
-	 }
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, warning := range changed {
+		if warning.chat {
+			logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", warning.lid)
+		} else {
+			logger.Warnf("Skipping LID sender %s: mapping changed; archived sender identity remains unchanged", warning.lid)
+		}
 	}
 	//nolint:gosec // Fixed SQL and an internally generated attachment alias; no user input.
 	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL(alias+".whatsmeow_lid_map") + ")"); err != nil {
@@ -476,4 +490,3 @@ func guardedLIDChatsSQL(mapping string) string {
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.
 const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
-

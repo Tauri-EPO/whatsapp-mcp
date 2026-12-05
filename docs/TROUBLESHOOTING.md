@@ -89,7 +89,10 @@ A complete phone row stays unchanged. Only an unedited, untyped, empty phone
 stub without a media key adopts the LID payload. Text, edit provenance, type,
 reaction/vote pointers, location, view-once and forwarding flags travel with
 the media credentials, presentation, timestamp and retry identity. Existing
-typed or nonempty phone payloads retain their own values. The timestamp
+typed or nonempty phone payloads retain their own values. When a stub has no
+sender, its sender identity, namespace and ownership flag travel with the
+adopted payload. The newest recorded disappearing-message setting also
+survives the chat merge, including an explicit disabling. The timestamp
 travels with the snapshot because it names cached media files. S3 references
 follow the matching hash; local cached files stay in their legacy directory,
 as before, so a download may need to fetch them again. Collision totals are

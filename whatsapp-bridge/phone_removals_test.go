@@ -9,7 +9,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
-"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -196,7 +196,7 @@ func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
 }
 
 func TestOwnRemovalPreSendFailuresReleaseKeys(t *testing.T) {
-	for _,sendErr:=range []error{
+	for _, sendErr := range []error{
 		sqlstore.ErrInvalidLength,
 		fmt.Errorf("invalid saved app state version 0 for name fake (hash 00)"),
 		fmt.Errorf("failed to get latest app state key ID: fake"),
@@ -207,24 +207,50 @@ func TestOwnRemovalPreSendFailuresReleaseKeys(t *testing.T) {
 		fmt.Errorf("failed to update state hash: fake"),
 		fmt.Errorf("failed to marshal compiled patch: fake"),
 	} {
-		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),&recordingLogger{})
-		chat:=types.NewJID("222",types.DefaultUserServer)
-		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return sendErr}
-		patch:=appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}}
-		_ = b.sendRemovalAppState(context.Background(),patch)
-		b.recordPhoneRemoval("delete_chat",chat,"",false)
-		if b.metrics.phoneDeleteChat.Load()!=1 {t.Fatal("pre-send error swallowed a phone event",sendErr)}
-		if appStateDefinitelyNotApplied(fmt.Errorf("failed to fetch app state after sending update: %w",sendErr)) {t.Fatal("confirmation failure misclassified",sendErr)}
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
+		chat := types.NewJID("222", types.DefaultUserServer)
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+		_ = b.sendRemovalAppState(context.Background(), patch)
+		b.recordPhoneRemoval("delete_chat", chat, "", false)
+		if b.metrics.phoneDeleteChat.Load() != 1 {
+			t.Fatal("pre-send error swallowed a phone event", sendErr)
+		}
+		if appStateDefinitelyNotApplied(fmt.Errorf("failed to fetch app state after sending update: %w", sendErr)) {
+			t.Fatal("confirmation failure misclassified", sendErr)
+		}
 	}
 }
 
 func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
-	for _,probe:=range []struct{after time.Duration;want bool}{{30*time.Minute,true},{2*time.Hour,false}} {
-		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
-		chat:=types.NewJID("222",types.DefaultUserServer);before:=time.Now()
-		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return context.DeadlineExceeded}
-		_ = b.sendRemovalAppState(context.Background(),appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}})
-		if got:=b.removalEcho(phoneRemovalKey{"delete_chat",chat.String(),""},before.Add(probe.after));got!=probe.want {t.Fatal("wrong uncertain expiry",probe.after,got)}
+	for _, probe := range []struct {
+		after time.Duration
+		want  bool
+	}{{30 * time.Minute, true}, {2 * time.Hour, false}} {
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+		chat := types.NewJID("222", types.DefaultUserServer)
+		before := time.Now()
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
+		_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
+		if got := b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(probe.after)); got != probe.want {
+			t.Fatal("wrong uncertain expiry", probe.after, got)
+		}
+	}
+}
+
+func TestOwnRemovalMixedExpiryEvictsOldestInsertion(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	now := time.Now()
+	first := phoneRemovalKey{"delete_chat", "first", ""}
+	b.rememberOwnRemoval(first, now, false) // accepted: expires later than uncertain keys
+	for i := 1; i < ownRemovalCap; i++ {
+		key := phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}
+		b.rememberOwnRemoval(key, now.Add(time.Duration(i)*time.Nanosecond), true)
+		b.finishOwnRemoval(key, context.DeadlineExceeded)
+	}
+	b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", "newest", ""}, now.Add(time.Second), false)
+	if b.removalEcho(first, now.Add(time.Minute)) {
+		t.Fatal("shorter expiries displaced newer keys instead of the oldest insertion")
 	}
 }
 
