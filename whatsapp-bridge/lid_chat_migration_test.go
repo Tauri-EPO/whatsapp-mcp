@@ -19,7 +19,7 @@ func TestLIDCollisionMerge(t *testing.T) {
 		{"complete", "phone text", "phone key", false, 0},
 		{"credential_stub", "", "phone key", false, 0},
 		{"edited", "", "phone key", true, 0},
-{"edited_empty_stub", "", "", true, 0},
+		{"edited_empty_stub", "", "", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := newTestMessageStore(t)
@@ -119,69 +119,162 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 }
 
 func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
-	ms:=newTestMessageStore(t);path:=lidCollisionMapping(t);log:= &recordingLogger{}
-	now:=time.Now();ms.pendingNow=func()time.Time{return now}
-	for _,stmt:=range []string{
+	ms := newTestMessageStore(t)
+	path := lidCollisionMapping(t)
+	log := &recordingLogger{}
+	now := time.Now()
+	ms.pendingNow = func() time.Time { return now }
+	for _, stmt := range []string{
 		`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net','2026-03-01 10:00:00+00:00')`,
 		`INSERT INTO chats(jid) VALUES ('120363000000000001@g.us')`,
 		`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES ('KNOWN','120363000000000001@g.us','111','lid'),('UNKNOWN','120363000000000001@g.us','111',NULL)`,
-	} {if _,err:=ms.db.Exec(stmt);err!=nil {t.Fatal(err)}}
-	if _,err:=ms.db.Exec(`INSERT INTO pending_edits VALUES ('120363000000000001@g.us','LATER','111','lid',0,10,'edit','[]',?,?)`,now.UnixMilli(),now.Add(time.Hour).UnixMilli());err!=nil {t.Fatal(err)}
-	if _,err:=ms.db.Exec(`INSERT INTO pending_receipts VALUES ('120363000000000001@g.us','LATER','111','lid','read',?,?,?)`,dbTime(now),now.UnixMilli(),now.Add(time.Minute).UnixMilli());err!=nil {t.Fatal(err)}
-	changeLIDMap(t,path,`UPDATE whatsmeow_lid_map SET pn='444'`)
+	} {
+		if _, err := ms.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES ('120363000000000001@g.us','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO pending_receipts VALUES ('120363000000000001@g.us','LATER','111','lid','read',?,?,?)`, dbTime(now), now.UnixMilli(), now.Add(time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	changeLIDMap(t, path, `UPDATE whatsmeow_lid_map SET pn='444'`)
 	for range 2 {
-		if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,log);err!=nil {t.Fatal(err)}
-		if err:=ms.MigrateLegacyLIDSendersToPhones(path,log);err!=nil {t.Fatal(err)}
-		if err:=ms.MigrateSenderNamespaces(path,log);err!=nil {t.Fatal(err)}
+		if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.MigrateLegacyLIDSendersToPhones(path, log); err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.MigrateSenderNamespaces(path, log); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var n int
-	if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n);err!=nil || n!=2 {t.Fatal("guarded group senders changed",n,err)}
-	if strings.Contains(log.String(),"LID sender migration complete") || strings.Count(log.String(),"LID sender migration: nothing to migrate")!=2 {t.Fatal(log.String())}
-	for _,query:=range []string{
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n); err != nil || n != 2 {
+		t.Fatal("guarded group senders changed", n, err)
+	}
+	if strings.Contains(log.String(), "LID sender migration complete") || strings.Count(log.String(), "LID sender migration: nothing to migrate") != 2 {
+		t.Fatal(log.String())
+	}
+	for _, query := range []string{
 		`SELECT COUNT(*) FROM pending_edits WHERE chat_jid='120363000000000001@g.us' AND sender='111' AND sender_server='lid'`,
 		`SELECT COUNT(*) FROM pending_receipts WHERE chat_jid='120363000000000001@g.us' AND recipient='111' AND recipient_server='lid'`,
-	} {if err:=ms.db.QueryRow(query).Scan(&n);err!=nil || n!=1 {t.Fatal("pending identity changed",n,err)}}
+	} {
+		if err := ms.db.QueryRow(query).Scan(&n); err != nil || n != 1 {
+			t.Fatal("pending identity changed", n, err)
+		}
+	}
 }
 
 func TestLIDChatDependentTables(t *testing.T) {
-	for _,guarded:=range []bool{false,true} {
-		for _,withMessages:=range []bool{false,true} {
-			t.Run(fmt.Sprintf("guarded=%v/messages=%v",guarded,withMessages),func(t *testing.T){
-				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
-				now:=time.Now();ms.pendingNow=func()time.Time{return now}
-				if guarded {if _,err:=ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','444@s.whatsapp.net','2026-03-01 10:00:00+00:00')`);err!=nil {t.Fatal(err)}}
-				if withMessages {
-					if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid')`);err!=nil {t.Fatal(err)}
-					if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,content) VALUES ('ONLY','111@lid','poll','question')`);err!=nil {t.Fatal(err)}
-				}
-				for _,chat:=range []string{"111@lid","222@s.whatsapp.net"} {
-					ids:=[]string{"DUP"};question:="phone";option:="B";labeled:=0;expires:=now.Add(time.Minute).UnixMilli()
-					if chat=="111@lid" {ids=append(ids,"ONLY");question="source";option="A";labeled=1;expires=now.Add(90*time.Second).UnixMilli()}
-					for _,id:=range ids {
-						if err:=ms.StorePoll(id,chat,&pollCreation{Question:question,Options:[]string{option},SelectableCount:1},now);err!=nil {t.Fatal(err)}
-						if err:=ms.StorePollVote(id,chat,"alice",[]string{option},now);err!=nil {t.Fatal(err)}
-						for _,write:=range []struct{query string;args []any}{
-							{`INSERT INTO calls(call_id,chat_jid,result,timestamp) VALUES (?,?,?,?)`,[]any{id,chat,question,dbTime(now)}},
-							{`INSERT INTO chat_labels VALUES (?,?,?,?,?)`,[]any{chat,id,labeled,dbTime(now),now.UnixMilli()}},
-							{`INSERT INTO receipt_nonoriginals VALUES (?,?,?)`,[]any{chat,id,expires}},
-						} {if _,err:=ms.db.Exec(write.query,write.args...);err!=nil {t.Fatal(err)}}
+	for _, guarded := range []bool{false, true} {
+		for _, withMessages := range []bool{false, true} {
+			t.Run(fmt.Sprintf("guarded=%v/messages=%v", guarded, withMessages), func(t *testing.T) {
+				ms := newTestMessageStore(t)
+				path := lidCollisionMapping(t)
+				now := time.Now()
+				ms.pendingNow = func() time.Time { return now }
+				if guarded {
+					if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','444@s.whatsapp.net','2026-03-01 10:00:00+00:00')`); err != nil {
+						t.Fatal(err)
 					}
-					if _,err:=ms.db.Exec(`INSERT INTO send_contacts VALUES (?)`,chat);err!=nil {t.Fatal(err)}
 				}
-				for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
-				for _,table:=range []string{"polls","poll_votes","calls","chat_labels","receipt_nonoriginals","send_contacts"} {
-					var source,dest int
-					if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE chat_jid='111@lid'`).Scan(&source);err!=nil {t.Fatal(err)}
-					if err:=ms.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE chat_jid='222@s.whatsapp.net'`).Scan(&dest);err!=nil {t.Fatal(err)}
-					wantSource,wantDest:=0,2;if table=="send_contacts" {wantDest=1};if guarded {wantSource,wantDest=2,1;if table=="send_contacts" {wantSource=1}}
-					if source!=wantSource || dest!=wantDest {t.Fatalf("%s: source/destination %d/%d want %d/%d",table,source,dest,wantSource,wantDest)}
+				if withMessages {
+					if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid')`); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,media_type,content) VALUES ('ONLY','111@lid','poll','question')`); err != nil {
+						t.Fatal(err)
+					}
 				}
-				dup,err:=ms.PollResults("DUP","222@s.whatsapp.net");if err!=nil || dup.Question!="phone" || len(dup.Votes)!=1 || dup.Votes[0].Selected[0]!="B" {t.Fatal("phone poll collision changed",dup,err)}
-				if !guarded {only,err:=ms.PollResults("ONLY","222@s.whatsapp.net");if err!=nil || only.Question!="source" || only.TotalVoters!=1 {t.Fatal("migrated poll/votes not found",only,err)}}
-				var result string;var labeled int;var expiry int64
-				if err:=ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&result);err!=nil || result!="phone" {t.Fatal(result,err)}
-				if err:=ms.db.QueryRow(`SELECT labeled FROM chat_labels WHERE label_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&labeled);err!=nil || labeled!=0 {t.Fatal(labeled,err)}
-				if err:=ms.db.QueryRow(`SELECT expires_ms FROM receipt_nonoriginals WHERE message_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&expiry);err!=nil || expiry!=now.Add(time.Minute).UnixMilli() {t.Fatal(expiry,err)}
+				for _, chat := range []string{"111@lid", "222@s.whatsapp.net"} {
+					ids := []string{"DUP"}
+					question := "phone"
+					option := "B"
+					labeled := 0
+					expires := now.Add(time.Minute).UnixMilli()
+					if chat == "111@lid" {
+						ids = append(ids, "ONLY")
+						question = "source"
+						option = "A"
+						labeled = 1
+						expires = now.Add(90 * time.Second).UnixMilli()
+					}
+					for _, id := range ids {
+						if err := ms.StorePoll(id, chat, &pollCreation{Question: question, Options: []string{option}, SelectableCount: 1}, now); err != nil {
+							t.Fatal(err)
+						}
+						if err := ms.StorePollVote(id, chat, "alice", []string{option}, now); err != nil {
+							t.Fatal(err)
+						}
+						for _, write := range []struct {
+							query string
+							args  []any
+						}{
+							{`INSERT INTO calls(call_id,chat_jid,result,timestamp) VALUES (?,?,?,?)`, []any{id, chat, question, dbTime(now)}},
+							{`INSERT INTO chat_labels VALUES (?,?,?,?,?)`, []any{chat, id, labeled, dbTime(now), now.UnixMilli()}},
+							{`INSERT INTO receipt_nonoriginals VALUES (?,?,?)`, []any{chat, id, expires}},
+						} {
+							if _, err := ms.db.Exec(write.query, write.args...); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					if _, err := ms.db.Exec(`INSERT INTO send_contacts VALUES (?)`, chat); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, testLogger()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, table := range []string{"polls", "poll_votes", "calls", "chat_labels", "receipt_nonoriginals", "send_contacts"} {
+					var source, dest int
+					if err := ms.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE chat_jid='111@lid'`).Scan(&source); err != nil {
+						t.Fatal(err)
+					}
+					if err := ms.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE chat_jid='222@s.whatsapp.net'`).Scan(&dest); err != nil {
+						t.Fatal(err)
+					}
+					wantSource, wantDest := 0, 2
+					if table == "send_contacts" {
+						wantDest = 1
+					}
+					if guarded {
+						wantSource, wantDest = 2, 1
+						if table == "send_contacts" {
+							wantSource = 1
+						}
+					}
+					if source != wantSource || dest != wantDest {
+						t.Fatalf("%s: source/destination %d/%d want %d/%d", table, source, dest, wantSource, wantDest)
+					}
+				}
+				dup, err := ms.PollResults("DUP", "222@s.whatsapp.net")
+				if err != nil || dup.Question != "phone" || len(dup.Votes) != 1 || dup.Votes[0].Selected[0] != "B" {
+					t.Fatal("phone poll collision changed", dup, err)
+				}
+				if !guarded {
+					only, err := ms.PollResults("ONLY", "222@s.whatsapp.net")
+					if err != nil || only.Question != "source" || only.TotalVoters != 1 {
+						t.Fatal("migrated poll/votes not found", only, err)
+					}
+				}
+				var result string
+				var labeled int
+				var expiry int64
+				if err := ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&result); err != nil || result != "phone" {
+					t.Fatal(result, err)
+				}
+				if err := ms.db.QueryRow(`SELECT labeled FROM chat_labels WHERE label_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&labeled); err != nil || labeled != 0 {
+					t.Fatal(labeled, err)
+				}
+				if err := ms.db.QueryRow(`SELECT expires_ms FROM receipt_nonoriginals WHERE message_id='DUP' AND chat_jid='222@s.whatsapp.net'`).Scan(&expiry); err != nil || expiry != now.Add(time.Minute).UnixMilli() {
+					t.Fatal(expiry, err)
+				}
 			})
 		}
 	}

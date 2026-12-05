@@ -221,7 +221,9 @@ func appStateAccepted(err error) bool {
 // A timeout or malformed/missing response does not prove the server refused the
 // mutation. Keep this classification shared with echo suppression.
 func appStateDefinitelyNotApplied(err error) bool {
-	if err == nil || appStateAccepted(err) { return false }
+	if err == nil || appStateAccepted(err) {
+		return false
+	}
 	var notSent appStateNotSentError
 	return errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
 		errors.Is(err, whatsmeow.ErrNotConnected) || errors.Is(err, whatsmeow.ErrClientIsNil) ||

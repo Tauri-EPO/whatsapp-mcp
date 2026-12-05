@@ -104,8 +104,8 @@ Pending chat keys use the same guard, and pending sender/recipient identities
 are carried unchanged. Verified migrations move polls and votes, calls, chat
 labels, receipt nonoriginals and send-contact keys in the same transaction,
 with existing phone keys winning collisions. Historical send-budget totals
-are unchanged. Check the contact's
-number change and the session's mapping before deciding whether archive rows
+are unchanged. Check the contact's number change and the session's mapping
+before deciding whether archive rows
 should be reassigned. The warning repeats once per startup per guarded chat.
 If the operator confirms the new mapping is correct and wants the retained
 archive reassigned, stop the bridge and take a backup of the store first.

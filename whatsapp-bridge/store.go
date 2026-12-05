@@ -512,17 +512,17 @@ func (store *MessageStore) MigrateLegacyLIDSendersToPhones(whatsappDBPath string
 	// scoped to senders that actually appear in our messages, both to avoid
 	// scanning the full LID map per row and to give us an accurate row count.
 	if _, err := tx.Exec(fmt.Sprintf(`
-        CREATE TEMP TABLE tmp_lid_sender_map AS
-        SELECT DISTINCT lm.lid AS lid_user, lm.pn AS phone_user
-        FROM %s.whatsmeow_lid_map lm
-        WHERE lm.lid != '' AND lm.pn != ''
-          AND lm.lid||'@lid' NOT IN (%s)
-          AND EXISTS (SELECT 1 FROM messages m WHERE m.sender=lm.lid
-            AND (m.sender_server IS NULL OR m.sender_server='lid')
-            AND m.chat_jid NOT IN (%s));
-    `, alias, guardedLIDChatsSQL(alias+".whatsmeow_lid_map"), guardedLIDChatsSQL(alias+".whatsmeow_lid_map"))); err != nil {
-        return fmt.Errorf("failed to build temporary LID sender mapping table: %w", err)
-    }
+		CREATE TEMP TABLE tmp_lid_sender_map AS
+		SELECT DISTINCT lm.lid AS lid_user, lm.pn AS phone_user
+		FROM %s.whatsmeow_lid_map lm
+		WHERE lm.lid != '' AND lm.pn != ''
+		  AND lm.lid||'@lid' NOT IN (%s)
+		  AND EXISTS (SELECT 1 FROM messages m WHERE m.sender=lm.lid
+		    AND (m.sender_server IS NULL OR m.sender_server='lid')
+		    AND m.chat_jid NOT IN (%s));
+	`, alias, guardedLIDChatsSQL(alias+".whatsmeow_lid_map"), guardedLIDChatsSQL(alias+".whatsmeow_lid_map"))); err != nil {
+		return fmt.Errorf("failed to build temporary LID sender mapping table: %w", err)
+	}
 
 	var mappedSenders int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM tmp_lid_sender_map;").Scan(&mappedSenders); err != nil {

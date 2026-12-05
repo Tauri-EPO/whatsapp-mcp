@@ -329,7 +329,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`); err != nil {
 		return fmt.Errorf("failed to migrate message receipts: %w", err)
 	}
-	if err := migrateLIDChatDependents(tx); err != nil { return fmt.Errorf("migrate LID chat dependents: %w",err) }
+	if err := migrateLIDChatDependents(tx); err != nil {
+		return fmt.Errorf("migrate LID chat dependents: %w", err)
+	}
 
 	deleteMessagesResult, err := tx.Exec(`
 		DELETE FROM messages
@@ -473,7 +475,7 @@ const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,
 // table has already excluded every guarded chat. Historical send quota totals
 // are accounting records and remain unchanged when send_contacts deduplicates.
 func migrateLIDChatDependents(tx *sql.Tx) error {
- for _,statement:=range []string{
+	for _, statement := range []string{
 		`INSERT OR IGNORE INTO polls (message_id,chat_jid,question,options_json,selectable_count,created_at)
 		 SELECT source.message_id,map.phone_jid,source.question,source.options_json,source.selectable_count,source.created_at FROM polls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
 		`DELETE FROM polls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
@@ -492,6 +494,10 @@ func migrateLIDChatDependents(tx *sql.Tx) error {
 		`INSERT OR IGNORE INTO send_contacts (chat_jid)
 		 SELECT map.phone_jid FROM send_contacts source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
 		`DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
-	} {if _,err:=tx.Exec(statement);err!=nil {return err}}
- return nil
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }

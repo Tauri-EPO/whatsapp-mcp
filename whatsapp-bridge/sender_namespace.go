@@ -141,8 +141,8 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 
 	guard := ""
 	if hasLIDMap {
-	 guarded:=guardedLIDChatsSQL(alias+".whatsmeow_lid_map")
-	 guard=" AND chat_jid NOT IN ("+guarded+") AND sender||'@lid' NOT IN ("+guarded+")"
+		guarded := guardedLIDChatsSQL(alias + ".whatsmeow_lid_map")
+		guard = " AND chat_jid NOT IN (" + guarded + ") AND sender||'@lid' NOT IN (" + guarded + ")"
 	}
 	classes := senderNamespaceClasses(alias, hasLIDMap, hasContacts)
 	counts := make([]string, 0, len(classes))
