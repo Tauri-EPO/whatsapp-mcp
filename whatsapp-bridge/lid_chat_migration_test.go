@@ -102,6 +102,9 @@ func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 	if err := ms.MigrateLegacyLIDSendersToPhones(path, testLogger()); err != nil {
 		t.Fatal(err)
 	}
+	if err := ms.MigrateSenderNamespaces(path, testLogger()); err != nil {
+		t.Fatal(err)
+	}
 	var sender, server string
 	if err := ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='KEEP' AND chat_jid='111@lid'`).Scan(&sender, &server); err != nil || sender != "111" || server != "lid" {
 		t.Fatalf("rewritten identity: %s %s %v", sender, server, err)
