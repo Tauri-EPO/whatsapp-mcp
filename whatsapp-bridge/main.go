@@ -267,6 +267,9 @@ func runBridgeWithClientFactory(cfg bridgeConfig, factory runtimeClientFactory) 
 		logger.Errorf("Failed to backfill sender namespaces: %v", err)
 		return 1
 	}
+	if err := messageStore.reconcileUndecryptable(context.Background()); err != nil {
+		logger.Warnf("Undecryptable startup cleanup failed: %v", err)
+	}
 
 	// Chats an older bridge named after our own number get their placeholder
 	// back, so the normal resolution names them (chat_names.go, issue #448).

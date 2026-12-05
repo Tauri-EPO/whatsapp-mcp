@@ -31,8 +31,9 @@ type Message struct {
 
 // Database handler for storing message history
 type MessageStore struct {
-	undecryptableTwin func(context.Context, string) (string, error)
-	undecryptableLog  waLog.Logger
+	undecryptableTwin  func(context.Context, string) (string, error)
+	undecryptableLog   waLog.Logger
+	undecryptableRetry func(func() error) error
 
 	db   *sql.DB
 	waDB *sql.DB // whatsmeow's DB for contact name resolution fallback

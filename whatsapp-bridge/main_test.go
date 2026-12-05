@@ -685,6 +685,7 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	if ms != nil {
 		ms.undecryptableTwin = b.pendingMetadataAlt
 		ms.undecryptableLog = logger
+		ms.undecryptableRetry = b.retryUndecryptableCleanup
 	}
 	b.Policy = b.runtimeChatPolicy(chatPolicy{})
 	b.DownloadMedia = b.downloadMedia

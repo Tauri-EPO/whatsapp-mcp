@@ -530,6 +530,61 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableCleanupRetriesAfterCancellation(t *testing.T) {
+	ms, lock := lockedProductionStore(t)
+	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))
+	b.UndecryptableDelay = time.Hour
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("retry-cleanup", chat, time.Now())})
+	ctx, cancel := context.WithCancel(context.Background())
+	_, entries := ms.undecryptableContext(ctx)
+	release := lock()
+	released := false
+	defer func() {
+		if !released {
+			release()
+		}
+	}()
+	b.StoreRetryDelays = []time.Duration{time.Millisecond}
+	waits := 0
+	b.storeRetryWait = func(time.Duration) bool { waits++; release(); released = true; return true }
+	cancel()
+	b.cancel()
+	entries.clear(undecryptableMessageKey{id: "retry-cleanup", chat: chat.String(), sender: chat.String()})
+	if waits != 1 || unreadableCount(t, ms) != 0 {
+		t.Fatal("canceled cleanup did not retry", waits)
+	}
+}
+
+func TestUndecryptableStartupSweepIncludesRequestedEntries(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	for _, id := range []string{"healed", "other-author", "unresolved"} {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(id, chat, time.Now())})
+	}
+	if err := b.Store.EnsureChat(chat.String(), ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"healed", "other-author"} {
+		sender := chat.User
+		if id == "other-author" {
+			sender = "123456789"
+		}
+		if _, err := b.Store.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content,timestamp) VALUES(?,?,?,?,0,'decoded',?)`, id, chat.String(), sender, chat.Server, dbTime(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET requested_at=?`, dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.reconcileUndecryptable(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if unreadableCount(t, b.Store) != 2 {
+		t.Fatal("startup sweep removed unresolved or other-author evidence")
+	}
+}
+
 func TestUndecryptableDifferentSenderKeepsEvidence(t *testing.T) {
 	for _, path := range []string{"live", "history", "shared"} {
 		t.Run(path, func(t *testing.T) {

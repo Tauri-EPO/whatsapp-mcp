@@ -167,8 +167,10 @@ func (r *undecryptableReader) original(key undecryptableMessageKey, incoming tim
 	return incoming
 }
 func (r *undecryptableReader) clear(key undecryptableMessageKey) {
-	for _, entry := range r.matching(key) {
-		r.delete(entry)
+	cleanup := *r
+	cleanup.ctx = context.WithoutCancel(r.ctx)
+	for _, entry := range cleanup.matching(key) {
+		cleanup.delete(entry)
 	}
 }
 func (b *Bridge) clearUndecryptableEntry(chat, id, sender string, own bool) {
@@ -226,9 +228,37 @@ func (r *undecryptableReader) matches(entry undecryptableEntry, key undecryptabl
 	return matchesSender(key.sender) || (key.sender != "" && matchesSender(r.alias(key.sender, "")))
 }
 func (r *undecryptableReader) delete(entry undecryptableEntry) {
-	if _, err := r.store.db.ExecContext(r.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, entry.id, entry.chat, entry.sender, entry.server, entry.own); err != nil {
+	write := func() error {
+		_, err := r.store.db.ExecContext(context.WithoutCancel(r.ctx), `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=? AND sender=? AND sender_server IS ? AND is_from_me=?`, entry.id, entry.chat, entry.sender, entry.server, entry.own)
+		return err
+	}
+	retry := r.store.undecryptableRetry
+	if retry == nil {
+		retry = func(write func() error) error {
+			return retryBusyWithWait(write, defaultStoreRetryDelays(), waitUndecryptableCleanup)
+		}
+	}
+	if err := retry(write); err != nil {
 		r.store.undecryptableWarning("entry cleanup", entry.id, entry.chat, err)
 	}
+}
+
+func waitUndecryptableCleanup(delay time.Duration) bool { time.Sleep(delay); return true }
+func (b *Bridge) retryUndecryptableCleanup(write func() error) error {
+	wait := b.storeRetryWait
+	if wait == nil {
+		wait = waitUndecryptableCleanup
+	}
+	return retryBusyWithWait(write, b.StoreRetryDelays, wait)
+}
+
+// One startup statement also reconciles already-requested evidence. Exact
+// chat and author namespaces keep this bounded operation free of SDK lookups.
+func (s *MessageStore) reconcileUndecryptable(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM undecryptable_messages AS u WHERE EXISTS (
+ SELECT 1 FROM messages m WHERE m.id=u.id AND m.chat_jid=u.chat_jid
+ AND m.sender=u.sender AND m.sender_server IS u.sender_server AND m.is_from_me=u.is_from_me)`)
+	return err
 }
 func (r *undecryptableReader) realMessageExists(entry undecryptableEntry) (bool, error) {
 	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,CASE WHEN sender_server IS NULL THEN sender ELSE sender || '@' || sender_server END,is_from_me FROM messages WHERE id=?`, entry.id)

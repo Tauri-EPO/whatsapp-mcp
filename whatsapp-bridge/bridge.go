@@ -402,6 +402,7 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	if store != nil {
 		store.undecryptableTwin = b.pendingMetadataAlt
 		store.undecryptableLog = logger
+		store.undecryptableRetry = b.retryUndecryptableCleanup
 	}
 	if b.Webhook != nil {
 		b.Webhook.failures = &b.metrics.webhookFailures
