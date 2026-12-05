@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,6 +21,18 @@ func TestUndecryptableConversationScope(t *testing.T) {
 			if queued!=want || b.metrics.undecryptable[2].Load()!=1 {t.Fatal("request or metric scope")}
 		})
 	}
+}
+
+func TestUndecryptableSettledJobsReleaseCapacity(t *testing.T) {
+	b:=testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	r:=&b.undecryptableRequests
+	r.jobs=map[string]undecryptableRequest{}
+	for i:=range undecryptableRequestCapacity { r.jobs[time.Unix(int64(i),0).String()]=undecryptableRequest{chat:"5511999999999@s.whatsapp.net",info:types.MessageInfo{ID:"healed"},expires:time.Now().Add(time.Hour)} }
+	r.wake=make(chan struct{},1)
+	b.undecryptableWait=func(ctx context.Context,_ time.Duration,_ <-chan struct{})bool {<-ctx.Done();return false}
+	b.queueUndecryptableRequest(types.MessageInfo{ID:"still-unreadable"},"5511999999999@s.whatsapp.net")
+	r.mu.Lock(); size:=len(r.jobs); remembered:=len(r.seen); r.mu.Unlock()
+	if size!=1 || remembered!=0 || b.metrics.undecryptableRequests[3].Load()!=0 {t.Fatal("healed jobs occupied recovery capacity")}
 }
 
 func TestUndecryptableDeniedChatDoesNotQueue(t *testing.T) {

@@ -44,6 +44,7 @@ type undecryptableRequest struct {
 	info           types.MessageInfo
 	chat           string
 	ready, expires time.Time
+ queued time.Time
 }
 
 const (
@@ -128,21 +129,22 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 	for key, expiry := range r.seen {
 		if !expiry.After(now) {
 			delete(r.seen, key)
-			delete(r.jobs, key)
 		}
 	}
 	key := chat + "\x00" + info.ID
-	if _, exists := r.seen[key]; exists {
+	if _, exists := r.seen[key]; exists { return }; if _, exists := r.jobs[key]; exists {
 		return
 	}
-	if len(r.seen) >= undecryptableRequestCapacity {
+	if len(r.jobs) >= undecryptableRequestCapacity {
+ for k,job := range r.jobs { marker,err:=b.readUndecryptable(job.chat,job.info.ID); if !job.expires.After(now) || (err==nil && !marker) { delete(r.jobs,k) } }
+ }
+ if len(r.jobs) >= undecryptableRequestCapacity {
 		b.metrics.undecryptableRequests[3].Add(1)
 		return
 	}
 	if r.seen == nil {
 		r.seen = make(map[string]time.Time)
 	}
-	r.seen[key] = now.Add(4 * time.Hour)
 	delay := b.UndecryptableDelay
 	if delay == 0 {
 		delay = 30 * time.Second
@@ -151,7 +153,7 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 		r.jobs = make(map[string]undecryptableRequest)
 		r.wake = make(chan struct{}, 1)
 	}
-	r.jobs[key] = undecryptableRequest{info: info, chat: chat, ready: now.Add(delay), expires: r.seen[key]}
+	r.jobs[key] = undecryptableRequest{info: info, chat: chat, ready: now.Add(delay), expires: now.Add(4*time.Hour), queued:now}
 	if !r.running {
 		r.running = true
 		r.wait.Add(1)
@@ -183,17 +185,19 @@ func (b *Bridge) undecryptableRequestLoop() {
 				continue
 			}
 			if !candidate.ready.After(now) {
-				key, job = k, candidate
-				break
+				if key=="" || candidate.queued.Before(job.queued) || (candidate.queued.Equal(job.queued) && k<key) { key,job=k,candidate }
 			}
 			delay = min(delay, candidate.ready.Sub(now))
 		}
 		r.mu.Unlock()
 		if key != "" {
-			finished := b.requestUndecryptable(job.info, job.chat)
+			finished, sent := b.requestUndecryptable(job.info, job.chat)
 			r.mu.Lock()
 			if finished {
 				delete(r.jobs, key)
+ if sent {
+ if len(r.seen)>=undecryptableRequestCapacity { var oldest string; for k,expiry:= range r.seen { if oldest=="" || expiry.Before(r.seen[oldest]) {oldest=k} }; delete(r.seen,oldest) }; r.seen[key]=time.Now().Add(4*time.Hour)
+ }
 			} else {
 				job.ready = time.Now().Add(30 * time.Second)
 				r.jobs[key] = job
@@ -225,23 +229,23 @@ func waitUndecryptableQueue(ctx context.Context, delay time.Duration, wake <-cha
 }
 
 // true means the job is settled; false retains it until connectivity or tokens return.
-func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) bool {
+func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) (finished, sent bool) {
 	canonical, err := types.ParseJID(chat)
 	if err != nil {
-		return true
+		return true,false
 	}
 	if b.ctx.Err() != nil || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) {
-		return true
+		return true,false
 	}
 	marker, err := b.readUndecryptable(chat, info.ID)
 	if err != nil {
-		return false
+		return false,false
 	} // a transient database refusal is not recovery
 	if !marker {
-		return true
+		return true,false
 	}
 	if !b.Connected() {
-		return false
+		return false,false
 	}
 	r := &b.undecryptableRequests
 	r.mu.Lock()
@@ -259,7 +263,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) bool 
 	r.mu.Unlock()
 	if !allowed {
 		b.metrics.undecryptableRequests[2].Add(1)
-		return false
+		return false,false
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
 	defer cancel()
@@ -273,10 +277,11 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) bool 
 	}
 	if err := send(ctx, info); err != nil {
 		b.metrics.undecryptableRequests[1].Add(1)
+ return true,false
 	} else {
 		b.metrics.undecryptableRequests[0].Add(1)
 	}
-	return true
+	return true,true
 }
 
 // A decrypted control stanza is not an archive message: discard only its marker,

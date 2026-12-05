@@ -101,12 +101,12 @@ func TestUndecryptableRequests(t *testing.T) {
 			b.handleUndecryptable(v)
 			b.handleUndecryptable(v)
 			if mode == "view_once" || mode == "hidden" {
-				if len(b.undecryptableRequests.seen) != 0 {
+				if len(b.undecryptableRequests.jobs) != 0 {
 					t.Fatal("queued excluded request")
 				}
 				return
 			}
-			if len(b.undecryptableRequests.seen) != 1 {
+			if len(b.undecryptableRequests.jobs) != 1 {
 				t.Fatal("request not deduplicated")
 			}
 			if mode == "replaced" {
@@ -408,12 +408,12 @@ func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
 func TestUndecryptableQueueCapacityDrop(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 	r := &b.undecryptableRequests
-	r.seen = map[string]time.Time{}
+	r.jobs = map[string]undecryptableRequest{}
 	for i := range undecryptableRequestCapacity {
-		r.seen[fmt.Sprint(i)] = time.Now().Add(time.Hour)
+		id:=fmt.Sprint(i); seedChats(t,b.Store,"5511999999999@s.whatsapp.net"); if err:=b.Store.StoreMessage(storedMessage{ID:id,ChatJID:"5511999999999@s.whatsapp.net",MediaType:"undecryptable",Timestamp:time.Now()}); err!=nil {t.Fatal(err)}; r.jobs[id] = undecryptableRequest{info:types.MessageInfo{ID:id},chat:"5511999999999@s.whatsapp.net",expires:time.Now().Add(time.Hour)}
 	}
 	b.queueUndecryptableRequest(types.MessageInfo{ID: "overflow"}, "5511999999999@s.whatsapp.net")
-	if b.metrics.undecryptableRequests[3].Load() != 1 || len(r.jobs) != 0 || r.running {
+	if b.metrics.undecryptableRequests[3].Load() != 1 || len(r.jobs) != undecryptableRequestCapacity || r.running {
 		t.Fatal("capacity drop not bounded and counted")
 	}
 }
