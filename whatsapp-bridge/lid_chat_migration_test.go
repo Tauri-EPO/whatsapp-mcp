@@ -253,9 +253,14 @@ func TestGuardedChatClassifiesOtherSenderNamespaces(t *testing.T) {
 	if err := ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='OWN'`).Scan(&ownServer); err != nil || ownServer != "s.whatsapp.net" {
 		t.Fatal("own sender left unclassified", ownServer, err)
 	}
-	if err := ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GUARDED'`).Scan(&guardedServer); err != nil || guardedServer.Valid {
-		t.Fatal("guarded sender classified", guardedServer, err)
+	if err := ms.db.QueryRow(`SELECT sender_server FROM messages WHERE id='GUARDED'`).Scan(&guardedServer); err != nil || guardedServer.String != "lid" {
+		t.Fatal("guarded sender namespace not classified as LID", guardedServer, err)
 	}
+	quiet:= &recordingLogger{}
+	if err:=ms.MigrateSenderNamespaces(path,quiet);err!=nil {t.Fatal(err)}
+	if quiet.String()!="" {t.Fatal("classified backfill was not quiet",quiet.String())}
+	var sender string
+	if err:=ms.db.QueryRow(`SELECT sender FROM messages WHERE id='GUARDED'`).Scan(&sender);err!=nil || sender!="111" {t.Fatal("guarded identity rewritten",sender,err)}
 }
 
 func TestLIDGuardRecognizesBrazilianMobileSpellings(t *testing.T) {
@@ -312,7 +317,7 @@ func TestLIDGuardRecognizesBrazilianMobileSpellings(t *testing.T) {
 			if err := ms.db.QueryRow(`SELECT phone_jid,CAST(migrated_at AS TEXT) FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&record, &at); err != nil || record != wantRecord || at != "2026-03-01 10:00:00+00:00" {
 				t.Fatal("record not reconciled", record, at, err)
 			}
-			if err := ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='GROUP'`).Scan(&sender, &namespace); err != nil || sender != wantSender || (tc.guarded && namespace.Valid) || (!tc.guarded && namespace.String != "s.whatsapp.net") {
+			if err := ms.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id='GROUP'`).Scan(&sender, &namespace); err != nil || sender != wantSender || (tc.guarded && namespace.String!="lid") || (!tc.guarded && namespace.String != "s.whatsapp.net") {
 				t.Fatal("wrong sender guard", sender, namespace, err)
 			}
 			for _, table := range []string{"pending_edits", "pending_receipts"} {
@@ -401,7 +406,7 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 	}
 
 	var n int
-	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server IS NULL))`).Scan(&n); err != nil || n != 2 {
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE sender='111' AND ((id='KNOWN' AND sender_server='lid') OR (id='UNKNOWN' AND sender_server='lid'))`).Scan(&n); err != nil || n != 2 {
 		t.Fatal("guarded group senders changed", n, err)
 	}
 	if strings.Contains(log.String(), "LID sender migration complete") || strings.Count(log.String(), "LID sender migration: nothing to migrate") != 2 {

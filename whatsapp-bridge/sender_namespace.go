@@ -151,12 +151,14 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 	counts := make([]string, 0, len(classes))
 	var classified int64
 	for _, class := range classes {
+		classGuard:=""
+		if class.server==types.DefaultUserServer {classGuard=guard}
 		// The class SQL is built from constants and the attach alias above,
 		// never from user input.
 		result, err := tx.Exec(fmt.Sprintf(
 			`UPDATE messages SET sender_server = '%s'
 			 WHERE sender_server IS NULL AND sender IS NOT NULL AND sender != '' AND (%s)%s`,
-			class.server, class.where, guard,
+			class.server, class.where, classGuard,
 		))
 		if err != nil {
 			return fmt.Errorf("failed to backfill %s senders: %w", class.name, err)
