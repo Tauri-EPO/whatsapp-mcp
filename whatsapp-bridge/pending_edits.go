@@ -337,22 +337,9 @@ func (s *MessageStore) migratePendingMetadataChats(ctx context.Context, sessionP
 				if !ok {
 					continue
 				}
-				var previous string
-				var guarded bool
-				err := batch.tx.QueryRow("SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid=?", chat).Scan(&previous)
-				if err == nil {
-					guarded, err = reconcileLIDMigrationPair(batch.tx, chat, previous, phone)
-				} else if errors.Is(err, sql.ErrNoRows) {
-					err = nil
-				}
+				guarded, err := reverseLIDMigrationGuard(batch.tx, chat, phone)
 				if err != nil {
 					return err
-				}
-				if !guarded {
-					guarded, err = reverseLIDMigrationGuard(batch.tx, chat, phone)
-					if err != nil {
-						return err
-					}
 				}
 				if guarded {
 					continue

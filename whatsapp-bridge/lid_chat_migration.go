@@ -516,14 +516,12 @@ func reconcileLIDMigrationPair(ex sqlExecer, lid, previous, current string) (boo
 	return false, err
 }
 
+// An own binding decides first; only unrecorded LIDs need a reverse lookup.
 func reverseLIDMigrationGuard(ex locationWriter, lid, phone string) (bool, error) {
 	var previous string
 	err := ex.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid=?`, lid).Scan(&previous)
 	if err == nil {
-		changed, err := reconcileLIDMigrationPair(ex, lid, previous, phone)
-		if err != nil || !changed {
-			return false, err
-		}
+		return reconcileLIDMigrationPair(ex, lid, previous, phone)
 	} else if err != sql.ErrNoRows {
 		return false, err
 	}

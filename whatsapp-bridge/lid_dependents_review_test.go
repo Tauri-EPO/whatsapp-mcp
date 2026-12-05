@@ -109,6 +109,23 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	}
 }
 
+func TestLIDGuardHelperRejectsChangedOwnBinding(t *testing.T) {
+	ms := newTestMessageStore(t)
+	if _, err := ms.db.Exec(`INSERT INTO lid_chat_migrations VALUES ('111@lid','222@s.whatsapp.net',?)`, dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []string{"222@s.whatsapp.net", "444@s.whatsapp.net"} {
+		guarded, err := reverseLIDMigrationGuard(ms.db, "111@lid", current)
+		if err != nil || guarded != (current == "444@s.whatsapp.net") {
+			t.Fatal(current, guarded, err)
+		}
+	}
+	var recorded string
+	if err := ms.db.QueryRow(`SELECT phone_jid FROM lid_chat_migrations WHERE lid_jid='111@lid'`).Scan(&recorded); err != nil || recorded != "222@s.whatsapp.net" {
+		t.Fatal("changed own binding was overwritten", recorded, err)
+	}
+}
+
 func TestLIDMigratedArchiveMaterializesNoVoteRows(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)
