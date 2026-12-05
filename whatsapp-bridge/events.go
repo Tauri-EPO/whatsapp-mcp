@@ -555,7 +555,7 @@ func callChatJID(meta types.BasicCallMeta) string {
 // verified alias: a pre-upgrade offer may still be stored under that spelling.
 func (b *Bridge) callChatJID(meta types.BasicCallMeta) string {
 	raw, _ := types.ParseJID(callChatJID(meta))
-	return resolveUserJID(b.currentClient(), raw, types.EmptyJID).String()
+	return resolveUserJID(b.currentClient(), raw, meta.CallCreatorAlt).String()
 }
 
 func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error) error {
@@ -572,7 +572,14 @@ func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error)
 	}
 	jid, _ := types.ParseJID(canonical)
 	if jid.Server == types.DefaultUserServer {
-		twin, err := lookupAltJID(b.ctx, b.currentClient(), jid)
+		twin := meta.CallCreatorAlt.ToNonAD()
+		if meta.CallCreator.Server == types.HiddenUserServer {
+			twin = meta.CallCreator.ToNonAD()
+		}
+		var err error
+		if twin.Server != types.HiddenUserServer || twin.IsEmpty() {
+			twin, err = lookupAltJID(b.ctx, b.currentClient(), jid)
+		}
 		if err != nil && !errors.Is(err, errLIDStoreUnavailable) {
 			return fmt.Errorf("call alias leg failed (canonical row written): %w", err)
 		}

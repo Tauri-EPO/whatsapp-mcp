@@ -174,6 +174,28 @@ func TestCallOfferRedeliveryAcrossLIDResolution(t *testing.T) {
 	}
 }
 
+func TestCallCreatorAltWorksWithoutLocalMapping(t *testing.T) {
+	ms := newTestMessageStore(t)
+	lid, pn := types.NewJID("123456789012345", types.HiddenUserServer), types.NewJID("5511999999999", types.DefaultUserServer)
+	lids := &retryCallLIDs{mockLIDStore: &mockLIDStore{}, failures: 99}
+	b := testBridge(t, newTestClient(lids), ms, testLogger())
+	lids.lookups = 0
+	now := time.Now()
+	meta := types.BasicCallMeta{CallID: "NEW", CallCreator: lid, CallCreatorAlt: pn, Timestamp: now}
+	b.handleCallOffer(meta, "voice", false)
+	if row := queryCall(t, ms, "NEW"); row.chatJID != pn.String() || row.fromJID != lid.String() {
+		t.Fatal("wire hint did not resolve the offer", row)
+	}
+	if err := ms.StoreCallOffer("OLD", lid.String(), lid.String(), now, false, "voice", false); err != nil {
+		t.Fatal(err)
+	}
+	meta.CallID, meta.CallCreator, meta.CallCreatorAlt = "OLD", pn, lid
+	b.handleEvent(&events.CallAccept{BasicCallMeta: meta}, nil)
+	if row := queryCall(t, ms, "OLD"); row.result != "answered" || lids.lookups != 0 {
+		t.Fatal("hint did not update the old twin without a lookup", row, lids.lookups)
+	}
+}
+
 func TestLIDStrandedPeerVoteSharesPhoneVoter(t *testing.T) {
 	for _, sourceNewer := range []bool{false, true} {
 		for _, undecodable := range []bool{false, true} {
