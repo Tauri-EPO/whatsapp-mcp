@@ -813,6 +813,9 @@ request sets `requested_at`, preventing another request after a restart.
 Jobs belong to the client/account that received the delivery. Logout clears
 the queue and its durable entries; starting an unpaired client or replacing
 it with a different account also discards the previous account's evidence.
+If diagnostic cleanup fails, recovery remains disabled until a retry succeeds.
+This cleanup runs after session keys are wiped and cannot make a successful
+operator session wipe fail.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
 `dropped` live queue capacity refusals, `expired` pending jobs and `policy`
@@ -822,6 +825,10 @@ is not admitted again by a reconnect.
 
 A readable redelivery removes its entry and keeps the earlier original send
 time, including after a restart and across known phone/LID chat aliases.
+The recovered row is inserted at that original send time, so a reader that
+has already paged past it by time will not see it appear in a later page.
+An enabled message webhook announces the message when it arrives; revisit
+the earlier time window or look up its ID to read the recovered row.
 The sender namespace and direction must match too: a different group member
 reusing an ID cannot consume that evidence or inherit its timestamp. Repeated
 failures under the other namespace reuse the existing entry and request.
@@ -842,7 +849,8 @@ their evidence. Deleting a chat clears entries under its aliases up to the
 deletion anchor. Startup removes evidence older than 90 days and keeps at most
 the newest 10,000 entries; inserts also trim the oldest entries at that bound.
 Unrecovered entries otherwise remain diagnostic evidence after the recovery
-window closes. These counts describe the evidence the table still holds.
+window closes. The table's row count covers only retained evidence; the metrics
+count observed deliveries and recovery outcomes separately.
 To trim evidence sooner, stop the bridge, back
 up `messages.db`, then run the following against that stopped database:
 

@@ -816,6 +816,11 @@ not attribute its content to the sender.
 
 Get messages with filters, date ranges, and sorting.
 
+A message recovered after a decryption failure is stored at its original send
+time. If you have already paged past that time, it will not appear in a later
+time page; an enabled message webhook announces it on arrival. Revisit the
+earlier window or look up the message ID to read the recovered row.
+
 **Parameters:**
 
 - `chat_jid` (optional): one conversation, or a list of them — see [Chat filters](#chat-filters)
