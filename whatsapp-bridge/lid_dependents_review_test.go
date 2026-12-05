@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,12 +16,16 @@ import (
 type retryCallLIDs struct {
 	*mockLIDStore
 	failures, lookups int
+	err               error
 }
 
 func (s *retryCallLIDs) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
 	s.lookups++
 	if s.failures > 0 {
 		s.failures--
+		if s.err != nil {
+			return types.EmptyJID, s.err
+		}
 		return types.EmptyJID, codedError(sqliteBusy)
 	}
 	return s.mockLIDStore.GetLIDForPN(ctx, pn)
@@ -39,6 +44,11 @@ func TestCallTwinLookupFailureRetriesOrReportsOnce(t *testing.T) {
 				if err := ms.MarkCallAnswered("CALL", lid.String()); err != nil {
 					t.Fatal(err)
 				}
+				if !offer {
+					if err := ms.StoreCallOffer("CALL", pn.String(), lid.String(), now, false, "voice", false); err != nil {
+						t.Fatal(err)
+					}
+				}
 				lids := &retryCallLIDs{mockLIDStore: &mockLIDStore{lidByPN: map[types.JID]types.JID{pn: lid}}}
 				log := &recordingLogger{}
 				b := testBridge(t, newTestClient(lids), ms, log)
@@ -52,13 +62,22 @@ func TestCallTwinLookupFailureRetriesOrReportsOnce(t *testing.T) {
 					b.handleEvent(&events.CallTerminate{BasicCallMeta: meta, Reason: "ended"}, nil)
 				}
 				var count int
-				if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 1 {
-					t.Fatal("failed lookup duplicated call", count, err)
+				if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 2 {
+					t.Fatal("canonical call not preserved", count, err)
 				}
-				row := queryCall(t, ms, "CALL")
+				var canonical, alias string
+				if err := ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='CALL' AND chat_jid=?`, pn.String()).Scan(&canonical); err != nil {
+					t.Fatal(err)
+				}
+				if err := ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='CALL' AND chat_jid=?`, lid.String()).Scan(&alias); err != nil {
+					t.Fatal(err)
+				}
 				wantErrors, wantInfo := 0, 1
 				if failures == 2 {
 					wantErrors, wantInfo = 1, 0
+					if !strings.Contains(log.String(), "alias leg failed (canonical row written)") {
+						t.Fatal("failure scope missing", log.String())
+					}
 				}
 				if lids.lookups != 2 || strings.Count(log.String(), "[ERROR]") != wantErrors || strings.Count(log.String(), "[INFO]") != wantInfo {
 					t.Fatal("lookup failure swallowed or repeated", lids.lookups, log.String())
@@ -67,11 +86,58 @@ func TestCallTwinLookupFailureRetriesOrReportsOnce(t *testing.T) {
 				if !offer && failures == 1 {
 					wantResult = "ended"
 				}
-				if row.result != wantResult {
-					t.Fatal("wrong lifecycle after lookup", row)
+				wantCanonical := "missed"
+				if offer {
+					wantCanonical = "in_progress"
+				}
+				if alias != wantResult || canonical != wantCanonical {
+					t.Fatal("wrong lifecycle after lookup", canonical, alias)
 				}
 			})
 		}
+	}
+}
+
+func TestCallNonBusyAliasFailurePreservesCanonicalWrite(t *testing.T) {
+	for _, offer := range []bool{false, true} {
+		t.Run(fmt.Sprint(offer), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			lid, pn := types.NewJID("111", types.HiddenUserServer), types.NewJID("222", types.DefaultUserServer)
+			now := time.Now()
+			lids := &retryCallLIDs{mockLIDStore: &mockLIDStore{lidByPN: map[types.JID]types.JID{pn: lid}}, err: errors.New("session read failed")}
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(lids), ms, log)
+			lids.failures = 1
+			meta := types.BasicCallMeta{CallID: "CALL", CallCreator: pn, Timestamp: now}
+			if !offer {
+				for _, chat := range []string{pn.String(), lid.String()} {
+					if err := ms.StoreCallOffer("CALL", chat, lid.String(), now, false, "voice", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			deliver := func() {
+				if offer {
+					b.handleCallOffer(meta, "voice", false)
+				} else {
+					b.handleEvent(&events.CallTerminate{BasicCallMeta: meta, Reason: "ended"}, nil)
+				}
+			}
+			deliver()
+			var result string
+			if err := ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='CALL' AND chat_jid=?`, pn.String()).Scan(&result); err != nil || (!offer && result != "missed") {
+				t.Fatal("canonical write lost", result, err)
+			}
+			if strings.Count(log.String(), "[ERROR]") != 1 || !strings.Contains(log.String(), "alias leg failed (canonical row written)") {
+				t.Fatal(log.String())
+			}
+			if !offer {
+				deliver()
+				if err := ms.db.QueryRow(`SELECT result FROM calls WHERE call_id='CALL' AND chat_jid=?`, lid.String()).Scan(&result); err != nil || result != "missed" {
+					t.Fatal("recovered alias not updated", result, err)
+				}
+			}
+		})
 	}
 }
 

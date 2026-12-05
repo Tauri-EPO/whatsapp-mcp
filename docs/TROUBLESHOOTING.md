@@ -96,8 +96,10 @@ On a collision, a progressed source call advances an `in_progress` destination
 with its recorded outcome, end time, duration and reason; other destinations keep their state.
 Re-delivered offers reuse a row under the raw or verified twin chat rather
 than creating another row under the resolved phone chat.
-Failed twin lookups use the bounded store retry handling; a final failure logs
-one persistence error instead of reporting an update or inserting a duplicate.
+Canonical and raw call writes precede the optional twin lookup. If that lookup
+fails, the canonical offer is still inserted and lifecycle writes still persist;
+bounded busy retries revisit the alias, and a final error identifies the failed
+alias leg. A temporary duplicate under an old LID spelling merges at startup.
 Label associations retain their source namespace and removal tombstones;
 readers take the latest action across permitted twins.
 The two-minute nonoriginal-receipt cache moves with a current chat migration

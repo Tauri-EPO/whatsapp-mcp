@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -564,19 +565,19 @@ func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error)
 	if raw != canonical {
 		chats = append(chats, raw)
 	}
+	for _, chat := range chats {
+		if err := update(chat); err != nil {
+			return err
+		}
+	}
 	jid, _ := types.ParseJID(canonical)
 	if jid.Server == types.DefaultUserServer {
 		twin, err := lookupAltJID(b.ctx, b.currentClient(), jid)
 		if err != nil && !errors.Is(err, errLIDStoreUnavailable) {
-			return err
+			return fmt.Errorf("call alias leg failed (canonical row written): %w", err)
 		}
 		if err == nil && twin.Server == types.HiddenUserServer && twin.String() != raw {
-			chats = append(chats, twin.String())
-		}
-	}
-	for _, chat := range chats {
-		if err := update(chat); err != nil {
-			return err
+			return update(twin.String())
 		}
 	}
 	return nil
@@ -602,18 +603,18 @@ func (b *Bridge) handleCallOffer(meta types.BasicCallMeta, callType string, isGr
 
 	if !b.storeLive("call offer", meta.CallID, chatJID, func() error {
 		found := false
-		if err := b.updateCall(meta, func(chat string) error {
+		aliasErr := b.updateCall(meta, func(chat string) error {
 			var exists bool
 			err := b.Store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM calls WHERE call_id=? AND chat_jid=?)`, meta.CallID, chat).Scan(&exists)
 			found = found || exists
 			return err
-		}); err != nil {
-			return err
+		})
+		if !found {
+			if err := b.Store.StoreCallOffer(meta.CallID, chatJID, fromJID, meta.Timestamp, isFromMe, callType, isGroup); err != nil {
+				return err
+			}
 		}
-		if found {
-			return nil
-		}
-		return b.Store.StoreCallOffer(meta.CallID, chatJID, fromJID, meta.Timestamp, isFromMe, callType, isGroup)
+		return aliasErr
 	}) {
 		return
 	}
