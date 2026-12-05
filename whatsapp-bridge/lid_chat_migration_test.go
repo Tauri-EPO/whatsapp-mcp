@@ -248,7 +248,7 @@ func TestLIDChatDependentTables(t *testing.T) {
 					if table == "send_contacts" {
 						wantDest = 1
 					}
-					if guarded || !withMessages {
+					if guarded || !withMessages || table == "chat_labels" {
 						wantSource, wantDest = 2, 1
 						if table == "send_contacts" {
 							wantSource = 1

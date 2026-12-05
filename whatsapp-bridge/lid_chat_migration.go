@@ -479,9 +479,6 @@ func migrateLIDChatDependents(tx *sql.Tx) error {
 		`INSERT OR IGNORE INTO calls (call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
 		 SELECT source.call_id,map.phone_jid,source.from_jid,source.timestamp,source.is_from_me,source.call_type,source.is_group,source.result,source.duration_sec,source.ended_at,source.reason FROM calls source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
 		`DELETE FROM calls WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
-		`INSERT OR IGNORE INTO chat_labels (chat_jid,label_id,labeled,updated_at,action_ms)
-		 SELECT map.phone_jid,source.label_id,source.labeled,source.updated_at,source.action_ms FROM chat_labels source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
-		`DELETE FROM chat_labels WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
 		`INSERT OR IGNORE INTO receipt_nonoriginals (chat_jid,message_id,expires_ms)
 		 SELECT map.phone_jid,source.message_id,source.expires_ms FROM receipt_nonoriginals source JOIN tmp_lid_to_phone map ON map.lid_jid=source.chat_jid ORDER BY map.lid_jid`,
 		`DELETE FROM receipt_nonoriginals WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone)`,
