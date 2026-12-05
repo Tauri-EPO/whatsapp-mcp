@@ -151,6 +151,14 @@ func (b *Bridge) renderMetrics() string {
 		add("whatsapp_bridge_media_quota_bytes", "Instance media cache ceiling.", "gauge", fmt.Sprint(quota))
 		b.observeMediaQuotaIfKnown(quota, mediaBytes, usageKnown)
 	}
+	out = append(out, "# HELP whatsapp_bridge_messages_removed_total Messages removed from the local archive.", "# TYPE whatsapp_bridge_messages_removed_total counter")
+	for i, path := range removalPaths() {
+		var n int64
+		if b.Store != nil {
+			n = b.Store.removals.counts[i].Load()
+		}
+		out = append(out, fmt.Sprintf(`whatsapp_bridge_messages_removed_total{path=%q} %d`, path, n))
+	}
 	out = append(out, "# HELP whatsapp_bridge_phone_removals_total Observed phone removals, excluding full sync replays.", "# TYPE whatsapp_bridge_phone_removals_total counter",
 		fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="delete_for_me"} %d`, m.phoneDeleteForMe.Load()),
 		fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="delete_chat"} %d`, m.phoneDeleteChat.Load()),

@@ -191,7 +191,10 @@ func TestSnapshotRejectsUnsafeSentResetIntent(t *testing.T) {
 }
 
 func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
-	_, server := archiveFixture(t, true)
+	b, server := archiveFixture(t, true)
+	if _, err := b.Store.db.Exec(`INSERT INTO message_removals VALUES ('removed', '111@s.whatsapp.net', ?, 'local_delete', ?)`, dbTime(time.Now()), dbTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
 	for _, media := range []bool{false, true} {
 		response := archiveRequest(t, server, "GET", fmt.Sprintf("/operator/v1/export?media=%t", media))
 		body, err := io.ReadAll(response.Body)
@@ -240,7 +243,7 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 				t.Fatalf("messages count=%d", entry.Count)
 			}
 		}
-		for _, name := range []string{"chats.json", "contacts.json", "notes.jsonl", "transcriptions.jsonl", "notes_meta.jsonl"} {
+		for _, name := range []string{"chats.json", "contacts.json", "notes.jsonl", "transcriptions.jsonl", "notes_meta.jsonl", "message_removals.jsonl"} {
 			if len(files[name]) < 3 {
 				t.Fatalf("missing %s", name)
 			}
@@ -251,6 +254,13 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 			}
 		}
 		var row map[string]any
+		var removal map[string]any
+		if err := json.Unmarshal(files["message_removals.jsonl"], &removal); err != nil {
+			t.Fatal(err)
+		}
+		if removal["id"] != "removed" || removal["chat"] != "111@s.whatsapp.net" || removal["chat_jid"] != nil {
+			t.Fatalf("removal join key: %v", removal)
+		}
 		if err := json.Unmarshal(files["messages.jsonl"], &row); err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +269,7 @@ func TestOperatorExportArchiveHashesCountsNotesMediaAndSecrets(t *testing.T) {
 			if !ok || string(files[ref]) != "cached sample bytes" {
 				t.Fatal("media reference missing or wrong")
 			}
-		} else if row["media_ref"] != nil || len(files) != 8 {
+		} else if row["media_ref"] != nil || len(files) != 9 {
 			t.Fatal("media included by default")
 		}
 	}

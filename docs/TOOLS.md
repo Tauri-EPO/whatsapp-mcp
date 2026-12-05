@@ -479,6 +479,7 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | --- | --- |
 | `first_message_time`, `last_message_time` | The archive's real boundaries. Anything asked about before the first is unanswerable, not empty. With `after`/`before` set they are the window's boundaries instead |
 | `total_messages` | Messages stored |
+| `removed` | Absent locally removed keys: `messages`, deletion times (`first_removed_at`, `last_removed_at`), local-only message times (`first_message_time`, `last_message_time`), and `by_path`; scoped by the removed message's own time |
 | `chats_total`, `chats_with_messages`, `chats_without_messages` | Chats the bridge knows vs. chats it has any message for. A large `chats_without_messages` means metadata synced but history did not |
 | `messages_by_month` | `{"2026-06": 1234, …}` — where coverage thins out |
 | `audio` | The voice-note transcription backlog in the same scope (below) |
@@ -488,9 +489,38 @@ computed from `messages.db` alone, so it answers while the bridge is down.
 | `allow_list_applied` | `true` when `WHATSAPP_ALLOWED_CHATS` restricted every number above |
 | `hint` | How to read the result and what to do next |
 
-A gap covers every chat in scope: the bridge stored nothing at all in that
-window, which normally means it was down or never synced that period — not that
-everybody went quiet. Use it before concluding "this chat has been quiet":
+`removed` reports locally removed messages still absent from the archive: `messages`,
+`first_removed_at`, `last_removed_at`, and `by_path` (`local_delete`, `chat_delete`,
+`delete_for_me`, `orphan`). Each `by_chat` item also has a `removed` count.
+These counts include each distinct message ID per canonical conversation once,
+even if both phone and LID copies left tombstones; known erasure paths win over
+`local_delete`, and known paths win over unknown future paths. Unknown paths
+remain counts under their own `by_path` name, without a recovery claim or
+chat identities. An accepted `delete_chat` relabels earlier local-only tombstones
+through its anchor (unknown message times included); `delete_messages_for_me`
+relabels earlier copies of its listed IDs across the operation's aliases.
+`removed.by_chat` maps only `local_delete` conversation JIDs to local-only counts, combining phone,
+LID and ninth-digit spellings before ranking people, largest first, capped at 50 with
+`removed.truncated` for overflow. This includes chats completely emptied by
+local-only deletion, even when their chat row no longer exists in the per-chat queue.
+The same chat policy and message-time bounds apply; a row stored again is excluded.
+Restoration under a confirmed phone/LID alias also excludes the tombstone.
+An unknown message time counts without bounds and is excluded by `after`/`before`.
+A gap may have been emptied locally: compare it with
+`removed.first_message_time..last_message_time`, or re-run `coverage` scoped to
+the gap. These are only `local_delete` messages' own times (NULLs ignored), distinct
+from `first_removed_at` / `last_removed_at`, which describe when deletion ran.
+Only `local_delete` removals may return through `request_history` from the phone.
+`chat_delete` and `delete_for_me` mirror deletion already accepted by WhatsApp,
+so the phone no longer has those messages. Erasure paths (including their orphan
+rows) contribute counts, deletion times and `by_path`, but do not expose chat
+identities or message times in this aggregate. An existing per-chat queue item
+still counts all its removals. Older bridge databases
+without this audit table report zero removals.
+
+A gap covers every chat in scope: the archive currently holds no rows in that
+window. Check `removed` for local cleanup; otherwise it may have been down or
+never synced that period. Use it before concluding "this chat has been quiet":
 `list_messages` returns the same empty result either way.
 
 With `after`/`before` set, the bounds count as gap edges: an empty stretch
@@ -500,8 +530,9 @@ therefore one gap covering all of it, not an empty list — pairing stored
 messages alone would have nothing to pair.
 
 **A window changes what the numbers mean.** Unbounded, `first_message_time` is
-where the archive itself begins and `chats_without_messages` counts chats that
-never synced. With `after`/`before` set, both describe the window and nothing
+where the current archive begins and `chats_without_messages` counts chats with
+no live rows; inspect `removed` before treating them as never synced.
+With `after`/`before` set, both describe the window and nothing
 else — `first_message_time` is simply the first message after the bound, and a
 chat lands in `chats_without_messages` because it was quiet that period. `hint`
 says which of the two readings applies, so an agent that reads it cannot report
@@ -1397,6 +1428,11 @@ local archive was not fully cleaned: **do not resend**. Error semantics follow
 have an unknown outcome, so inspect the phone and never retry automatically.
 Annotated `destructiveHint`. Hidden and refused in read-only mode.
 
+A content-free removal record (message ID, chat JID, message time, removal time
+and path) stays in `messages.db` and operator exports, with one INFO audit line
+per affected chat. Agents see counts; only local-only removals name the chat in
+`coverage().removed.by_chat`.
+
 ### `block_contact`
 
 Block a contact, or unblock it with `blocked=false`. **Parameters:** `jid` (phone
@@ -1524,6 +1560,11 @@ FTS index follows); downloaded media is left in `store/`. Respects
 `WHATSAPP_ALLOWED_CHATS`.
 
 
+For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal time
+and path) stays in `messages.db` and operator exports, with one INFO audit line
+per affected chat. Agents see counts; only local-only removals name the chat in
+`coverage().removed.by_chat`.
+
 ### `delete_messages_for_me`
 
 WhatsApp's "Delete for me": the messages disappear from this account's phone and
@@ -1550,6 +1591,11 @@ Returns `deleted_for_me`, `local_messages_removed`, `local_media_removed`,
 `sent: true`, `confirmed: false`; `local_cleanup_error` means do not resend.
 Error semantics follow `archive_chat`. The MCP call waits up to 60 s. Annotated
 `destructiveHint`; hidden and refused in read-only mode.
+
+A content-free removal record (message ID, chat JID, message time, removal time
+and path) stays in `messages.db` and operator exports, with one INFO audit line
+per affected chat. Agents see counts; only local-only removals name the chat in
+`coverage().removed.by_chat`.
 
 whatsmeow has no builder for this patch: the bridge sends index
 `[deleteMessageForMe, chat, id, fromMe, "0"]`, version 3, with

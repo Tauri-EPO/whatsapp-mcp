@@ -343,6 +343,8 @@ Keep downloads and backups private: they contain message and contact data.
 Export streams an uncompressed ZIP64 directly into the response, with no
 server-side staging. It contains `chats.json`, `contacts.json`,
 `messages.jsonl`, `notes.jsonl` (versioned notes), `media_notes.jsonl`,
+`message_removals.jsonl` (metadata only: IDs, `chat` JIDs, message/removal times and path;
+joins `messages.jsonl` on `(id, chat)`),
 `transcriptions.jsonl`, `notes_meta.jsonl` (the sent-audio ingestion instant only)
 and `manifest.json` (version, UTC creation time, per-file
 row/file counts, sizes, SHA256 and `media_skipped` (malformed media rows skipped). Contacts are selected explicitly from the
@@ -1080,6 +1082,10 @@ authentication on that endpoint, so keep it inside a network you trust.
   Unreadable deliveries expose `whatsapp_bridge_undecryptable_total{reason}`
   and bounded phone recovery attempts expose
   `whatsapp_bridge_undecryptable_rerequests_total{result}` (including zero labels).
+
+  Local row removals expose `whatsapp_bridge_messages_removed_total{path}`
+  with `local_delete`, `chat_delete`, `delete_for_me` and `orphan` labels;
+  only committed removals count. See [the audit diagnosis](TROUBLESHOOTING.md#messages-that-used-to-be-in-the-archive-are-gone).
 
   Bridge database pools expose `whatsapp_bridge_db_in_use` (gauge),
   `whatsapp_bridge_db_wait_total` and `whatsapp_bridge_db_wait_seconds_total`

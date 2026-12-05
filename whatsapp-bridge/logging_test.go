@@ -27,6 +27,7 @@ func (r *recordingLogger) Errorf(msg string, args ...any) { r.log("ERROR", msg, 
 func (r *recordingLogger) Infof(msg string, args ...any)  { r.log("INFO", msg, args...) }
 func (r *recordingLogger) Debugf(msg string, args ...any) { r.log("DEBUG", msg, args...) }
 func (r *recordingLogger) Sub(string) waLog.Logger        { return r }
+func (r *recordingLogger) DebugEnabled() bool             { return true }
 
 func (r *recordingLogger) String() string {
 	r.mu.Lock()
@@ -37,11 +38,16 @@ func (r *recordingLogger) String() string {
 // installRecordingLogger swaps bridgeLog for the duration of the test.
 func installRecordingLogger(t *testing.T) *recordingLogger {
 	t.Helper()
-	prev := bridgeLog
 	rec := &recordingLogger{}
-	bridgeLog = rec
-	t.Cleanup(func() { bridgeLog = prev })
+	installLogger(t, rec)
 	return rec
+}
+
+func installLogger(t *testing.T, logger waLog.Logger) {
+	t.Helper()
+	prev := bridgeLog
+	bridgeLog = logger
+	t.Cleanup(func() { bridgeLog = prev })
 }
 
 func TestResolveLogLevel(t *testing.T) {

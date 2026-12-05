@@ -35,8 +35,9 @@ type MessageStore struct {
 	undecryptableLog   waLog.Logger
 	undecryptableRetry func(func() error) error
 
-	db   *sql.DB
-	waDB *sql.DB // whatsmeow's DB for contact name resolution fallback
+	removals removalCounters
+	db       *sql.DB
+	waDB     *sql.DB // whatsmeow's DB for contact name resolution fallback
 
 	names      *chatNameCache   // resolved chat names + failed group lookups (chat_names.go)
 	groupInfo  groupInfoLookup  // live group metadata fetch; nil = no network
@@ -300,6 +301,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	}
 	if _, err := db.Exec(groupMembersSchema); err != nil {
 		return fmt.Errorf("failed to ensure group_members table: %w", err)
+	}
+	if _, err := db.Exec(messageRemovalsSchema); err != nil {
+		return fmt.Errorf("ensure message_removals: %w", err)
 	}
 	if _, err := db.Exec(messageReceiptsSchema); err != nil {
 		return fmt.Errorf("failed to ensure message_receipts table: %w", err)
