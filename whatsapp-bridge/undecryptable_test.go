@@ -110,12 +110,91 @@ func TestUndecryptableRecoveredRows(t *testing.T) {
 					if err := b.Store.db.QueryRow(`SELECT content,media_type,timestamp FROM messages WHERE id=? AND chat_jid=?`, info.ID, phone.String()).Scan(&content, &gotKind, &raw); err != nil || content != "readable" || gotKind != kind || !anchorTime(raw).Equal(stamp) || unreadableCount(t, b.Store) != 0 {
 						t.Fatal(content, gotKind, raw, err)
 					}
+					if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+						t.Fatal("recovered chat activity", raw, err)
+					}
 					b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 					if unreadableCount(t, b.Store) != 0 {
 						t.Fatal("late failure shadowed real row")
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestUndecryptableCleanupAfterCommit(t *testing.T) {
+	b, rec := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	for _, id := range []string{"first", "second"} {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(id, chat, time.Now())})
+	}
+	if err := b.Store.EnsureChat(chat.String(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Store.db.Exec(`CREATE TRIGGER rollback_cleanup BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ROLLBACK,'cleanup rollback'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.Batch(func(batch *messageBatch) error {
+		for _, id := range []string{"first", "second"} {
+			if err := batch.StoreMessage(storedMessage{ID: id, ChatJID: chat.String(), Sender: chat.String(), Content: "readable", Timestamp: time.Now()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&count); err != nil || count != 2 || unreadableCount(t, b.Store) != 2 {
+		t.Fatal(count, err)
+	}
+	if !strings.Contains(rec.String(), "entry cleanup failed") {
+		t.Fatal("cleanup error not logged")
+	}
+}
+
+func TestUndecryptableEmptyControlNeedsNoWriteLock(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	conn, err := b.Store.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `ROLLBACK`) }()
+	done := make(chan struct{})
+	go func() { b.clearUndecryptableEntry("5511999999999@s.whatsapp.net", "absent"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("empty cleanup waited for the writer")
+	}
+}
+
+func TestUndecryptableHistoryStubsRetainEvidence(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		for _, revoke := range []bool{false, true} {
+			t.Run(fmt.Sprintf("shared=%t/revoke=%t", shared, revoke), func(t *testing.T) {
+				b, _ := unreadableBridge(t, &mockLIDStore{})
+				chat := types.NewJID("120363000000000001", types.GroupServer)
+				stamp := time.Now().Truncate(time.Second)
+				info := unreadableInfo("target", chat, stamp)
+				info.Sender = types.NewJID("5511999999999", types.DefaultUserServer)
+				b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+				var payload *waE2E.Message
+				if revoke {
+					payload = &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_REVOKE.Enum(), Key: &waCommon.MessageKey{ID: proto.String(info.ID)}}}
+				}
+				wireTimestamp := uint64(stamp.Unix()) //nolint:gosec // fixture timestamp is after the Unix epoch
+				history := &events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(chat.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID)}, MessageTimestamp: proto.Uint64(wireTimestamp), Message: payload}}}}}}}
+				b.handleHistorySyncWithShares(history, false, shared)
+				if unreadableCount(t, b.Store) != 1 {
+					t.Fatal("history control erased evidence")
+				}
+			})
 		}
 	}
 }

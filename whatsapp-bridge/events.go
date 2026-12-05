@@ -173,6 +173,8 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// now landing via a retry-resend (whose stanza `t` is the resend time, not the
 	// original). See originalTimestamps.
 	msgTimestamp := msg.Info.Timestamp
+	writeCtx, entries := messageStore.undecryptableContext(writeCtx)
+	msgTimestamp = entries.original(msg.Info.ID, chatJID, receiptChatHint(resolvedChat, msg.Info.Chat), msgTimestamp)
 	if orig, ok := b.origTimes.take(msg.Info.ID); ok && orig.Before(msgTimestamp) {
 		logger.Infof("Using original pre-retry timestamp for %s: %s (resend `t` was %s)",
 			msg.Info.ID, orig.Format(time.RFC3339), msgTimestamp.Format(time.RFC3339))

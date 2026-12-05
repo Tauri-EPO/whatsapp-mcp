@@ -1207,7 +1207,16 @@ func (store *MessageStore) AcknowledgedReceiptPrefix(chatJID string, upTo time.T
 // namespace the sender lives in — or the bare user part, which leaves
 // messages.sender_server unset (splitSenderJID, sender_namespace.go).
 func (store *MessageStore) StoreMessage(message storedMessage) error {
-	return store.Batch(func(batch *messageBatch) error { return batch.StoreMessage(message) })
+	ctx, entries := store.undecryptableContext(context.Background())
+	original := entries.original(message.ID, message.ChatJID, message.PendingChatAlias, message.Timestamp)
+	if original.Before(message.Timestamp) {
+		message.Timestamp = original
+		switch message.MediaType {
+		case "image", "video", "audio", "sticker":
+			message.Filename = mediaFileName(message.MediaType, original, message.ID, "")
+		}
+	}
+	return store.BatchContext(ctx, func(batch *messageBatch) error { return batch.StoreMessage(message) })
 }
 
 // MarkMessageDeleted records a "delete for everyone" event by stamping

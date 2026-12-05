@@ -82,86 +82,102 @@ func (s *MessageStore) undecryptableWarning(action, id, chat string, err error) 
 	logger.Warnf("Undecryptable %s failed for %s in %s: %v", action, id, chat, err)
 }
 
-// Bookkeeping is best effort and cannot reject the ordinary message upsert.
-func (b *messageBatch) undecryptableBeforeStore(message *storedMessage) (string, bool) {
-	if !b.hasUndecryptableEntries(message.ID, message.ChatJID) {
-		return "", false
-	}
-	// Unrelated unresolved deliveries must not cause identity lookups or deletes.
-	var exists bool
-	if err := b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM undecryptable_messages WHERE id=?)`, message.ID).Scan(&exists); err != nil {
-		b.store.undecryptableWarning("entry read", message.ID, message.ChatJID, err)
-		return "", false
-	}
-	if !exists {
-		return "", false
-	}
-	alias := message.PendingChatAlias
-	if alias == "" && b.store.undecryptableTwin != nil {
-		var err error
-		alias, err = b.store.undecryptableTwin(b.ctx, message.ChatJID)
-		if err != nil {
-			b.store.undecryptableWarning("twin read", message.ID, message.ChatJID, err)
-		}
-	}
-	var raw any
-	if err := b.tx.QueryRow(`SELECT MIN(timestamp) FROM undecryptable_messages WHERE id=? AND (chat_jid=? OR chat_jid=?)`, message.ID, message.ChatJID, alias).Scan(&raw); err != nil {
-		b.store.undecryptableWarning("timestamp read", message.ID, message.ChatJID, err)
-		return alias, true
-	}
-	if original := anchorTime(raw); !original.IsZero() && original.Before(message.Timestamp) {
-		message.Timestamp = original
-		switch message.MediaType {
-		case "image", "video", "audio", "sticker":
-			message.Filename = mediaFileName(message.MediaType, original, message.ID, "")
-		}
-	}
-	return alias, true
+// The reader is prepared before Begin and shared by timestamp recovery and
+// post-commit cleanup. No entry SQL runs inside a message transaction.
+type undecryptableReaderKey struct{}
+type undecryptableReader struct {
+	store   *MessageStore
+	ctx     context.Context
+	active  bool
+	aliases map[string]string
 }
+type undecryptableEntry struct {
+	chat      string
+	timestamp time.Time
+}
+type undecryptableMessageKey struct{ id, chat, alias string }
 
-func (b *messageBatch) hasUndecryptableEntries(id, chat string) bool {
-	if !b.undecryptableChecked {
-		b.undecryptableChecked = true
-		if err := b.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM undecryptable_messages)`).Scan(&b.undecryptableActive); err != nil {
-			b.store.undecryptableWarning("presence read", id, chat, err)
-		}
+func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Context, *undecryptableReader) {
+	if reader, ok := ctx.Value(undecryptableReaderKey{}).(*undecryptableReader); ok && reader.store == s {
+		return ctx, reader
 	}
-	return b.undecryptableActive
+	reader := &undecryptableReader{store: s, ctx: context.WithoutCancel(ctx), aliases: make(map[string]string)}
+	if err := s.db.QueryRowContext(reader.ctx, `SELECT EXISTS(SELECT 1 FROM undecryptable_messages)`).Scan(&reader.active); err != nil {
+		s.undecryptableWarning("presence read", "", "", err)
+	}
+	return context.WithValue(ctx, undecryptableReaderKey{}, reader), reader
 }
-func (b *messageBatch) discardUndecryptable(id, chat, alias string) {
-	if id == "" || !b.hasUndecryptableEntries(id, chat) {
-		return
+func (r *undecryptableReader) matching(id, chat, alias string) []undecryptableEntry {
+	if !r.active || id == "" {
+		return nil
 	}
-	if alias == "" && b.store.undecryptableTwin != nil {
-		var err error
-		alias, err = b.store.undecryptableTwin(b.ctx, chat)
+	rows, err := r.store.db.QueryContext(r.ctx, `SELECT chat_jid,timestamp FROM undecryptable_messages WHERE id=?`, id)
+	if err != nil {
+		r.store.undecryptableWarning("entry read", id, chat, err)
+		return nil
+	}
+	var entries []undecryptableEntry
+	for rows.Next() {
+		var entry undecryptableEntry
+		var raw any
+		if err = rows.Scan(&entry.chat, &raw); err != nil {
+			break
+		}
+		entry.timestamp = anchorTime(raw)
+		entries = append(entries, entry)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	_ = rows.Close()
+	if err != nil {
+		r.store.undecryptableWarning("entry read", id, chat, err)
+		return nil
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if alias == "" {
+		alias = r.aliases[chat]
+	}
+	if alias == "" && r.store.undecryptableTwin != nil {
+		alias, err = r.store.undecryptableTwin(r.ctx, chat)
 		if err != nil {
-			b.store.undecryptableWarning("twin read", id, chat, err)
+			r.store.undecryptableWarning("twin read", id, chat, err)
 		}
 	}
-	b.undecryptableAfterStore(id, chat, alias)
-}
-func (b *messageBatch) undecryptableAfterStore(id, chat, alias string) {
-	if !b.undecryptableActive {
-		return
+	if alias != "" {
+		r.aliases[chat] = alias
 	}
-	if _, err := b.tx.Exec(`DELETE FROM undecryptable_messages WHERE id=? AND (chat_jid=? OR chat_jid=?)`, id, chat, alias); err != nil {
-		b.store.undecryptableWarning("entry cleanup", id, chat, err)
+	matched := entries[:0]
+	for _, entry := range entries {
+		if entry.chat == chat || entry.chat == alias {
+			matched = append(matched, entry)
+		}
+	}
+	return matched
+}
+func (r *undecryptableReader) original(id, chat, alias string, incoming time.Time) time.Time {
+	for _, entry := range r.matching(id, chat, alias) {
+		if !entry.timestamp.IsZero() && entry.timestamp.Before(incoming) {
+			incoming = entry.timestamp
+		}
+	}
+	return incoming
+}
+func (r *undecryptableReader) clear(id, chat, alias string) {
+	for _, entry := range r.matching(id, chat, alias) {
+		if _, err := r.store.db.ExecContext(r.ctx, `DELETE FROM undecryptable_messages WHERE id=? AND chat_jid=?`, id, entry.chat); err != nil {
+			r.store.undecryptableWarning("entry cleanup", id, entry.chat, err)
+		}
 	}
 }
 func (b *Bridge) clearUndecryptableEntry(chat, id string) {
 	if b.Store == nil || id == "" {
 		return
 	}
-	ctx := context.WithoutCancel(b.ctx)
-	jid, err := types.ParseJID(chat)
-	if err != nil {
-		return
-	}
-	alias := b.undecryptableAlias(ctx, jid, types.EmptyJID)
-	if _, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE id=? AND (chat_jid=? OR chat_jid=?)`, id, chat, alias); err != nil {
-		b.Store.undecryptableWarning("control cleanup", id, chat, err)
-	}
+	_, reader := b.Store.undecryptableContext(context.WithoutCancel(b.ctx))
+	reader.clear(id, chat, "")
 }
 
 type undecryptableRequests struct {
