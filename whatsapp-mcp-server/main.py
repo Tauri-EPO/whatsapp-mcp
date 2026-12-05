@@ -2362,8 +2362,8 @@ def delete_chat(chat_jid: str, delete_media: bool = False, confirm: bool = False
 
     A content-free removal record (message ID, chat JID, message time, removal
     time and path) remains in messages.db and operator exports, with one INFO
-    audit line per affected chat. Agents see counts; only local-only removals
-    expose the chat through coverage.removed.by_chat.
+    audit line per affected chat. coverage.removed.by_chat names the conversation
+    and reports counts by path for every known removal path, under the chat allow-list.
 
     Args:
         chat_jid: Full direct-chat or group JID from list_chats
@@ -2491,8 +2491,8 @@ def delete_message(chat_jid: str, message_id: str, for_everyone: bool = False) -
 
     For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal
     time and path) remains in messages.db and operator exports, with one INFO
-    audit line per affected chat. Agents see counts; only local-only removals
-    expose the chat through coverage.removed.by_chat.
+    audit line per affected chat. coverage.removed.by_chat names the conversation
+    and reports counts by path for every known removal path, under the chat allow-list.
 
     Args:
         chat_jid: JID of the chat containing the message
@@ -2532,8 +2532,8 @@ def delete_messages_for_me(chat_jid: str, message_ids: list[str], confirm: bool 
 
     A content-free removal record (message ID, chat JID, message time, removal
     time and path) remains in messages.db and operator exports, with one INFO
-    audit line per affected chat. Agents see counts; only local-only removals
-    expose the chat through coverage.removed.by_chat.
+    audit line per affected chat. coverage.removed.by_chat names the conversation
+    and reports counts by path for every known removal path, under the chat allow-list.
 
     Args:
         chat_jid: Direct-chat JID (@s.whatsapp.net or @lid) from list_chats

@@ -1450,8 +1450,8 @@ Annotated `destructiveHint`. Hidden and refused in read-only mode.
 
 A content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 ### `block_contact`
 
@@ -1582,8 +1582,8 @@ FTS index follows); downloaded media is left in `store/`. Respects
 
 For local-only deletion, a content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 ### `delete_messages_for_me`
 
@@ -1614,8 +1614,8 @@ Error semantics follow `archive_chat`. The MCP call waits up to 60 s. Annotated
 
 A content-free removal record (message ID, chat JID, message time, removal time
 and path) stays in `messages.db` and operator exports, with one INFO audit line
-per affected chat. Agents see counts; only local-only removals name the chat in
-`coverage().removed.by_chat`.
+per affected chat. `coverage().removed.by_chat` names the conversation and
+reports counts by path for every known removal path, under the chat allow-list.
 
 whatsmeow has no builder for this patch: the bridge sends index
 `[deleteMessageForMe, chat, id, fromMe, "0"]`, version 3, with
