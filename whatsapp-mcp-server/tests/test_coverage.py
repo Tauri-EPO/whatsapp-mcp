@@ -660,6 +660,18 @@ def test_removal_restored_under_twin_without_chat_row(removals, reverse):
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_removal_restored_under_ninth_digit_spelling(removals, reverse):
+    alternate = whatsapp.other_phone_spelling(BOB)
+    assert alternate is not None
+    removed_chat, live_chat = (BOB, alternate) if reverse else (alternate, BOB)
+    with removals.messages() as conn:
+        conn.execute("INSERT OR IGNORE INTO chats(jid) VALUES (?)", (alternate,))
+        conn.execute("INSERT INTO message_removals VALUES ('restored-phone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-phone', ?, '2026-07-25')", (live_chat,))
+    assert whatsapp.coverage()["removed"]["messages"] == 2
+
+
 def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypatch):
     from tests.conftest import BOB_LID
 

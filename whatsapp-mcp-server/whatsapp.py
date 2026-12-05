@@ -6303,6 +6303,7 @@ def _removal_aliases(cur: sqlite3.Cursor, extra: Sequence[str] = ()) -> dict[str
         canonical = phone_pairs.get(phone, phone)
         aliases[jid] = canonical
         aliases[phone] = canonical
+        aliases[canonical] = canonical
         if server == "s.whatsapp.net" and user in counterparts:
             aliases[f"{counterparts[user]}@lid"] = canonical
     phones = {jid.split("@", 1)[0] for jid in aliases if jid.endswith("@s.whatsapp.net")}
