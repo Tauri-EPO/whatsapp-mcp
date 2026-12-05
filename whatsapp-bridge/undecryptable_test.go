@@ -287,7 +287,8 @@ func TestUndecryptableTwinReplacement(t *testing.T) {
 
 func TestUndecryptableSenderNamespace(t *testing.T) {
 	for _, server := range []string{types.DefaultUserServer, types.HiddenUserServer, "hosted", ""} {
-		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+		rec := installRecordingLogger(t)
+		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), rec)
 		phone := types.NewJID("5511999999999", types.DefaultUserServer)
 		sender := types.NewJID("123456789", server)
 		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: sender}, ID: "namespace", Timestamp: time.Now()}
@@ -296,6 +297,13 @@ func TestUndecryptableSenderNamespace(t *testing.T) {
 		var gotServer sql.NullString
 		if err := b.Store.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id=?`, info.ID).Scan(&gotUser, &gotServer); err != nil {
 			t.Fatal(err)
+		}
+		logged := gotUser
+		if gotServer.Valid {
+			logged += "@" + gotServer.String
+		}
+		if !strings.Contains(rec.String(), "sender="+logged+" unavailable=") {
+			t.Fatal("logged sender differs from stored namespace")
 		}
 		user, namespace := splitSenderJID(storedSender(resolveUserJID(b.currentClient(), sender, senderAltForMessage(b.currentClient(), info))))
 		if gotUser != user || (namespace == nil && gotServer.Valid) || (namespace != nil && gotServer.String != namespace) {

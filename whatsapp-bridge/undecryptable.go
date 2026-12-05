@@ -67,11 +67,15 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		reason = 3
 	}
 	b.metrics.undecryptable[reason].Add(1)
-	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, storedSender(sender), v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
+	senderUser, senderServer := splitSenderJID(storedSender(sender))
+	logSender := senderUser
+	if namespace, ok := senderServer.(string); ok {
+		logSender += "@" + namespace
+	}
+	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, logSender, v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
 	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
 		return
 	}
-	senderUser, senderServer := splitSenderJID(storedSender(sender))
 	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
 	var inserted int64
 	if !b.storeLive("undecryptable marker", v.Info.ID, chat.String(), func() error {
