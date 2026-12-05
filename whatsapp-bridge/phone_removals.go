@@ -14,7 +14,7 @@ type ownRemovalEntry struct {
 	sending, observed bool
 }
 
-const ownRemovalTTL = 2 * time.Minute
+const ownRemovalTTL = 24 * time.Hour
 const ownRemovalCap = 512
 
 func (d archiveDeps) sendDeletePatch(ctx context.Context, patch appstate.PatchInfo) error {

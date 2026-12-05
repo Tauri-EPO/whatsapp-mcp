@@ -155,13 +155,28 @@ func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 	now := time.Now()
 	for i := 0; i < ownRemovalCap+1; i++ {
-		b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now, false)
+		b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now.Add(time.Duration(i)*time.Nanosecond), false)
 	}
+	if b.removalEcho(phoneRemovalKey{"delete_chat","0",""},now.Add(time.Hour)) {t.Fatal("oldest key was not evicted")}
 	if len(b.ownRemovals) != ownRemovalCap {
 		t.Fatal(len(b.ownRemovals))
 	}
-	if b.removalEcho(phoneRemovalKey{"delete_chat", "1", ""}, now.Add(ownRemovalTTL)) || len(b.ownRemovals) != 0 {
+	if b.removalEcho(phoneRemovalKey{"delete_chat", "1", ""}, now.Add(ownRemovalTTL+time.Second)) || len(b.ownRemovals) != 0 {
 		t.Fatal("expired echo retained")
+	}
+}
+
+func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
+	for _,sendErr:=range []error{nil,context.DeadlineExceeded,fmt.Errorf("failed to fetch app state after sending update: %w",context.DeadlineExceeded)} {
+		b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
+		chat:=types.NewJID("222",types.DefaultUserServer)
+		b.SendAppState=func(context.Context,appstate.PatchInfo)error{return sendErr}
+		before:=time.Now()
+		patch:=appstate.PatchInfo{Mutations:[]appstate.MutationInfo{{Index:[]string{appstate.IndexDeleteChat,chat.String(),"0"}}}}
+		_ = b.sendRemovalAppState(context.Background(),patch)
+		key:=phoneRemovalKey{"delete_chat",chat.String(),""}
+		if !b.removalEcho(key,before.Add(3*time.Hour)) {t.Fatal("delayed own echo expired",sendErr)}
+		if b.removalEcho(key,before.Add(4*time.Hour)) {t.Fatal("echo was not consumed")}
 	}
 }
 
