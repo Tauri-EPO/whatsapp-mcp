@@ -155,9 +155,11 @@ The root keeps an operation inside the store; it does not keep it inside one cha
 
 The rule applies to symlinks an operator put there on purpose too. If a chat directory (`store/<chat_jid>/`) is a symlink onto another disk, a download into it fails (`failed to create chat directory inside the store`), files already there are no longer served from it, the sweep skips it and `/api/media/purge` answers `cached path does not resolve inside the store directory` instead of deleting from it. The same answer is given for a cached name that is itself a symlink, wherever it points: the download, the purge and the webhook decide what is cached with one rule (`media_cache_path.go`), a regular file under a plain name in the chat's own directory. Mount the other disk at the chat directory — or move the whole store with `WHATSAPP_STORE_DIR` — rather than linking into it.
 
-## Timestamps in `messages.db`
+## Call identities
 
 Call rows retain `from_jid` in the received wire namespace, while `chat_jid` identifies the canonical chat; LID chat migration changes only the chat key.
+
+## Timestamps in `messages.db`
 
 Every time column the bridge writes — `messages.timestamp`, `messages.deleted_at`, `chats.last_message_time`, `chats.last_read_time`, `calls.timestamp`, `calls.ended_at`, `polls.created_at`, `poll_votes.voted_at`, `group_members.first_seen`, `group_members.last_seen` — holds one spelling:
 
