@@ -136,7 +136,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	if mappedChats == 0 {
-		if err := migrateLIDChatDependents(tx, alias); err != nil {
+		counts, err := migrateLIDChatDependents(tx, alias)
+		if err != nil {
 			return fmt.Errorf("recover LID dependent rows: %w", err)
 		}
 		if _, err := tx.Exec("DROP TABLE IF EXISTS tmp_lid_to_phone;"); err != nil {
@@ -145,7 +146,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		if err := commit(); err != nil {
 			return fmt.Errorf("failed to commit no-op LID chat migration: %w", err)
 		}
-		logger.Infof("LID chat migration: nothing to migrate")
+		if !counts.log(logger) {
+			logger.Infof("LID chat migration: nothing to migrate")
+		}
 		return nil
 	}
 
@@ -362,7 +365,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		DO UPDATE SET at=MAX(message_receipts.at,excluded.at)`); err != nil {
 		return fmt.Errorf("failed to migrate message receipts: %w", err)
 	}
-	if err := migrateLIDChatDependents(tx, alias); err != nil {
+	counts, err := migrateLIDChatDependents(tx, alias)
+	if err != nil {
 		return fmt.Errorf("migrate LID dependent rows: %w", err)
 	}
 	deleteMessagesResult, err := tx.Exec(`
@@ -403,6 +407,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return fmt.Errorf("failed to commit LID chat migration: %w", err)
 	}
 
+	counts.log(logger)
 	logger.Infof(
 		"LID chat migration complete: mapped_chats=%d inserted_messages=%d deleted_lid_messages=%d deleted_lid_chats=%d collisions=%d merged=%d",
 		mappedChats,

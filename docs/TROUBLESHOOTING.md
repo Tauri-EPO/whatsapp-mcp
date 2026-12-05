@@ -100,6 +100,10 @@ Bare vote identities are rewritten only with a matching LID-authored poll-vote
 pointer; explicit `@lid` voters already name their namespace. Known phone users
 are never rewritten. A bare legacy voter without namespace evidence is left
 alone, because undecodable votes need not have a pointer message.
+After committing dependent changes, `LID dependent migration complete` reports
+counts for `polls`, `poll_votes`, `calls`, `receipt_nonoriginals` and
+`send_contacts`: source rows rekeyed or collapsed into an existing destination.
+Recovery without a chat move reports these counts instead of `nothing to migrate`.
 
 At startup, `LID chat migration complete` reports `collisions` (legacy LID
 messages whose ID already exists in the mapped phone chat) and `merged`

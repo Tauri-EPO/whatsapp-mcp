@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -61,6 +62,53 @@ func TestLiveVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 	var selected string
 	if err := ms.db.QueryRow(`SELECT selected_json FROM poll_votes WHERE poll_message_id='POLL'`).Scan(&selected); err != nil || selected != `["A"]` {
 		t.Fatal(selected, err)
+	}
+}
+
+func TestLIDDependentCountsReplaceFalseNoopLog(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		t.Run(fmt.Sprint(current), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			path := lidCollisionMapping(t)
+			for _, stmt := range []string{
+				`INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')`,
+				`INSERT INTO messages(id,chat_jid) VALUES ('POLL','222@s.whatsapp.net')`,
+				`INSERT INTO polls VALUES ('POLL','111@lid','question','[]',1,NULL)`,
+				`INSERT INTO poll_votes VALUES ('POLL','111@lid','111@lid','[]',NULL)`,
+				`INSERT INTO calls(call_id,chat_jid) VALUES ('CALL','111@lid')`,
+			} {
+				if _, err := ms.db.Exec(stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if current {
+				if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'); INSERT INTO send_contacts VALUES ('111@lid')`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ms.db.Exec(`INSERT INTO receipt_nonoriginals VALUES ('111@lid','IGNORED',?)`, time.Now().Add(time.Minute).UnixMilli()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := &recordingLogger{}
+			if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
+				t.Fatal(err)
+			}
+			markers := 0
+			if current {
+				markers = 1
+			}
+			want := fmt.Sprintf("LID dependent migration complete: polls=1 poll_votes=1 calls=1 receipt_nonoriginals=%d send_contacts=%d", markers, markers)
+			if !strings.Contains(log.String(), want) || strings.Contains(log.String(), "nothing to migrate") {
+				t.Fatal(log.String())
+			}
+			quiet := &recordingLogger{}
+			if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, quiet); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(quiet.String(), "nothing to migrate") || strings.Contains(quiet.String(), "dependent migration complete") {
+				t.Fatal(quiet.String())
+			}
+		})
 	}
 }
 

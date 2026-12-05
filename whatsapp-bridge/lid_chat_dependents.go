@@ -3,6 +3,8 @@ package main
 import (
 	"database/sql"
 	"fmt"
+
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 const lidPollVoterIndex = `CREATE INDEX IF NOT EXISTS idx_messages_lid_poll_voter
@@ -39,36 +41,60 @@ const lidVoteRekeysSQL = ` SELECT v.rowid AS source_rowid,v.poll_message_id,
  WHERE v.chat_jid NOT IN (%s)
  AND (v.chat_jid NOT LIKE '%%@lid' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=v.poll_message_id AND m.chat_jid=cm.pn||'@s.whatsapp.net'))`
 
-func migrateLIDChatDependents(tx *sql.Tx, alias string) error {
+type lidDependentCounts struct{ polls, votes, calls, receipts, contacts int64 }
+
+func (c lidDependentCounts) log(logger waLog.Logger) bool {
+	if c.polls+c.votes+c.calls+c.receipts+c.contacts == 0 {
+		return false
+	}
+	logger.Infof("LID dependent migration complete: polls=%d poll_votes=%d calls=%d receipt_nonoriginals=%d send_contacts=%d", c.polls, c.votes, c.calls, c.receipts, c.contacts)
+	return true
+}
+
+func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, error) {
+	var counts lidDependentCounts
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_poll_moves AS ` + fmt.Sprintf(lidPollMovesSQL, alias)); err != nil {
-		return err
+		return counts, err
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM tmp_lid_poll_moves`).Scan(&counts.polls); err != nil {
+		return counts, err
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO polls
  SELECT p.message_id,m.phone_jid,p.question,p.options_json,p.selectable_count,p.created_at
  FROM tmp_lid_poll_moves m JOIN polls p ON p.rowid=m.source_rowid;
  DELETE FROM polls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_poll_moves);
  DROP TABLE tmp_lid_poll_moves;`); err != nil {
-		return err
+		return counts, err
 	}
 	// Live/history votes store the resolved bare User, not a full JID. Resolve
 	// explicit LIDs, or bare voters backed by a matching LID-authored pointer.
 	// Undecodable votes need not have pointer rows, so absence is not evidence
 	// of a LID. A known phone user always stays in its own namespace.
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_votes AS ` + fmt.Sprintf(lidVoteRekeysSQL, guardedLIDChatsSQL, alias, alias, alias, guardedLIDChatsSQL)); err != nil {
-		return err
+		return counts, err
 	}
 	if _, err := tx.Exec(`DELETE FROM tmp_lid_votes WHERE EXISTS(
- SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter IS tmp_lid_votes.voter);
- DELETE FROM poll_votes WHERE rowid IN (SELECT source_rowid FROM tmp_lid_votes);
+ SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter IS tmp_lid_votes.voter);`); err != nil {
+		return counts, err
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM tmp_lid_votes`).Scan(&counts.votes); err != nil {
+		return counts, err
+	}
+	if _, err := tx.Exec(`DELETE FROM poll_votes WHERE rowid IN (SELECT source_rowid FROM tmp_lid_votes);
  INSERT INTO poll_votes(poll_message_id,chat_jid,voter,selected_json,voted_at)
  SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,selected_json IS NOT NULL,source_rowid
  ON CONFLICT(poll_message_id,chat_jid,voter) DO UPDATE SET selected_json=excluded.selected_json,voted_at=excluded.voted_at
  WHERE ` + pollVoteWinsSQL + `;
  DROP TABLE tmp_lid_votes;`); err != nil {
-		return err
+		return counts, err
 	}
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_call_moves AS ` + fmt.Sprintf(lidCallMovesSQL, alias)); err != nil {
-		return err
+		return counts, err
+	}
+	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM tmp_lid_call_moves),
+ (SELECT COUNT(*) FROM receipt_nonoriginals n JOIN tmp_lid_to_phone m ON m.lid_jid=n.chat_jid),
+ (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid)`).Scan(&counts.calls, &counts.receipts, &counts.contacts); err != nil {
+		return counts, err
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO calls
  SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
@@ -82,11 +108,11 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) error {
  INSERT OR IGNORE INTO send_contacts(chat_jid)
  SELECT m.phone_jid FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid;
  DELETE FROM send_contacts WHERE chat_jid IN (SELECT lid_jid FROM tmp_lid_to_phone);`); err != nil {
-		return err
+		return counts, err
 	}
 	// chat_labels deliberately retains its source namespace: readers choose
 	// the highest action_ms across permitted twins, including removal tombstones.
 	// Old nonoriginal receipt keys expire normally after two minutes; old send
 	// contact keys remain readable through the send-budget path's twin lookup.
-	return nil
+	return counts, nil
 }
