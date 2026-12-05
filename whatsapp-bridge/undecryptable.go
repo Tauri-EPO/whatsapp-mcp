@@ -36,8 +36,8 @@ func markerTimestamp(q interface{ QueryRow(string, ...any) *sql.Row }, chat, id 
 	return incoming, nil
 }
 
-// One bounded set covers both waiting requests and recently attempted IDs.
-// Expiry permits recovery after a long outage without retaining IDs forever.
+// Pending work and successful-send memory have separate bounded maps.
+// Expiry permits recovery after a long outage without retaining sent IDs forever.
 type undecryptableRequests struct {
 	mu       sync.Mutex
 	stopped  bool
