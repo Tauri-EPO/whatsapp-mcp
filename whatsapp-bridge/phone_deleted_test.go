@@ -218,7 +218,7 @@ func TestPhoneDeletedChatRangeAndReplay(t *testing.T) {
 					} else {
 						b.handleEvent(&events.ClearChat{JID: chat, Timestamp: at, FromFullSync: replay, Action: &waSyncAction.ClearChatAction{MessageRange: r}}, nil)
 					}
-					if !(replay && r == nil) {
+					if !replay || r != nil {
 						<-done
 					}
 				}
