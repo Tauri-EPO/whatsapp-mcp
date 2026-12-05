@@ -727,6 +727,8 @@ def test_removal_hint_names_local_cleanup(removals, after):
     hint = whatsapp.coverage(after=after)["hint"]
     assert "rows removed locally" in hint and "removed.by_chat" in hint
     assert "usually means" not in hint
+    assert "Only local_delete removals may return" in hint
+    assert "phone no longer has those messages" in hint
 
 
 def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):

@@ -6917,6 +6917,8 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
         )
     explanation = (
         "Gaps may contain rows removed locally; inspect removed and removed.by_chat for the audit. "
+        "Only local_delete removals may return through request_history; chat_delete and delete_for_me "
+        "mirror deletion WhatsApp already accepted, so the phone no longer has those messages. "
         if removed["messages"]
         else "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
     )

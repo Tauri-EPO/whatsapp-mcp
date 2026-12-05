@@ -487,7 +487,9 @@ def coverage(
     removed.by_chat identifies even completely emptied chats (largest first,
     at most 50 chat JID/count entries; removed.truncated marks more chats).
     A gap overlapping removed messages was emptied locally, rather than missing
-    history. request_history may bring those messages back from the phone.
+    history. Only local_delete removals may return through request_history;
+    chat_delete and delete_for_me mirror deletion already accepted by WhatsApp,
+    so the phone no longer has those messages.
 
     Returns first_message_time and last_message_time (the archive's real
     boundaries), total_messages, chats_total / chats_with_messages /
