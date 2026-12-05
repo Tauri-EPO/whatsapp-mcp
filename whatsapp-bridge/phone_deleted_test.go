@@ -4,11 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
- "net/http"
- "net/http/httptest"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types/events"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -959,7 +959,7 @@ func TestPhoneDeletedRetainedObservationExpires(t *testing.T) {
 	}
 	clock.Store(at.Add(phoneRemovalRetention).Unix())
 	// Directly exercise the same replay transaction; no timer/scheduler sleeps.
-	if err := b.reactivatePhoneRemovals(); err != nil {
+	if err := b.reapplyPhoneRemovals(); err != nil {
 		t.Fatal(err)
 	}
 	if worked, err := b.drainPhoneRemoval(); err != nil || worked {
@@ -1125,17 +1125,39 @@ func TestPhoneDeletedPendingSchemaUpgrade(t *testing.T) {
 }
 
 func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
- t.Setenv(storeDirEnv,t.TempDir());ms,err:=NewMessageStore();if err!=nil {t.Fatal(err)}
- defer func(){_=ms.Close()}()
- log:=&recordingLogger{};b:=testBridge(t,nil,ms,log)
- other,err:=openMessagesDB(storePath("messages.db"));if err!=nil {t.Fatal(err)}
- defer func(){_=other.Close()}()
- tx,err:=other.Begin();if err!=nil {t.Fatal(err)};defer func(){_=tx.Rollback()}()
- if _,err=tx.Exec("INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')");err!=nil {t.Fatal(err)}
- b.handleEvent(&events.DeleteForMe{ChatJID:types.NewJID("222",types.DefaultUserServer),MessageID:"PRIVATE-ID",Timestamp:time.Now()},nil)
- if !strings.Contains(log.String(),"[ERROR] Phone removal mark was not queued")||!strings.Contains(log.String(),"[DEBUG] Phone removal mark lost:"){t.Fatal(log.String())}
- for _,line:=range strings.Split(log.String(),"\n") {if !strings.Contains(line,"[DEBUG]")&&strings.Contains(line,"PRIVATE-ID"){t.Fatal(line)}}
- if b.metrics.storeFailures.Load()!=1||b.metrics.phoneDeleteForMe.Load()!=1 {t.Fatal("loss/observation counts",log.String())}
+	t.Setenv(storeDirEnv, t.TempDir())
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ms.Close() }()
+	log := &recordingLogger{}
+	b := testBridge(t, nil, ms, log)
+	other, err := openMessagesDB(storePath("messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	tx, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.Exec("INSERT INTO chats(jid) VALUES ('222@s.whatsapp.net')"); err != nil {
+		t.Fatal(err)
+	}
+	b.handleEvent(&events.DeleteForMe{ChatJID: types.NewJID("222", types.DefaultUserServer), MessageID: "PRIVATE-ID", Timestamp: time.Now()}, nil)
+	if !strings.Contains(log.String(), "[ERROR] Phone removal mark was not queued") || !strings.Contains(log.String(), "[DEBUG] Phone removal mark lost:") {
+		t.Fatal(log.String())
+	}
+	for _, line := range strings.Split(log.String(), "\n") {
+		if !strings.Contains(line, "[DEBUG]") && strings.Contains(line, "PRIVATE-ID") {
+			t.Fatal(line)
+		}
+	}
+	if b.metrics.storeFailures.Load() != 1 || b.metrics.phoneDeleteForMe.Load() != 1 {
+		t.Fatal("loss/observation counts", log.String())
+	}
 }
 
 func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
@@ -1199,3 +1221,184 @@ func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
 	}
 }
 
+func TestPhoneDeletedReplayWritesOnlyLateRows(t *testing.T) {
+	ms := newTestMessageStore(t)
+	ms.db.SetMaxOpenConns(1)
+	b := testBridge(t, nil, ms, testLogger())
+	at := time.Now()
+	chat := "222@s.whatsapp.net"
+	if err := ms.StoreChat(chat, "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	// Two thousand retained observations, all but three already have a marked
+	// original. Missing rows first exercise a wholly unchanged replay round.
+	if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<2000)
+ INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,completed,expires_at)
+ SELECT 'delete_for_me',?,printf('ROW%04d',n),0,?,?,0,'phone',1,? FROM batch`, chat, dbTime(at), dbTime(at), dbTime(at.Add(phoneRemovalRetention))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`WITH RECURSIVE batch(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM batch WHERE n<1997)
+ INSERT INTO messages(id,chat_jid,timestamp,is_from_me,content,phone_deleted_at)
+ SELECT printf('ROW%04d',n),?,?,0,'keep',? FROM batch`, chat, dbTime(at), dbTime(at)); err != nil {
+		t.Fatal(err)
+	}
+	changes := func() int64 {
+		var n int64
+		if err := ms.db.QueryRow("SELECT total_changes()").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	metadata := func() (int64, int64) {
+		var ids, marks int64
+		if err := ms.db.QueryRow("SELECT sum(rowid),sum(marked) FROM pending_phone_removals").Scan(&ids, &marks); err != nil {
+			t.Fatal(err)
+		}
+		return ids, marks
+	}
+	before := changes()
+	ids, marks := metadata()
+	commits := 0
+	b.phoneDeletionAfterBatch = func() { commits++ }
+	if err := b.reapplyPhoneRemovals(); err != nil {
+		t.Fatal(err)
+	}
+	if after := changes(); after != before || commits != 0 {
+		t.Fatal("no-op replay wrote rows", before, after, commits)
+	}
+	for i := 1998; i <= 2000; i++ {
+		if err := ms.StoreMessage(storedMessage{ID: fmt.Sprintf("ROW%04d", i), ChatJID: chat, Timestamp: at, Content: "late"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before = changes()
+	if err := b.reapplyPhoneRemovals(); err != nil {
+		t.Fatal(err)
+	}
+	if after := changes(); after-before != 3 || commits != 1 {
+		t.Fatal("replay did not batch only late rows", before, after, commits)
+	}
+	afterIDs, afterMarks := metadata()
+	if ids != afterIDs || marks != afterMarks {
+		t.Fatal("retained observations were rewritten", ids, afterIDs, marks, afterMarks)
+	}
+	var n int
+	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE content='late' AND phone_deleted_at IS NOT NULL").Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	before = changes()
+	if err := b.reapplyPhoneRemovals(); err != nil {
+		t.Fatal(err)
+	}
+	if after := changes(); after != before || commits != 1 {
+		t.Fatal("second replay wrote again", before, after, commits)
+	}
+}
+
+func TestPhoneDeletedUnfinishableJobExpires(t *testing.T) {
+	for _, broken := range []string{"observed_at", "bound", "lookup"} {
+		t.Run(broken, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			log := &recordingLogger{}
+			client := newTestClient(nil)
+			if broken == "lookup" {
+				client = newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")})
+			}
+			b := testBridge(t, client, ms, log)
+			at := time.Now().Truncate(time.Second)
+			var clock atomic.Int64
+			clock.Store(at.Unix())
+			b.phoneRemovalNow = func() time.Time { return time.Unix(clock.Load(), 0) }
+			chat := types.NewJID("111", types.HiddenUserServer)
+			if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, chat: chat, at: at, bound: at}); err != nil {
+				t.Fatal(err)
+			}
+			if broken != "lookup" {
+				query := "UPDATE pending_phone_removals SET observed_at='invalid'"
+				if broken == "bound" {
+					query = "UPDATE pending_phone_removals SET bound='invalid'"
+				}
+				if _, err := ms.db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
+				t.Fatal(worked, err)
+			}
+			clock.Store(at.Add(phoneRemovalRetention).Unix())
+			if err := b.expirePhoneRemovals(); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.expirePhoneRemovals(); err != nil {
+				t.Fatal(err)
+			}
+			var n int
+			if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&n); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
+			if strings.Count(log.String(), "[ERROR] Phone removal mark abandoned after expiry: kind=clear_chat chat=111@lid") != 1 || b.metrics.storeFailures.Load() != 1 {
+				t.Fatal(log.String(), b.metrics.storeFailures.Load())
+			}
+		})
+	}
+}
+
+func TestPhoneDeletedReplayLookupFailureLeavesReadyWork(t *testing.T) {
+	ms := newTestMessageStore(t)
+	ms.db.SetMaxOpenConns(1)
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")}), ms, log)
+	at := time.Now()
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	if _, err := ms.db.Exec(`INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin,completed,expires_at)
+ VALUES('delete_for_me','111@lid','OLD',0,?,?,0,'phone',1,?)`, dbTime(at), dbTime(at), dbTime(at.Add(phoneRemovalRetention))); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreChat(group.String(), "Group", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: group.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: group, chat: group, at: at, bound: at}); err != nil {
+		t.Fatal(err)
+	}
+	var before, after int64
+	if err := ms.db.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.reapplyPhoneRemovals(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.db.QueryRow("SELECT total_changes()").Scan(&after); err != nil || after != before {
+		t.Fatal("failed replay rewrote evidence", before, after, err)
+	}
+	if worked, err := b.drainPhoneRemoval(); err != nil || !worked {
+		t.Fatal("ready job blocked", worked, err)
+	}
+	if !strings.Contains(log.String(), "Phone removal replay deferred: chat=111@lid") {
+		t.Fatal(log.String())
+	}
+}
+
+func TestPhoneDeletedBulkOwnAdmissionIsOneStatement(t *testing.T) {
+	ms := newTestMessageStore(t)
+	ms.db.SetMaxOpenConns(1)
+	b := testBridge(t, nil, ms, testLogger())
+	at := time.Now()
+	chat := types.NewJID("222", types.DefaultUserServer)
+	var observations []phoneRemovalObservation
+	for i := range 200 {
+		observations = append(observations, phoneRemovalObservation{kind: "delete_for_me", id: fmt.Sprint(i), wireChat: chat, chat: chat, at: at, origin: "bridge", fullSync: true})
+	}
+	if err := b.enqueuePhoneRemoval(observations...); err != nil {
+		t.Fatal(err)
+	}
+	var changed, retained int
+	if err := ms.db.QueryRow("SELECT changes()").Scan(&changed); err != nil || changed != 200 {
+		t.Fatal("batch was not one insert statement", changed, err)
+	}
+	if err := ms.db.QueryRow("SELECT count(*) FROM pending_phone_removals").Scan(&retained); err != nil || retained != 200 {
+		t.Fatal(retained, err)
+	}
+}

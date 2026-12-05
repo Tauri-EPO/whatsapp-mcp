@@ -347,22 +347,40 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string,
 		}
 	}
 
- b.queuePhoneRemovalMark(v)
+	b.queuePhoneRemovalMark(v)
 }
 
-func (b *Bridge) queuePhoneRemovalMark(v phoneRemovalObservation) {
- if b.Store == nil || v.at.IsZero() || (v.kind != "delete_for_me" && v.bound.IsZero()) {
+func (b *Bridge) queuePhoneRemovalMark(observations ...phoneRemovalObservation) {
+	if b.Store == nil {
 		return
 	}
-	if v.wireChat.IsEmpty() {
-		v.wireChat = v.chat
-	}
-	if err := b.enqueuePhoneRemoval(v); err != nil {
-		if b.metrics != nil {
-			b.metrics.storeFailures.Add(1)
+	var valid []phoneRemovalObservation
+	for _, v := range observations {
+		if v.at.IsZero() || (v.kind != "delete_for_me" && v.bound.IsZero()) {
+			continue
 		}
-		b.Log.Errorf("Phone removal mark was not queued: kind=%s chat=%s: %v",v.kind,v.chat,err)
-        if v.kind=="delete_for_me" {b.Log.Debugf("Phone removal mark lost: kind=%s chat=%s message_id=%s",v.kind,v.chat,v.id)}
+		if v.wireChat.IsEmpty() {
+			v.wireChat = v.chat
+		}
+		valid = append(valid, v)
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if err := b.enqueuePhoneRemoval(valid...); err != nil {
+		if b.metrics != nil {
+			b.metrics.storeFailures.Add(int64(len(valid)))
+		}
+		counts := map[phoneRemovalKey]int{}
+		for _, v := range valid {
+			counts[phoneRemovalKey{kind: v.kind, chat: v.chat.String()}]++
+			if v.kind == "delete_for_me" {
+				b.Log.Debugf("Phone removal mark lost: kind=%s chat=%s message_id=%s", v.kind, v.chat, v.id)
+			}
+		}
+		for key, count := range counts {
+			b.Log.Errorf("Phone removal mark was not queued: kind=%s chat=%s count=%d: %v", key.kind, key.chat, count, err)
+		}
 		return
 	}
 	b.startPhoneRemovalWorker()
