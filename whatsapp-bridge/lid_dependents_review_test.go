@@ -6,7 +6,42 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
 )
+
+func TestCallOfferRedeliveryAcrossLIDResolution(t *testing.T) {
+	for _, phoneCreator := range []bool{false, true} {
+		t.Run(fmt.Sprint(phoneCreator), func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			lid, pn := types.NewJID("111", types.HiddenUserServer), types.NewJID("222", types.DefaultUserServer)
+			now := time.Now()
+			if err := ms.StoreCallOffer("CALL", lid.String(), lid.String(), now, false, "voice", false); err != nil {
+				t.Fatal(err)
+			}
+			b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: pn}, lidByPN: map[types.JID]types.JID{pn: lid}}), ms, testLogger())
+			creator := lid
+			if phoneCreator {
+				creator = pn
+			}
+			meta := types.BasicCallMeta{CallID: "CALL", CallCreator: creator, From: pn, Timestamp: now}
+			b.handleCallOffer(meta, "video", false)
+			var count int
+			if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 1 {
+				t.Fatal("offer duplicated across aliases", count, err)
+			}
+			row := queryCall(t, ms, "CALL")
+			if row.chatJID != lid.String() || row.callType != "voice" {
+				t.Fatal("old offer changed", row)
+			}
+			meta.CallCreator = types.NewJID("444", types.DefaultUserServer)
+			b.handleCallOffer(meta, "voice", false)
+			if err := ms.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE call_id='CALL'`).Scan(&count); err != nil || count != 2 {
+				t.Fatal("unrelated chat was deduplicated", count, err)
+			}
+		})
+	}
+}
 
 func TestLIDStrandedPeerVoteSharesPhoneVoter(t *testing.T) {
 	for _, sourceNewer := range []bool{false, true} {

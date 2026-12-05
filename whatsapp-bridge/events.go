@@ -597,6 +597,18 @@ func (b *Bridge) handleCallOffer(meta types.BasicCallMeta, callType string, isGr
 	isFromMe := client.Store.ID != nil && fromJID == client.Store.ID.ToNonAD().String()
 
 	if !b.storeLive("call offer", meta.CallID, chatJID, func() error {
+		found := false
+		if err := b.updateCall(meta, func(chat string) error {
+			var exists bool
+			err := b.Store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM calls WHERE call_id=? AND chat_jid=?)`, meta.CallID, chat).Scan(&exists)
+			found = found || exists
+			return err
+		}); err != nil {
+			return err
+		}
+		if found {
+			return nil
+		}
 		return b.Store.StoreCallOffer(meta.CallID, chatJID, fromJID, meta.Timestamp, isFromMe, callType, isGroup)
 	}) {
 		return
