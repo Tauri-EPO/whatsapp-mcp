@@ -138,7 +138,7 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 		// Diagnostic cleanup must never spend the session wipe's deadline or
 		// turn a successful key wipe into local_session_wiped=false.
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		if cleanupErr := p.b.retryBusy(func() error { return p.b.clearUndecryptableAccount(cleanupCtx) }); cleanupErr != nil {
+		if cleanupErr := p.b.clearUndecryptableAccount(cleanupCtx); cleanupErr != nil {
 			p.b.Log.Warnf("Undecryptable account cleanup after session wipe failed: %v", cleanupErr)
 		}
 		cleanupCancel()

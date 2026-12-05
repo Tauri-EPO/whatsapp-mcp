@@ -450,7 +450,7 @@ func (b *Bridge) enqueueUndecryptable(info types.MessageInfo, chat string, count
 	b.enqueueUndecryptableForClient(info, chat, countDrop, b.currentClient())
 }
 func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat string, countDrop bool, client *whatsmeow.Client) {
-	if b.operatorLogout.Load() || b.currentClient() != client || b.operatorRetiredClient.Load() == client {
+	if b.undecryptableBlocked.Load() || b.operatorLogout.Load() || b.currentClient() != client || b.operatorRetiredClient.Load() == client {
 		return
 	}
 	canonical, err := types.ParseJID(chat)
@@ -597,6 +597,7 @@ func (b *Bridge) undecryptablePolicyAllowed() bool {
 	return snapshot.policy.allowsTool("request_history")
 }
 func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
+	if b.undecryptableBlocked.Load() { return true }
 	if job.client == nil {
 		job.client = b.currentClient()
 	}
@@ -606,6 +607,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	ready := b.undecryptableReady()
 	b.clientGate.RLock()
 	defer b.clientGate.RUnlock()
+	if b.undecryptableBlocked.Load() { return true }
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
 	}
@@ -722,6 +724,7 @@ func (b *Bridge) recordUndecryptableRequest(job *undecryptableRequest) bool {
 	return err == nil
 }
 func (b *Bridge) restoreUndecryptableRequests() {
+	if b.undecryptableBlocked.Load() { return }
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -736,6 +739,7 @@ func (b *Bridge) restoreUndecryptableRequests() {
 	}
 }
 func (b *Bridge) loadUndecryptableEntries() {
+	if b.undecryptableBlocked.Load() { return }
 	client := b.currentClient()
 	const page = 256
 	for offset := 0; b.ctx.Err() == nil; offset += page {
@@ -801,16 +805,24 @@ func (b *Bridge) resetUndecryptableRequests() {
 	}
 }
 func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
+	b.undecryptableBlocked.Store(true)
 	b.undecryptableMu.Lock()
 	defer b.undecryptableMu.Unlock()
 	b.resetUndecryptableRequests()
 	if b.Store == nil {
 		return nil
 	}
-	_, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages`)
+	err := b.retryBusy(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages`)
+		return err
+	})
 	if err == nil {
 		b.undecryptableRows = 0
 		b.undecryptableRowsKnown = true
+		b.undecryptableBlocked.Store(false)
 	}
 	return err
 }

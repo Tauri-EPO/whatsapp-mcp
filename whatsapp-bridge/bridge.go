@@ -276,6 +276,7 @@ type Bridge struct {
 	undecryptableMu        sync.Mutex // serialize alias lookup/insertion with account cleanup
 	undecryptableRows      int64      // upper estimate under undecryptableMu; recalibrated after an empty trim
 	undecryptableRowsKnown bool
+	undecryptableBlocked   atomic.Bool // account cleanup must succeed before recovery resumes
 	undecryptableWait      func(context.Context, time.Duration, <-chan struct{}) bool
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub

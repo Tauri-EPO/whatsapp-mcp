@@ -70,7 +70,7 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 		b.resetUndecryptableRequests()
 	}
 	changed := previous != nil && previous.Store != nil && previous.Store.ID != nil && client.Store != nil && client.Store.ID != nil && previous.Store.ID.ToNonAD() != client.Store.ID.ToNonAD()
-	if !paired || changed {
+	if !paired || changed || b.undecryptableBlocked.Load() {
 		if err := b.clearUndecryptableAccount(b.ctx); err != nil {
 			b.Store.undecryptableWarning("account cleanup", "", "", err)
 		}

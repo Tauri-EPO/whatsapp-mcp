@@ -538,6 +538,45 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableFailedAccountCleanupBlocksRestore(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("previous-account", chat, time.Now())
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	if _, err := b.Store.db.Exec(`CREATE TRIGGER block_account_cleanup BEFORE DELETE ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'account cleanup fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	client := newTestClientWithSelf(&mockLIDStore{}, types.NewJID("5511888888888", types.DefaultUserServer))
+	b.installClient(client, false, make(chan bool, 1))
+	b.sessionReady = func() bool { return true }
+	calls := 0
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error { calls++; return nil }
+	b.loadUndecryptableEntries()
+	b.enqueueUndecryptable(info, chat.String(), true)
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	queued := len(r.jobs)
+	r.mu.Unlock()
+	if !b.undecryptableBlocked.Load() || queued != 0 {
+		t.Fatal("failed cleanup allowed restore", queued)
+	}
+	if _, err := b.Store.db.Exec(`DROP TRIGGER block_account_cleanup`); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.clearUndecryptableAccount(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.undecryptableBlocked.Load() || unreadableCount(t, b.Store) != 0 {
+		t.Fatal("cleanup did not reopen recovery")
+	}
+	info.ID = "current-account"
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	job := undecryptableRequest{client: client, info: info, chat: chat.String()}
+	if !b.requestUndecryptable(&job) || calls != 1 {
+		t.Fatal("clean account did not recover", calls)
+	}
+}
+
 func TestUndecryptableLiveReadsOnlyItsID(t *testing.T) {
 	b, rec := unreadableBridge(t, &mockLIDStore{})
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)
