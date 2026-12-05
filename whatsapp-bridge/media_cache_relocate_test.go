@@ -280,6 +280,44 @@ func TestRelocateLIDMediaKeepsDuplicatesAndUnownedFiles(t *testing.T) {
 	}
 }
 
+func TestRelocateLIDMediaOnlyRegularDestinationsAreDuplicates(t *testing.T) {
+	for _, kind := range []string{"regular", "dangling_symlink", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			b, _, _, name := relocationFixture(t)
+			if err := b.StoreRoot.Mkdir(relocatePhone, storeDirMode); err != nil {
+				t.Fatal(err)
+			}
+			dest := path.Join(relocatePhone, name)
+			switch kind {
+			case "regular":
+				relocationWrite(t, b, relocatePhone, name, "existing")
+			case "dangling_symlink":
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink fixture requires unprivileged POSIX links")
+				}
+				if err := b.StoreRoot.Symlink("missing", dest); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := b.StoreRoot.Mkdir(dest, storeDirMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			counts := b.relocateLIDMedia(t.Context())
+			duplicates, failures := 0, 1
+			if kind == "regular" {
+				duplicates, failures = 1, 0
+				if relocationRead(t, b, dest) != "existing" {
+					t.Fatal("existing destination changed")
+				}
+			}
+			if counts.Moved != 0 || counts.KeptDuplicate != duplicates || counts.Failures != failures || relocationRead(t, b, path.Join(relocateLID, name)) != "legacy bytes" {
+				t.Fatal(counts)
+			}
+		})
+	}
+}
+
 func TestRelocateLIDMediaNinthDigitAndExactNames(t *testing.T) {
 	b, _, row, _ := relocationFixture(t)
 	const actual = "5511999999999@s.whatsapp.net"

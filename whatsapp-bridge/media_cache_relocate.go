@@ -145,7 +145,7 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 				fail("opening destination %q: %v", dest, err)
 				continue
 			}
-			_, err = target.Lstat(name)
+			_, err = statCachedMedia(target, name)
 			_ = target.Close()
 			if err == nil {
 				counts.KeptDuplicate++

@@ -92,7 +92,7 @@ are checked against the archive. The pass does not create ledger records.
 
 `LID media relocation: directories=... moved=... kept_duplicate=... left=...`
 reports counts only: candidate LID directories, successful file moves, existing
-destination names that were preserved, and entries without movable ownership.
+regular destination files preserved as duplicates, and entries without movable ownership.
 Nothing is logged when there are no LID entries. Root listing costs one bounded
 directory scan (256 entries per page), including unrelated chat directories;
 `os.Root` has no filtered LID-directory listing. No LID directories means no SQL.
