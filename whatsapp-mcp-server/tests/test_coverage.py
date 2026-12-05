@@ -1177,3 +1177,21 @@ def test_removal_duplicate_twins_keep_page_ownership(removals):
     assert sum(row["removed"] for row in items) == whatsapp.coverage()["removed"]["messages"] == 1
     phone = next(row for row in items if row["chat_jid"] == BOB)
     assert phone["removed"] == whatsapp.coverage(chat_jid=BOB)["removed"]["messages"] == 0
+
+
+def test_removal_restoration_after_ledgered_lid_migration(identity_archive):
+    lid = IDENTITY_SPELLINGS[2]
+    with identity_archive.messages() as conn:
+        conn.execute("CREATE TABLE lid_chat_migrations(lid_jid TEXT PRIMARY KEY, phone_jid TEXT, migrated_at TEXT)")
+        conn.execute("INSERT INTO lid_chat_migrations VALUES (?, ?, '2026-09-02')", (lid, ALICE))
+        conn.execute("DELETE FROM chats WHERE jid=?", (lid,))
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            [("restored", lid), ("still-gone", lid)],
+        )
+        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (ALICE,))
+    removed = whatsapp.coverage()["removed"]
+    assert removed["messages"] == removed["by_path"]["local_delete"] == 1
+    assert sum(removed["by_chat"].values()) == 1
+    with identity_archive.messages() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM message_removals WHERE chat_jid=?", (lid,)).fetchone()[0] == 2

@@ -444,8 +444,8 @@ func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
 		switch file {
 		case "message_removals.go":
 			allowed = 1 // audited transactional helper
-		case "store.go":
-			allowed = 1 // LID migration moves rows, rather than removing messages
+		case "lid_chat_migration.go":
+			allowed = 1 // LID rows are merged/moved into the phone twin; the message survives, so this is not a removal
 		}
 		if len(matches) != allowed {
 			t.Errorf("%s: record the removal with recordMessageRemoval or add the site here with a reason (got %d sites, reviewed %d)", file, len(matches), allowed)
@@ -527,5 +527,36 @@ func TestDeleteForMeRelabelsEarlierLocalTwin(t *testing.T) {
 	var path string
 	if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='other'`).Scan(&path); err != nil || path != "local_delete" {
 		t.Fatalf("unlisted path=%s err=%v", path, err)
+	}
+}
+
+func TestLIDMigrationPreservesExistingRemovalAudit(t *testing.T) {
+	store := newTestMessageStore(t)
+	mapping := lidCollisionMapping(t)
+	const lid = "111@lid"
+	const phone = "222@s.whatsapp.net"
+	for _, id := range []string{"restored", "still-gone"} {
+		seedMessage(t, store, id, lid, true)
+		if err := store.DeleteMessageRow(id, lid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedMessage(t, store, "restored", lid, true)
+	seedMessage(t, store, "moved", lid, true)
+	if err := store.MigrateLegacyLIDChatsToPhoneJIDs(mapping, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE chat_jid=?`, lid).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("LID audit=%d err=%v", count, err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals WHERE id='moved'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("moved row was tombstoned: %d err=%v", count, err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid=? AND id IN ('restored','moved')`, phone).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("phone rows=%d err=%v", count, err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE chat_jid=?`, lid).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("LID rows=%d err=%v", count, err)
 	}
 }

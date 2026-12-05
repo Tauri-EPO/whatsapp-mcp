@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -33,12 +34,13 @@ type archiveAnchorError string
 func (e archiveAnchorError) Error() string { return string(e) }
 
 type archiveDeps struct {
-	store     *MessageStore
-	policy    chatPolicyResolver
-	connected func() bool
-	resolve   func(context.Context, string) (types.JID, error)
-	twin      func(context.Context, types.JID) (types.JID, error)
-	send      appStateSendFunc
+	store       *MessageStore
+	policy      chatPolicyResolver
+	connected   func() bool
+	resolve     func(context.Context, string) (types.JID, error)
+	twin        func(context.Context, types.JID) (types.JID, error)
+	send        appStateSendFunc
+	sendRemoval appStateSendFunc
 }
 
 // archiveAnchor selects one complete row, including a deterministic tie-break
@@ -217,16 +219,55 @@ func appStateAccepted(err error) bool {
 	return err == nil || strings.HasPrefix(err.Error(), "failed to fetch app state after sending update:")
 }
 
+// A timeout or malformed/missing response does not prove the server refused the
+// mutation. ErrNotConnected can also come from retryFrame after a send.
+// Keep this classification shared with echo suppression.
+func appStateDefinitelyNotApplied(err error) bool {
+	if err == nil || appStateAccepted(err) {
+		return false
+	}
+	var notSent appStateNotSentError
+	if errors.As(err, &notSent) || errors.Is(err, whatsmeow.ErrAppStateUpdate) ||
+		errors.Is(err, whatsmeow.ErrClientIsNil) ||
+		errors.Is(err, sqlstore.ErrInvalidLength) ||
+		err.Error() == "no app state keys found, creating app state keys is not yet supported" {
+		return true
+	}
+	// Pinned SendAppState returns version-read errors unwrapped; only the
+	// invalid-version sentinel/text is identifiable. Latest-key and EncodePatch
+	// failures have these unique pre-send wrappers. Confirmation-fetch failures
+	// were excluded above, even if their wrapped cause uses the same text.
+	for _, prefix := range []string{
+		"invalid saved app state version 0 for name ",
+		"failed to get latest app state key ID: ",
+		"failed to get app state key details with key ID ",
+		"failed to marshal mutation index: ",
+		"failed to marshal mutation: ",
+		"failed to encrypt mutation: ",
+		"failed to update state hash: ",
+		"failed to marshal compiled patch: ",
+	} {
+		if strings.HasPrefix(err.Error(), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]any, action string) {
 	if err != nil {
 		var notSent appStateNotSentError
 		if errors.As(err, &notSent) {
+			if errors.Is(notSent, whatsmeow.ErrNotConnected) {
+				writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; safe to retry after reconnection")
+				return
+			}
 			writeErrorCode(w, 408, "bridge_unavailable", action+" request expired waiting for writer; nothing sent; safe to retry")
 			return
 		}
 		if appStateAccepted(err) {
 			payload["warning"] = "Patch accepted; app-state confirmation failed. Do not retry automatically."
-		} else if errors.Is(err, whatsmeow.ErrAppStateUpdate) || errors.Is(err, whatsmeow.ErrNotConnected) || err.Error() == "no app state keys found, creating app state keys is not yet supported" {
+		} else if appStateDefinitelyNotApplied(err) {
 			writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; safe to retry after resolving the bridge error: "+err.Error())
 			return
 		} else {
@@ -254,5 +295,13 @@ func (b *Bridge) withAppStateWriter(ctx context.Context, operation func(context.
 }
 
 func (b *Bridge) sendAppState(ctx context.Context, patch appstate.PatchInfo) error {
-	return b.withAppStateWriter(ctx, func(ctx context.Context) error { return b.SendAppState(ctx, patch) })
+	return b.withAppStateWriter(ctx, func(ctx context.Context) error { return b.sendAppStateConnected(ctx, patch) })
+}
+
+// Called with the app-state writer held, immediately before the SDK send.
+func (b *Bridge) sendAppStateConnected(ctx context.Context, patch appstate.PatchInfo) error {
+	if !b.Connected() {
+		return appStateNotSentError{whatsmeow.ErrNotConnected}
+	}
+	return b.SendAppState(ctx, patch)
 }

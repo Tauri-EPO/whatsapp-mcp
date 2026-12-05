@@ -1382,10 +1382,12 @@ Returns `{"success": true, "archived": true, "sent": true, "confirmed": false}`:
 archive may lag the phone, omit message kinds, or have locally deleted rows.
 A warning means the server accepted the patch but its subsequent app-state fetch
 failed. HTTP 408 means nothing was sent and retrying is safe. A definite server
-rejection, disconnected socket or missing app-state keys returns 503 and says
-the patch was not applied; retry after resolving that bridge error. Other send
-failures have an unknown outcome; inspect the phone before
-retrying either case. Hidden and refused in read-only mode.
+rejection, disconnect detected before sending or missing app-state keys returns
+503 and says the patch was not applied; retry after resolving that bridge error.
+A disconnect returned by the send itself, like other uncertain send failures,
+returns 502: the outcome is unknown; do not retry automatically, check the phone.
+Inspect the phone before retrying a confirmation warning too.
+Hidden and refused in read-only mode.
 
 The LID index spelling was observed on two paired accounts (six and four direct
 chat settings, counts only). End-to-end archive on a paired phone and message

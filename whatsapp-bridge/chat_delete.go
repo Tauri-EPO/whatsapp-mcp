@@ -69,7 +69,7 @@ func handleDeleteChat(deps chatDeleteDeps) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		err := deps.send(ctx, appstate.BuildDeleteChat(anchor.target, anchor.ts, anchor.key, req.DeleteMedia))
+		err := deps.sendDeletePatch(ctx, appstate.BuildDeleteChat(anchor.target, anchor.ts, anchor.key, req.DeleteMedia))
 		payload := map[string]any{"deleted": true, "delete_media": req.DeleteMedia, "anchor_timestamp": dbTime(anchor.ts)}
 		if appStateAccepted(err) {
 			// Accepted by the server: mirror it locally on a budget of its own.

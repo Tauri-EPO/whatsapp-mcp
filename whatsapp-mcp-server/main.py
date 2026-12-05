@@ -2279,8 +2279,10 @@ def label_chat(chat_jid: str, label: str, labeled: bool = True) -> dict[str, Any
     Returns the requested state with sent=True, confirmed=False, not phone
     confirmation. The read cache changes only when app-state events arrive.
     HTTP 408 means nothing sent and safe to retry. Definite bridge rejections say
-    not applied and safe to retry after resolving the error. Unknown outcomes or
-    confirmation warnings require inspecting the phone before retrying.
+    not applied and safe to retry after resolving the error. A disconnect detected
+    before sending returns 503, safe to retry; one returned by the send itself
+    returns 502, outcome unknown: do not retry automatically, check the phone.
+    Confirmation warnings also require inspecting the phone before retrying.
 
     Args:
         chat_jid: Full direct-chat or group JID
@@ -2307,6 +2309,9 @@ def archive_chat(chat_jid: str, archived: bool = True) -> dict[str, Any]:
     confirmation warning, inspect the phone before retrying. HTTP 408 means nothing
     was sent and retrying is safe. A definite bridge rejection also says the patch
     was not applied and is safe to retry after resolving that bridge error.
+    A disconnect detected before sending returns 503, safe to retry; one returned
+    by the send itself returns 502, outcome unknown: do not retry automatically,
+    check the phone.
     Same-second history anchors use insertion order, which may not be chronological.
 
     Args:
@@ -2332,7 +2337,9 @@ def delete_chat(chat_jid: str, delete_media: bool = False, confirm: bool = False
     deleted with a guessed range). Statuses, broadcasts and newsletters are
     unsupported. HTTP 408 means nothing was sent and retrying is safe; an unknown
     outcome or confirmation warning means inspect the phone and never retry
-    automatically. local_cleanup_error means WhatsApp deleted the chat but the
+    automatically. A disconnect detected before sending returns 503, safe to retry;
+    one returned by the send itself returns 502, outcome unknown: check the phone.
+    local_cleanup_error means WhatsApp deleted the chat but the
     archive was not fully cleaned: do not resend.
 
     A content-free removal record (message ID, chat JID, message time, removal
@@ -2502,7 +2509,8 @@ def delete_messages_for_me(chat_jid: str, message_ids: list[str], confirm: bool 
     too (local_messages_removed); local_cleanup_error means the phone deleted
     them but the archive was not fully cleaned: do not resend. HTTP 408 means
     nothing was sent; an unknown outcome means inspect the phone, never retry
-    automatically.
+    automatically. A disconnect detected before sending returns 503, safe to retry;
+    one returned by the send itself returns 502, outcome unknown: check the phone.
 
     A content-free removal record (message ID, chat JID, message time, removal
     time and path) remains in messages.db and operator exports, with one INFO
