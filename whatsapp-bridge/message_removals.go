@@ -30,10 +30,31 @@ type removalChatAudit struct {
 
 type removalAudit struct{ chats map[string]*removalChatAudit }
 
+// Optional context instrumentation counts the helper's actual SQL operations
+// in work-bound tests without adding a timing assumption or shared state.
+type removalStatementCounterKey struct{}
+
+type removalSQL struct {
+	tx *sql.Tx
+	statements *atomic.Int64
+}
+
+func (q removalSQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if q.statements != nil { q.statements.Add(1) }
+	return q.tx.ExecContext(ctx, query, args...)
+}
+
+func (q removalSQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if q.statements != nil { q.statements.Add(1) }
+	return q.tx.QueryContext(ctx, query, args...)
+}
+
 // recordMessageRemoval copies metadata and deletes exactly the same selection.
 // Callers own the transaction and publish the audit only after a successful commit.
 // Predicates are internal SQL; all caller values must be bound in args.
 func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, path, predicate string, args ...any) (int64, error) {
+	statements, _ := ctx.Value(removalStatementCounterKey{}).(*atomic.Int64)
+	queries := removalSQL{tx: tx, statements: statements}
 	index := -1
 	for i, candidate := range removalPaths() {
 		if path == candidate {
@@ -47,12 +68,12 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	// The audit write reserves the writer before reads, avoiding a deferred
 	// read transaction upgrade after another connection commits.
 
-	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...) //nolint:gosec // Same internal predicate as DELETE; values bound.
+	_, err := queries.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...)
 	if err != nil {
 		return 0, err
 	}
 	// Drain both bounded metadata cursors before deleting on this transaction.
-	rows, err := tx.QueryContext(ctx, `SELECT chat_jid, COUNT(*) FROM messages WHERE `+predicate+` GROUP BY chat_jid`, args...) //nolint:gosec // Internal predicates only; values bound.
+	rows, err := queries.QueryContext(ctx, `SELECT chat_jid, COUNT(*) FROM messages WHERE `+predicate+` GROUP BY chat_jid`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -78,7 +99,7 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	}
 	// The SDK logger interface exposes no enabled-level probe. Collect at most
 	// 20 IDs for the whole selection, independent of the number of deleted rows.
-	rows, err = tx.QueryContext(ctx, `SELECT chat_jid, id FROM messages WHERE `+predicate+` LIMIT 20`, args...) //nolint:gosec // Internal predicates only; values bound.
+	rows, err = queries.QueryContext(ctx, `SELECT chat_jid, id FROM messages WHERE `+predicate+` LIMIT 20`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -96,7 +117,7 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	if err != nil {
 		return 0, err
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...) //nolint:gosec // Internal predicates only; values bound.
+	result, err := queries.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...)
 	if err != nil {
 		return 0, err
 	}

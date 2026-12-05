@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -141,7 +142,7 @@ func TestRemovalSummariesPerChat(t *testing.T) {
 	}
 }
 
-func TestLargeRemovalCleanupBudget(t *testing.T) {
+func TestLargeRemovalCleanupWorkBound(t *testing.T) {
 	for _, path := range []string{"chat_delete", "delete_for_me"} {
 		t.Run(path, func(t *testing.T) {
 			store := newTestMessageStore(t)
@@ -173,9 +174,8 @@ func TestLargeRemovalCleanupBudget(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), chatDeleteCleanupBudget)
-			defer cancel()
-			started := time.Now()
+			var statements atomic.Int64
+			ctx := context.WithValue(context.Background(), removalStatementCounterKey{}, &statements)
 			var n int64
 			var err error
 			if path == "chat_delete" {
@@ -186,8 +186,8 @@ func TestLargeRemovalCleanupBudget(t *testing.T) {
 			if err != nil || n != 4000 {
 				t.Fatalf("removed=%d error=%v", n, err)
 			}
-			if elapsed := time.Since(started); elapsed >= chatDeleteCleanupBudget/2 {
-				t.Fatalf("cleanup used %v of %v budget", elapsed, chatDeleteCleanupBudget)
+			if count := statements.Load(); count > 100 || count == 0 {
+				t.Fatalf("audited SQL statements=%d, want 1..100 for 4000 rows", count)
 			}
 			var tombstones int
 			if err := store.db.QueryRow(`SELECT COUNT(*) FROM message_removals`).Scan(&tombstones); err != nil || tombstones != 4000 {
