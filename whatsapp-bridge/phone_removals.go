@@ -143,10 +143,9 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now()) {
 		return
 	}
-	b.Log.Infof("Phone removal: kind=%s chat=%s", kind, chat)
-	if id != "" {
-		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s", kind, chat, id)
-	}
+	if kind=="delete_for_me" {
+	 b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s",kind,chat,id)
+	} else {b.Log.Infof("Phone removal: kind=%s chat=%s",kind,chat)}
 	if b.metrics != nil {
 		switch kind {
 		case "delete_for_me":

@@ -38,7 +38,8 @@ func TestPhoneRemovalsObserveOnly(t *testing.T) {
 				}
 			}
 			text := log.String()
-			if strings.Count(text, "[INFO]") != 1 || !strings.Contains(text, "kind="+kind+" chat="+chat.String()) || strings.Contains(text, "private text") {
+			wantInfo:=1;if kind=="delete_for_me" {wantInfo=0}
+ if strings.Count(text, "[INFO]") != wantInfo || !strings.Contains(text, "kind="+kind+" chat="+chat.String()) || strings.Contains(text, "private text") {
 				t.Fatal(text)
 			}
 			for _, line := range strings.Split(text, "\n") {
@@ -88,7 +89,8 @@ func TestPhoneRemovalOwnPatchEcho(t *testing.T) {
 				t.Fatal(log.String())
 			}
 			b.recordPhoneRemoval(kind, chat, id, false)
-			if strings.Count(log.String(), "[INFO]") != 1 || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 1 {
+			wantInfo:=1;if kind=="delete_for_me" {wantInfo=0}
+ if strings.Count(log.String(), "[INFO]") != wantInfo || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 1 {
 				t.Fatal(log.String())
 			}
 		})
@@ -204,4 +206,13 @@ func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
 	if log.String() != "" || b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneDeleteChat.Load()+b.metrics.phoneClearChat.Load() != 0 {
 		t.Fatal("empty chat produced an observation", log.String())
 	}
+}
+
+func TestBulkPhoneDeleteForMeUsesDebugOnly(t *testing.T) {
+	log:= &recordingLogger{}
+	b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),log)
+	chat:=types.NewJID("222",types.DefaultUserServer)
+	for i:=range 300 {b.handleEvent(&events.DeleteForMe{ChatJID:chat,MessageID:fmt.Sprintf("DELETE-%d",i)},nil)}
+	if strings.Contains(log.String(),"[INFO]") || strings.Count(log.String(),"[DEBUG]")!=300 || b.metrics.phoneDeleteForMe.Load()!=300 {t.Fatal("bulk removal log/counter mismatch")}
+	if !strings.Contains(log.String(),"message_id=DELETE-299") {t.Fatal("debug line missing message ID")}
 }

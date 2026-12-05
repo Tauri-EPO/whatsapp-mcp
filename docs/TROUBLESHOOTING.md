@@ -123,8 +123,9 @@ mapping is unverified. Live arrival routing through `resolveLIDChat` is
 separate and does not use this startup guard.
 
 Deleting a message, deleting a chat or clearing a chat on the phone **retains
-archive rows**. Each observed action produces a content-free INFO log and
-increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
+archive rows**. Chat deletion and clearing each produce a content-free INFO
+log; individual delete-for-me events produce one DEBUG line including the
+message ID, so a bulk deletion does not flood INFO. Every observed event increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
 are ignored. Echoes of this bridge's accepted or uncertain deletion patches are suppressed
