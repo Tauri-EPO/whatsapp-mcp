@@ -277,21 +277,26 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 				if found == nil {
 					continue
 				}
-				if !result.DryRun && found.Remove() != nil {
+				bytes := found.bytes()
+				var removeErr error
+				if !result.DryRun {
+					bytes, removeErr = found.Remove()
+				}
+				result.FreedBytes += bytes
+				if removeErr != nil {
 					result.Failed++
 					found.Close()
 					continue
 				}
 				result.Files++
-				result.FreedBytes += found.info.Size()
 				found.Close()
 			}
 			return true
 		}
 		res := purgeOneUsing(b.StoreRoot, row, result.DryRun, finder)
+		result.FreedBytes += res.Bytes
 		if res.Purged {
 			result.Files++
-			result.FreedBytes += res.Bytes
 		} else if res.Reason != purgeReasonNotCached {
 			result.Failed++
 		}
@@ -313,12 +318,17 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 			if !req.IncludeOrphans {
 				return
 			}
-			if !result.DryRun && file.Remove() != nil {
+			bytes := file.bytes()
+			var removeErr error
+			if !result.DryRun {
+				bytes, removeErr = file.Remove()
+			}
+			result.FreedBytes += bytes
+			if removeErr != nil {
 				result.Failed++
 				return
 			}
 			result.Files++
-			result.FreedBytes += file.info.Size()
 		})
 	}
 	if !result.DryRun {

@@ -303,13 +303,9 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 			if err != nil || found == nil {
 				continue
 			}
-			size := found.info.Size()
-			if size < 0 {
-				found.Close()
-				continue
-			}
-			bytes := uint64(size)
-			if found.Remove() == nil {
+			size, _ := found.Remove()
+			if size > 0 {
+				bytes := uint64(size)
 				used -= min(used, bytes)
 				freed += bytes
 				b.metrics.recordMediaEviction(file.kind, bytes)

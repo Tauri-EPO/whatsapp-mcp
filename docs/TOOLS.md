@@ -2506,7 +2506,9 @@ Returns `total` (`files`, `bytes`, `cached_files`, `cached_bytes`,
 hash add up to), `by_chat` (with `distinct_files`, `cached_files`,
 `cached_bytes` from the directory on disk) and `by_type`. `bridge_status(detail=true)`
 reports physical store/cache totals (`store_bytes`, `media_bytes`, `media_files`),
-including extra physical copies; inventory and quota prefer one logical copy.
+including extra physical copies, as does the instance quota; inventory prefers
+one logical copy. Purge reports the bytes removed from all owned copies while
+`purged_files` counts messages.
 
 ### `annotate_media` / `get_media_notes` / `search_media_notes`
 

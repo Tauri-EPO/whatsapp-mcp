@@ -287,15 +287,16 @@ func purgeOneUsing(root *os.Root, row mediaRow, dryRun bool, finder *cachedMedia
 		return res
 	}
 	defer found.Close()
-	res.Bytes = found.info.Size()
+	res.Bytes = found.bytes()
 	res.File = found.name
 	if dryRun {
 		res.Purged = true
 		return res
 	}
-	if err := found.Remove(); err != nil {
+	var err error
+	res.Bytes, err = found.Remove()
+	if err != nil {
 		res.Reason = "remove failed: " + err.Error()
-		res.Bytes = 0
 		return res
 	}
 	res.Purged = true
@@ -510,9 +511,9 @@ func (b *Bridge) handleMediaPurge() http.HandlerFunc {
 			return
 		}
 		for _, res := range deleted {
+			resp.PurgedBytes += res.Bytes
 			if res.Purged {
 				resp.PurgedFiles++
-				resp.PurgedBytes += res.Bytes
 			} else if !dryRun {
 				resp.Failed++ // the probe saw the file, so the removal is what failed
 			}

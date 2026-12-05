@@ -108,14 +108,28 @@ func (c *cachedMedia) Close() {
 // Remove deletes the file through the directory handle it was found in, so a
 // chat directory swapped for a link after the lookup cannot send the delete
 // somewhere else.
-func (c *cachedMedia) Remove() error {
-	err := c.dir.Remove(c.name)
+func (c *cachedMedia) bytes() int64 {
+	size := c.info.Size()
 	for _, copy := range c.copies {
-		if copyErr := copy.Remove(); copyErr != nil && !errors.Is(copyErr, fs.ErrNotExist) {
+		size += copy.bytes()
+	}
+	return size
+}
+
+func (c *cachedMedia) Remove() (int64, error) {
+	var removed int64
+	err := c.dir.Remove(c.name)
+	if err == nil {
+		removed = c.info.Size()
+	}
+	for _, copy := range c.copies {
+		bytes, copyErr := copy.Remove()
+		removed += bytes
+		if copyErr != nil && !errors.Is(copyErr, fs.ErrNotExist) {
 			err = errors.Join(err, copyErr)
 		}
 	}
-	return err
+	return removed, err
 }
 
 // findCachedMedia returns the first of names that is cached in chatDir. Nothing

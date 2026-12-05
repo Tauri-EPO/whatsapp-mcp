@@ -156,7 +156,7 @@ func TestMigratedCachePurgeAndDuplicates(t *testing.T) {
 					body = `{"chat_jid":"222@s.whatsapp.net","dry_run":false}`
 				}
 				code, result := purgeCall(t, b, body)
-				if code != 200 || result.PurgedFiles != 1 || fileExists(legacy) || fileExists(phone) {
+				if code != 200 || result.PurgedFiles != 1 || result.PurgedBytes != wantBytes || fileExists(legacy) || fileExists(phone) {
 					t.Fatal(code, result)
 				}
 			})
@@ -216,6 +216,56 @@ func TestLegacyCacheAccountingWalkBounded(t *testing.T) {
 	release()
 	if err != nil {
 		t.Fatal("plain quota admission consulted the database", err)
+	}
+}
+
+func TestMigratedCacheDuplicateRemovalBytes(t *testing.T) {
+	for _, action := range []string{"operator", "eviction", "vanished_copy"} {
+		t.Run(action, func(t *testing.T) {
+			b, row, legacyFile := migratedCacheFixture(t)
+			phoneFile := filepath.Join(phoneCacheChat, filepath.Base(legacyFile))
+			if err := b.StoreRoot.MkdirAll(phoneCacheChat, storeDirMode); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeMediaFile(b.StoreRoot, phoneFile, func(f *os.File) error { _, err := f.Write([]byte("phone")); return err }); err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "operator":
+				for _, dry := range []bool{true, false} {
+					result, err := b.purgeOperatorMedia(t.Context(), operatorMediaPurge{Type: "image", Chat: phoneCacheChat, DryRun: &dry})
+					if err != nil || result.Files != 1 || result.FreedBytes != 17 || result.Failed != 0 {
+						t.Fatal(dry, result, err)
+					}
+				}
+			case "eviction":
+				b.MediaQuotaBytes, b.MediaEvictTypes = 17, []string{"image"}
+				_, release, err := b.acquireMediaQuota(t.Context(), 1)
+				release()
+				if err != nil || b.metrics.mediaEvicted["image"] != 17 {
+					t.Fatal(b.metrics.mediaEvicted, err)
+				}
+			case "vanished_copy":
+				legacy, err := b.Store.mediaCacheLegacy(t.Context(), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, err := legacy.find(b.StoreRoot, phoneCacheChat, mediaFileNames(row.MediaType, row.Timestamp, row.ID, row.Filename))
+				if err != nil || found == nil {
+					t.Fatal(found, err)
+				}
+				defer found.Close()
+				if err := b.StoreRoot.Remove(filepath.Join(legacyCacheChat, filepath.Base(legacyFile))); err != nil {
+					t.Fatal(err)
+				}
+				if bytes, err := found.Remove(); err != nil || bytes != 5 {
+					t.Fatal("counted bytes of an already absent copy", bytes, err)
+				}
+			}
+			if fileExists(legacyFile) || fileExists(storePath(phoneFile)) {
+				t.Fatal("duplicate survived removal")
+			}
+		})
 	}
 }
 
