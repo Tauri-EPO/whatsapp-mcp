@@ -92,6 +92,7 @@ func NewMessageStore() (*MessageStore, error) {
 			file_enc_sha256 BLOB,
 			file_length INTEGER,
 			deleted_at TIMESTAMP,
+			phone_deleted_at TIMESTAMP,
 			PRIMARY KEY (id, chat_jid),
 			FOREIGN KEY (chat_jid) REFERENCES chats(jid)
 		);
@@ -221,6 +222,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "deleted_at", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("failed to ensure messages.deleted_at column: %w", err)
 	}
+	if err := ensureColumn(db, "messages", "phone_deleted_at", "TIMESTAMP"); err != nil {
+		return fmt.Errorf("failed to ensure messages.phone_deleted_at column: %w", err)
+	}
 	// Only revoked messages carry deleted_at, so this partial index holds a
 	// handful of rows; it keeps the startup timestamp probe (store_time.go) off
 	// the messages table. It lives here rather than with the other indexes
@@ -307,6 +311,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	}
 	if _, err := db.Exec(messageRemovalsSchema); err != nil {
 		return fmt.Errorf("ensure message_removals: %w", err)
+	}
+	if err := ensurePendingPhoneRemovals(db); err != nil {
+		return fmt.Errorf("ensure pending phone removals: %w", err)
 	}
 	if _, err := db.Exec(messageReceiptsSchema); err != nil {
 		return fmt.Errorf("failed to ensure message_receipts table: %w", err)

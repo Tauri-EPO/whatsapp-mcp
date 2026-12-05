@@ -262,7 +262,11 @@ func writeAppStateResult(w http.ResponseWriter, err error, payload map[string]an
 				writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; safe to retry after reconnection")
 				return
 			}
-			writeErrorCode(w, 408, "bridge_unavailable", action+" request expired waiting for writer; nothing sent; safe to retry")
+			if errors.Is(notSent, context.Canceled) || errors.Is(notSent, context.DeadlineExceeded) {
+				writeErrorCode(w, 408, "bridge_unavailable", action+" request expired waiting for writer; nothing sent; safe to retry")
+			} else {
+				writeErrorCode(w, 503, "bridge_unavailable", action+" was not applied; nothing sent; safe to retry after resolving the bridge error: "+notSent.Error())
+			}
 			return
 		}
 		if appStateAccepted(err) {

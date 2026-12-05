@@ -22,6 +22,7 @@ import (
 // storedMessage names one archive snapshot, including its two distinct hashes.
 // Empty Mentions preserves an existing value; media and location remain atomic.
 type storedMessage struct {
+	PhoneDeletedAt                      *time.Time // archive-owned copy metadata; nil on live/history ingress
 	ID, ChatJID, Sender, Content        string
 	Timestamp                           time.Time
 	IsFromMe                            bool
@@ -84,8 +85,8 @@ const validPresentationSQL = `(CASE
 // A text write does not turn a reaction/poll pointer into a text row: blank
 // media_type/filename keep their old values. Such a conversion needs an UPDATE.
 const insertMessageSQL = `INSERT INTO messages
-		(id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id, direct_path, media_presentation, location, media_retry_chat, media_retry_sender, mentions, forwarding_score)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)
+		(id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id, direct_path, media_presentation, location, media_retry_chat, media_retry_sender, mentions, forwarding_score, phone_deleted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
 			sender = excluded.sender,
 			-- Keep a namespace the row already has only while the user part it
@@ -399,7 +400,7 @@ func messageArgs(m storedMessage) []any {
 	sender, server := splitSenderJID(m.Sender)
 	return []any{m.ID, m.ChatJID, sender, server, m.Content, dbTime(m.Timestamp), m.IsFromMe,
 		m.MediaType, m.Filename, m.URL, m.MediaKey, m.FileSHA256, m.FileEncSHA256, length, quote,
-		path, m.Media.presentation.forFile(m.MediaType, m.FileSHA256).column(), m.Media.location.column(), m.Media.retryChat, retrySender, mentions, m.ForwardingScore,
+		path, m.Media.presentation.forFile(m.MediaType, m.FileSHA256).column(), m.Media.location.column(), m.Media.retryChat, retrySender, mentions, m.ForwardingScore, m.PhoneDeletedAt,
 		sql.Named("complete_media", mediaComplete(m.ChatJID, m.URL, m.Media.directPath, m.MediaKey, m.FileSHA256, m.FileEncSHA256)),
 		sql.Named("history_replay", m.HistoryReplay)}
 }

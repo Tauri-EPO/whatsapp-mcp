@@ -155,13 +155,14 @@ var sqliteURIPathEscaper = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23
 // form the cgo driver used ("2006-01-02 15:04:05.999999999-07:00"), so
 // existing stores and the MCP server's parser see no difference.
 const (
-	sqliteTimeFormat    = "_time_format=sqlite"
-	sqliteWriterOptions = "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&" + sqliteTimeFormat
+	sqliteBusyTimeoutMillis = "5000"
+	sqliteTimeFormat        = "_time_format=sqlite"
+	sqliteWriterOptions     = "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(" + sqliteBusyTimeoutMillis + ")&" + sqliteTimeFormat
 	// Every messages.db transaction writes (batches, rosters and migrations).
 	// Acquire its WAL writer before FTS can turn a deferred read into BUSY.
 	messagesWriterOptions = sqliteWriterOptions + "&_txlock=immediate"
 	sessionWriterOptions  = sqliteWriterOptions + "&_pragma=secure_delete(1)"
-	sqliteReadOnlyOptions = "mode=ro&_pragma=busy_timeout(5000)&" + sqliteTimeFormat
+	sqliteReadOnlyOptions = "mode=ro&_pragma=busy_timeout(" + sqliteBusyTimeoutMillis + ")&" + sqliteTimeFormat
 )
 
 // Connection-pool bounds for every handle the bridge opens (issue #471).

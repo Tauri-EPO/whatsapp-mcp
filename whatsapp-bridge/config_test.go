@@ -225,6 +225,48 @@ func TestStartupListenerFailureReleasesStore(t *testing.T) {
 	}
 }
 
+func TestStartupPhoneRemovalClearFailureReleasesStore(t *testing.T) {
+	t.Setenv(storeDirEnv, t.TempDir())
+	t.Setenv("WHATSAPP_BRIDGE_TOKEN", "fake-startup-token-0123456789")
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := dbTime(time.Now())
+	_, err = ms.db.Exec(`INSERT INTO pending_phone_removals(kind,chat_jid,message_id,is_from_me,bound,observed_at,full_sync,origin)
+ VALUES ('clear_chat','222@s.whatsapp.net','',0,?,?,0,'phone');
+ CREATE TRIGGER refuse_phone_clear BEFORE DELETE ON pending_phone_removals BEGIN SELECT RAISE(FAIL,'fake clear failure'); END`, at, at)
+	if closeErr := ms.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	cfg, err := parseBridgeConfig(func(name string) string {
+		if name == "WHATSAPP_MEDIA_ROOTS" {
+			return storeDir()
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, output := captureStartupOutput(t, func() int { return runBridge(cfg) })
+	if exit != 1 || !strings.Contains(output, "Phone removal account cleanup failed; client installation refused") {
+		t.Fatalf("startup did not return its clear failure: exit=%d output=%s", exit, output)
+	}
+	lock, err := acquireInstanceLock(instanceLockPath())
+	if err != nil {
+		t.Fatalf("startup kept the store lock: %v", err)
+	}
+	defer lock.Release()
+	ms, err = NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ms.Close() }()
+	if _, err := ms.db.Exec("DROP TRIGGER refuse_phone_clear"); err != nil {
+		t.Fatal("store was not reusable after startup cleanup", err)
+	}
+}
+
 func captureStartupOutput(t *testing.T, start func() int) (int, string) {
 	t.Helper()
 	previousOutput, previousLog := os.Stdout, bridgeLog
