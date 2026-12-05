@@ -6426,6 +6426,9 @@ def _coverage_removed(
     )
     cur.execute("DELETE FROM temp.coverage_removal_aliases")
     cur.executemany("INSERT INTO temp.coverage_removal_aliases VALUES (?, ?)", identities.canonical.items())
+    # TEMP rows survive commit; release the implicit write transaction before
+    # archive reads and potentially slow audio lookups can pin a WAL snapshot.
+    cur.connection.commit()
     cur.execute(
         f"""WITH aliases AS (SELECT jid, canonical FROM temp.coverage_removal_aliases),
         scoped AS (SELECT * FROM

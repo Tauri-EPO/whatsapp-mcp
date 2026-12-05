@@ -807,6 +807,23 @@ def test_removal_temp_aliases_on_read_only_connection(identity_archive):
         conn.close()
 
 
+@pytest.mark.parametrize("by_chat", [False, True])
+def test_removal_block_releases_temp_transaction(removals, monkeypatch, by_chat):
+    remove = whatsapp._coverage_removed
+    checked_calls = []
+
+    def checked(cur, *args, **kwargs):
+        result = remove(cur, *args, **kwargs)
+        assert not cur.connection.in_transaction
+        assert cur.execute("SELECT COUNT(*) FROM temp.coverage_removal_aliases").fetchone()[0] > 0
+        checked_calls.append(True)
+        return result
+
+    monkeypatch.setattr(whatsapp, "_coverage_removed", checked)
+    whatsapp.coverage(by_chat=by_chat)
+    assert checked_calls == [True]
+
+
 def test_removal_coverage_needs_no_json_functions(identity_archive, monkeypatch):
     statements = []
     connect = whatsapp._connect_messages_db
