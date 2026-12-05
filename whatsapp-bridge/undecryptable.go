@@ -199,7 +199,7 @@ func (r *undecryptableReader) matching(key undecryptableMessageKey) []undecrypta
 func (r *undecryptableReader) original(key undecryptableMessageKey, incoming time.Time) time.Time {
 	for _, entry := range r.matching(key) {
 		if !entry.timestamp.IsZero() && entry.timestamp.Before(incoming) {
-			incoming = entry.timestamp
+			incoming = entry.timestamp.Local()
 		}
 	}
 	return incoming

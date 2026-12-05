@@ -113,6 +113,12 @@ func TestUndecryptableRecoveredRows(t *testing.T) {
 					if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
 						t.Fatal("recovered chat activity", raw, err)
 					}
+					if media {
+						var filename string
+						if err := b.Store.db.QueryRow(`SELECT filename FROM messages WHERE id=? AND chat_jid=?`, info.ID, phone.String()).Scan(&filename); err != nil || filename != mediaFileName(kind, stamp, info.ID, "") {
+							t.Fatal("persisted cache name differs from local file name", filename, err)
+						}
+					}
 					b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 					if unreadableCount(t, b.Store) != 0 {
 						t.Fatal("late failure shadowed real row")
