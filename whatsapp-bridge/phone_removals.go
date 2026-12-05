@@ -164,9 +164,10 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 		b.ownRemovals[key] = entry
 	}
 	if uncertain {
-		b.Log.Debugf("Phone removal may be the bridge's own: kind=%s chat=%s", key.kind, key.chat)
+		chat, _ := types.ParseJID(key.chat)
+		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain")
 	}
-	return !uncertain
+	return true // accepted echoes are suppressed; uncertain observations are published above
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
@@ -203,10 +204,11 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 	// removal was observed even though its origin cannot be proved.
 	if !appStateAccepted(sendErr) && observed {
 		chat, _ := types.ParseJID(key.chat)
+		origin := "phone"
 		if !appStateDefinitelyNotApplied(sendErr) {
-			b.Log.Debugf("Phone removal may be the bridge's own: kind=%s chat=%s", key.kind, key.chat)
+			origin = "uncertain"
 		}
-		b.logPhoneRemoval(key.kind, chat, key.id)
+		b.logPhoneRemoval(key.kind, chat, key.id, origin)
 	}
 }
 
@@ -229,14 +231,14 @@ func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, full
 	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
 		return
 	}
-	b.logPhoneRemoval(kind, chat, id)
+	b.logPhoneRemoval(kind, chat, id, "phone")
 }
 
-func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id string) {
+func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string) {
 	if kind == "delete_for_me" {
-		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s", kind, chat, id)
+		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
 	} else {
-		b.Log.Infof("Phone removal: kind=%s chat=%s", kind, chat)
+		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s", kind, chat, origin)
 	}
 	if b.metrics != nil {
 		switch kind {

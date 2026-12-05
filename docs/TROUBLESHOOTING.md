@@ -202,8 +202,9 @@ patch, including repeated deletions with the same key. The cache holds at most
 expectations each have their own 24-hour deadline, with at most eight per key;
 later sends never extend earlier deadlines. A live echo consumes the oldest
 unexpired expectation. Unknown outcomes expire after one hour.
-A matching event after an unknown outcome is logged and counted as a removal,
-with a DEBUG note that it may be the bridge's own: its origin cannot be proved.
+A matching event after an unknown outcome is logged and counted as a removal
+with `origin=uncertain` on the log line: it may be the bridge's own deletion.
+Other observed removals carry `origin=phone`. The counter has no origin label.
 An SDK
 disconnection returned by SendAppState is an unknown outcome, not proof of
 rejection. A disconnected check inside the writer immediately before the SDK

@@ -27,8 +27,8 @@ func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
 	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "outcome is unknown") || strings.Contains(rec.Body.String(), "safe to retry") {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
-	if b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(30*time.Minute), false) {
-		t.Fatal("uncertain disconnect silently suppressed an observation")
+	if !b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(30*time.Minute), false) || b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("uncertain disconnect observation not published")
 	}
 }
 
@@ -59,7 +59,7 @@ func TestOwnRemovalMultipleEchoesAndUncertainObservation(t *testing.T) {
 			if b.metrics.phoneDeleteChat.Load() != want || strings.Count(log.String(), "[INFO]") != int(want) {
 				t.Fatal(log.String(), b.metrics.phoneDeleteChat.Load())
 			}
-			if uncertain && !strings.Contains(log.String(), "may be the bridge's own") {
+			if uncertain && !strings.Contains(log.String(), "origin=uncertain") {
 				t.Fatal("missing uncertainty note", log.String())
 			}
 			b.recordPhoneRemoval("delete_chat", chat, "", false)
@@ -371,6 +371,13 @@ func TestPhoneRemovalUnknownOutcomeReconcilesObservation(t *testing.T) {
 			want := int64(1) // both an in-flight and a later uncertain observation count
 			if b.metrics.phoneDeleteChat.Load() != want || int64(strings.Count(log.String(), "[INFO]")) != want {
 				t.Fatal("deferred observation lost or counted twice", log.String())
+			}
+			if strings.Count(log.String(), "origin=uncertain") != 1 || strings.Contains(log.String(), "[DEBUG]") {
+				t.Fatal("uncertainty absent from the INFO line or logged twice", log.String())
+			}
+			b.recordPhoneRemoval("delete_chat", chat, "", false)
+			if strings.Count(log.String(), "origin=phone") != 1 || b.metrics.phoneDeleteChat.Load() != 2 {
+				t.Fatal("ordinary phone origin missing", log.String())
 			}
 			if early && b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, time.Now(), false) {
 				t.Fatal("observed uncertain key retained")
