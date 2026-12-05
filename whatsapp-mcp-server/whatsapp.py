@@ -6981,10 +6981,11 @@ def _coverage_hint(scope: dict[str, Any], audio: dict[str, int], removed: dict[s
         "Only local_delete removals may return through request_history; chat_delete and delete_for_me "
         "mirror deletion WhatsApp already accepted, so the phone no longer has those messages. "
         if removed["messages"]
-        else "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
+        else ""
     )
     return (
         "Gaps cover every chat in scope: no rows currently between 'from' and 'to'. "
+        "Gaps may reflect downtime or history never synced, rather than everyone going quiet. "
         f"{explanation}{middle} Call "
         "coverage(by_chat=True) for the queue of chats to backfill with request_history(chat_jid); it cannot fill "
         f"a period the phone itself no longer has.{backlog}"
