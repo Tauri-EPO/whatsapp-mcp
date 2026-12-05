@@ -5,6 +5,7 @@ import (
 "database/sql"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,4 +282,43 @@ func TestUndecryptableDuplicateDoesNotAdvanceChat(t *testing.T) {
 	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
 	var raw any
 	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+}
+
+func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
+	for _, refusal := range []string{"offline","tokens","expired"} {
+		t.Run(refusal,func(t *testing.T) {
+			b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+			var connected atomic.Bool; connected.Store(refusal != "offline")
+			b.Connected = connected.Load
+			b.UndecryptableDelay = -time.Second
+			waiting := make(chan struct{},1); resume := make(chan struct{})
+			b.undecryptableWait = func(ctx context.Context,_ time.Duration,_ <-chan struct{}) bool { select { case waiting<-struct{}{}: case <-ctx.Done():return false }; select { case <-resume:return true; case <-ctx.Done():return false } }
+			sent := make(chan struct{},1)
+			b.UnavailableRequest = func(context.Context,types.MessageInfo) error { sent<-struct{}{}; return nil }
+			b.undecryptableRequests.refilled = time.Now()
+			phone := types.NewJID("5511999999999",types.DefaultUserServer)
+			info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:phone},ID:"queued",Timestamp:time.Now()}
+			b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+			select { case <-waiting: case <-time.After(5*time.Second):t.Fatal("worker did not reach wait") }
+			r := &b.undecryptableRequests
+			r.mu.Lock()
+			if len(r.jobs)!=1 { t.Error("refused job lost") }
+			for key,job := range r.jobs { job.ready=time.Now().Add(-time.Second); if refusal=="expired" { job.expires=time.Now().Add(-time.Second) }; r.jobs[key]=job }
+			r.tokens=5; r.refilled=time.Now(); r.mu.Unlock()
+			connected.Store(true)
+			resume<-struct{}{}
+			select { case <-waiting: case <-time.After(5*time.Second):t.Fatal("worker did not settle") }
+			if refusal=="expired" { select { case <-sent:t.Fatal("expired request sent"); default: } } else { select { case <-sent: default:t.Fatal("refused request never resumed") } }
+			r.mu.Lock(); remaining:=len(r.jobs); r.mu.Unlock()
+			if remaining!=0 { t.Fatal("settled job retained") }
+		})
+	}
+}
+
+func TestUndecryptableQueueCapacityDrop(t *testing.T) {
+	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	r := &b.undecryptableRequests; r.seen=map[string]time.Time{}
+	for i:= range undecryptableRequestCapacity { r.seen[fmt.Sprint(i)]=time.Now().Add(time.Hour) }
+	b.queueUndecryptableRequest(types.MessageInfo{ID:"overflow"},"5511999999999@s.whatsapp.net")
+	if b.metrics.undecryptableRequests[3].Load()!=1 || len(r.jobs)!=0 || r.running { t.Fatal("capacity drop not bounded and counted") }
 }

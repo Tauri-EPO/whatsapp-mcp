@@ -29,8 +29,17 @@ type undecryptableRequests struct {
 	stopped  bool
 	wait     sync.WaitGroup
 	seen     map[string]time.Time
+	jobs     map[string]undecryptableRequest
+	wake     chan struct{}
+	running  bool
 	tokens   float64
 	refilled time.Time
+}
+
+type undecryptableRequest struct {
+	info types.MessageInfo
+	chat string
+	ready, expires time.Time
 }
 
 const (
@@ -102,39 +111,72 @@ func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) 
 		}
 	}
 	key := chat + "\x00" + info.ID
-	if _, exists := r.seen[key]; exists || len(r.seen) >= undecryptableRequestCapacity {
+	if _, exists := r.seen[key]; exists {
+		return
+	}
+	if len(r.seen) >= undecryptableRequestCapacity {
+		b.metrics.undecryptableRequests[3].Add(1)
 		return
 	}
 	if r.seen == nil {
 		r.seen = make(map[string]time.Time)
 	}
-	r.seen[key] = now.Add(time.Hour)
+	r.seen[key] = now.Add(4*time.Hour)
 	delay := b.UndecryptableDelay
 	if delay == 0 {
 		delay = 30 * time.Second
 	}
-	r.wait.Add(1)
-	go func() {
-		defer r.wait.Done()
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-b.ctx.Done():
-			return
-		case <-timer.C:
-		}
-		b.requestUndecryptable(info, chat)
-	}()
+	if r.jobs == nil { r.jobs = make(map[string]undecryptableRequest); r.wake = make(chan struct{},1) }
+	r.jobs[key] = undecryptableRequest{info:info, chat:chat, ready:now.Add(delay), expires:r.seen[key]}
+	if !r.running { r.running = true; r.wait.Add(1); go b.undecryptableRequestLoop() }
+	select { case r.wake <- struct{}{}: default: }
 }
 
-func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
+// A single lifecycle-owned worker retains offline/throttled jobs for four hours.
+// At most one timer and one phone request exist, independent of queue length.
+func (b *Bridge) undecryptableRequestLoop() {
+	r := &b.undecryptableRequests
+	defer r.wait.Done()
+	for {
+		if b.ctx.Err() != nil { return }
+		now := time.Now()
+		delay := 30*time.Second
+		r.mu.Lock()
+		var key string; var job undecryptableRequest
+		for k, candidate := range r.jobs {
+			if !candidate.expires.After(now) { delete(r.jobs,k); continue }
+			if !candidate.ready.After(now) { key,job = k,candidate; break }
+			delay = min(delay,candidate.ready.Sub(now))
+		}
+		r.mu.Unlock()
+		if key != "" {
+			finished := b.requestUndecryptable(job.info,job.chat)
+			r.mu.Lock()
+			if finished { delete(r.jobs,key) } else { job.ready = time.Now().Add(30*time.Second); r.jobs[key] = job }
+			r.mu.Unlock()
+			continue
+		}
+		wait := b.undecryptableWait
+		if wait == nil { wait = waitUndecryptableQueue }
+		if !wait(b.ctx,delay,r.wake) { return }
+	}
+}
+
+func waitUndecryptableQueue(ctx context.Context, delay time.Duration, wake <-chan struct{}) bool {
+	timer := time.NewTimer(delay); defer timer.Stop()
+	select { case <-ctx.Done(): return false; case <-wake: return true; case <-timer.C: return true }
+}
+
+// true means the job is settled; false retains it until connectivity or tokens return.
+func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) bool {
 	canonical, err := types.ParseJID(chat)
 	if err != nil {
-		return
+		return true
 	}
-	if b.ctx.Err() != nil || !b.Connected() || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) || !b.isUndecryptable(chat, info.ID) {
-		return
+	if b.ctx.Err() != nil || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) || !b.isUndecryptable(chat, info.ID) {
+		return true
 	}
+	if !b.Connected() { return false }
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	now := time.Now()
@@ -151,7 +193,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
 	r.mu.Unlock()
 	if !allowed {
 		b.metrics.undecryptableRequests[2].Add(1)
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, 30*time.Second)
 	defer cancel()
@@ -168,6 +210,7 @@ func (b *Bridge) requestUndecryptable(info types.MessageInfo, chat string) {
 	} else {
 		b.metrics.undecryptableRequests[0].Add(1)
 	}
+	return true
 }
 
 // A decrypted control stanza is not an archive message: discard only its marker,
