@@ -197,6 +197,26 @@ func TestLargeRemovalCleanupWorkBound(t *testing.T) {
 	}
 }
 
+func TestRemovalDebugSamplePerChat(t *testing.T) {
+ store := newTestMessageStore(t)
+ chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
+ for _, chat := range chats { for i := range 30 { seedMessage(t, store, fmt.Sprintf("sample-%02d", i), chat, true) } }
+ rec := installRecordingLogger(t)
+ if _, err := store.deleteChatRows(context.Background(), chats, time.Now().Add(time.Hour), nil); err != nil { t.Fatal(err) }
+ for _, chat := range chats {
+  matched := false
+  for _, line := range strings.Split(rec.String(), "\n") {
+   if !strings.Contains(line, "[DEBUG]") || !strings.Contains(line, "chat="+chat+" ") { continue }
+   _, ids, ok := strings.Cut(line, "ids=")
+   if !ok || !strings.HasSuffix(ids, " +10 more") { t.Fatal(line) }
+   sample := strings.TrimSuffix(ids, " +10 more")
+   if len(strings.Split(sample, ",")) != 20 || sample == "" { t.Fatal(line) }
+   matched = true
+  }
+  if !matched { t.Fatal("missing chat sample", chat) }
+ }
+}
+
 func TestMessageRemovalUnknownTimestamp(t *testing.T) {
 	for _, path := range []string{"local_delete", "delete_for_me"} {
 		t.Run(path, func(t *testing.T) {

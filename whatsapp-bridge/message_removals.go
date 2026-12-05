@@ -97,26 +97,24 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	if expected == 0 {
 		return 0, nil
 	}
-	// The SDK logger interface exposes no enabled-level probe. Collect at most
-	// 20 IDs for the whole selection, independent of the number of deleted rows.
-	rows, err = queries.QueryContext(ctx, `SELECT chat_jid, id FROM messages WHERE `+predicate+` LIMIT 20`, args...)
-	if err != nil {
-		return 0, err
-	}
-	ids := map[string][]string{}
-	for rows.Next() {
-		var chat, id string
-		if err := rows.Scan(&chat, &id); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		ids[chat] = append(ids[chat], id)
-	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return 0, err
-	}
+ // The SDK logger has no enabled-level probe. Sample at most 20 IDs per
+ // chat over the whole operation, independently of the deleted row count.
+ ids := map[string][]string{}
+ for chat := range counts {
+  remaining := 20
+  if previous := audit.chats[chat]; previous != nil { remaining -= len(previous.ids) }
+  if remaining == 0 { continue }
+  sampleArgs := append(append([]any(nil), args...), chat, remaining)
+  rows, err = queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
+  if err != nil { return 0, err }
+  for rows.Next() {
+   var id string
+   if err := rows.Scan(&id); err != nil { _ = rows.Close(); return 0, err }
+   ids[chat] = append(ids[chat], id)
+  }
+  err = rows.Err(); _ = rows.Close(); if err != nil { return 0, err }
+ }
+
 	result, err := queries.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...)
 	if err != nil {
 		return 0, err
