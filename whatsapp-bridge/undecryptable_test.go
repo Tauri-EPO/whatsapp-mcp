@@ -160,7 +160,7 @@ func TestUndecryptableEmptyControlNeedsNoWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err = conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestUndecryptablePreparationHonorsBatchCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	done := make(chan error, 1)
@@ -656,7 +656,9 @@ func TestUndecryptableRecoveryPolicy(t *testing.T) {
 					b.UnavailableRequest = func(context.Context, types.MessageInfo) error { t.Fatal("policy-denied request sent"); return nil }
 					b.sessionReady = func() bool { return true }
 					job := undecryptableRequest{info: info, chat: chat.String()}
-					if !b.requestUndecryptable(&job) || !b.requestUndecryptable(&job) || b.metrics.undecryptableRequests[5].Load() != 1 {
+					first := b.requestUndecryptable(&job)
+					second := b.requestUndecryptable(&job)
+					if !first || !second || b.metrics.undecryptableRequests[5].Load() != 1 {
 						t.Fatal("policy did not settle once")
 					}
 				}
