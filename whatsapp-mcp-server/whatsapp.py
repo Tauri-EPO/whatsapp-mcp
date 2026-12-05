@@ -6462,11 +6462,12 @@ def _coverage_by_chat(
             canonical = {identities.get(member, member) for member in members}
             aliases_by_jid[jid] = [alias for alias, owner in identities.items() if owner in canonical]
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
-        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases)])
+        policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
+        removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])
         removal_counts = _coverage_removed(
             cur,
             removal_where,
-            [*window_params, *page_aliases],
+            [*window_params, *page_aliases, *policy_params],
             aliases=identities,
             chat_limit=None,
         )["by_chat"]

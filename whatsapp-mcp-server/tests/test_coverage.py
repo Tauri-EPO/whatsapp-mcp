@@ -660,11 +660,14 @@ def test_removal_restored_under_twin_without_chat_row(removals, reverse):
     assert whatsapp.coverage()["removed"]["messages"] == 2
 
 
-def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
+def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypatch):
     from tests.conftest import BOB_LID
 
     lid = f"{BOB_LID}@lid"
     with removals.messages() as conn:
+        conn.execute("DELETE FROM messages WHERE chat_jid=?", (BOB,))
+        conn.execute("INSERT INTO chats(jid) VALUES (?)", (lid,))
+        conn.executemany("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('live', ?, '2026-07-24')", [(BOB,), (lid,)])
         conn.execute(
             "INSERT INTO message_removals VALUES ('lid-only', ?, '2026-09-01', 'local_delete', '2026-07-25')", (lid,)
         )
@@ -672,7 +675,10 @@ def test_removal_item_phone_only_policy_counts_lid(removals, monkeypatch):
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
     rows = whatsapp.coverage(by_chat=True)["items"]
     assert len(rows) == 1
-    assert rows[0]["chat_jid"] == BOB and rows[0]["removed"] == 2
+    aggregate = whatsapp.coverage(chat_jid=BOB)
+    assert rows[0]["chat_jid"] == BOB
+    assert rows[0]["messages"] == aggregate["total_messages"] == 1
+    assert rows[0]["removed"] == aggregate["removed"]["messages"] == 1
 
 
 def test_removal_unknown_message_time(removals):
