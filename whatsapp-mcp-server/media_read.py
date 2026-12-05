@@ -684,11 +684,11 @@ class ResolvedMedia(NamedTuple):
 
 def _local_profile_path(chat_jid: str) -> str | None:
     """The cached profile photo, from the local store even when media is remote."""
-    location = media_inventory.lookup_cached_location(chat_jid, PROFILE_PICTURE_ID, refuse_unsafe=True)
-    if location is None:
+    # Profile photos are current contact state, not migrated message media.
+    name = media_inventory._lookup_cached_name(chat_jid, PROFILE_PICTURE_ID, refuse_unsafe=True)
+    if name is None:
         return None
-    physical, name = location
-    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(physical), name), [physical])
+    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(chat_jid), name), [chat_jid])
 
 
 def _resolve_profile_picture(

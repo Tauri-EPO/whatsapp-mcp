@@ -107,6 +107,19 @@ def test_filename_consumers_open_the_actual_legacy_file(migrated_cache):
     assert len(pending.candidates) == 1 and Path(pending.candidates[0].path).read_bytes().startswith(b"\x89PNG")
 
 
+def test_profile_picture_never_falls_back_to_legacy_contact(migrated_cache):
+    paired, cached = migrated_cache
+    name = "image_20260904_100000_profile-picture.jpg"
+    cached.rename(cached.with_name(name))
+    with pytest.raises(ToolError) as exc:
+        media_read.read_media(ALICE, "profile-picture")
+    assert exc.value.code == "not_found"
+    phone = paired.messages_db.parent / ALICE
+    phone.mkdir()
+    (phone / name).write_bytes(b"current phone photo")
+    assert media_read._local_profile_path(ALICE) == str(phone / name)
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 @pytest.mark.parametrize("both_phone_chats", [False, True])
 def test_recorded_phone_alternate_finds_actual_archive_spelling(migrated_cache, mixed, both_phone_chats):
