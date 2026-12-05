@@ -336,7 +336,7 @@ def _media_row(chat_jid: str, message_id: str) -> tuple[str, str | None, int | N
     return media_type, row[1], int(row[2]) if row[2] is not None else None, row[3] or None
 
 
-def _in_chat_dir(chat_jid: str, path: str, directories: list[str] | None = None) -> str:
+def _in_chat_dir(chat_jid: str, path: str) -> str:
     """``path`` resolved and proven to be in this chat's media directory.
 
     ``read_media`` never takes a path from the caller, but the one it works
@@ -347,23 +347,10 @@ def _in_chat_dir(chat_jid: str, path: str, directories: list[str] | None = None)
     "read this message's media" into "read the bridge's bearer token".
     """
     real = os.path.realpath(path)
-    for physical in directories if directories is not None else media_inventory.cache_directories(chat_jid):
-        directory = os.path.abspath(media_inventory.chat_media_dir(physical))
-        root = os.path.realpath(directory)
-        if os.path.realpath(os.path.dirname(path)) != root or not media_inventory._plain_component(
-            os.path.basename(path)
-        ):
-            continue
-        if not real.startswith(root + os.sep):
-            continue
-        try:
-            with media_inventory._cache_directory(physical):
-                if os.path.islink(path):
-                    break
-                return real
-        except OSError:
-            continue
-    raise ToolError("denied", "the media file resolves outside this chat's directory in the media store")
+    root = os.path.realpath(media_inventory.chat_media_dir(chat_jid))
+    if not real.startswith(root + os.sep):
+        raise ToolError("denied", "the media file resolves outside this chat's directory in the media store")
+    return real
 
 
 def cached_path(chat_jid: str, message_id: str) -> str | None:
@@ -375,11 +362,10 @@ def cached_path(chat_jid: str, message_id: str) -> str | None:
     """
     if media_remote.enabled():
         return media_remote.uri(chat_jid, message_id) if media_remote.lookup(chat_jid, message_id) else None
-    location = media_inventory.lookup_cached_location(chat_jid, message_id, refuse_unsafe=True)
-    if location is None:
+    name = media_inventory.lookup_cached_name(chat_jid, message_id, refuse_unsafe=True)
+    if name is None:
         return None
-    physical, name = location
-    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(physical), name), [physical])
+    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(chat_jid), name))
 
 
 def download_path(chat_jid: str, message_id: str) -> str:
@@ -684,11 +670,10 @@ class ResolvedMedia(NamedTuple):
 
 def _local_profile_path(chat_jid: str) -> str | None:
     """The cached profile photo, from the local store even when media is remote."""
-    # Profile photos are current contact state, not migrated message media.
-    name = media_inventory._lookup_cached_name(chat_jid, PROFILE_PICTURE_ID, refuse_unsafe=True)
+    name = media_inventory.lookup_cached_name(chat_jid, PROFILE_PICTURE_ID, refuse_unsafe=True)
     if name is None:
         return None
-    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(chat_jid), name), [chat_jid])
+    return _in_chat_dir(chat_jid, os.path.join(media_inventory.chat_media_dir(chat_jid), name))
 
 
 def _resolve_profile_picture(

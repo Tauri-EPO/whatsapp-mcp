@@ -111,11 +111,7 @@ func migrateMedia(ctx context.Context, store *MessageStore, root *os.Root, s3 *s
 		ctx = context.WithValue(ctx, mediaReadOnlyKey{}, true)
 	}
 	result := mediaMigrationResult{DryRun: dry, SkipReasons: map[string]int{}}
-	legacy, err := store.mediaCacheLegacy(ctx, true)
-	if err != nil {
-		return result, err
-	}
-	local := localMediaStorage{root: root, legacy: legacy}
+	local := localMediaStorage{root: root}
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	mapped := map[string]bool{}
@@ -142,7 +138,7 @@ func migrateMedia(ctx context.Context, store *MessageStore, root *os.Root, s3 *s
 			}
 		}()
 	}
-	_, err = store.EachMediaRowMatchingContext(ctx, "", time.Time{}, purgeCursor{}, "", chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
+	_, err := store.EachMediaRowMatchingContext(ctx, "", time.Time{}, purgeCursor{}, "", chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
 		if to == "s3" {
 			if entry, lookupErr := local.Lookup(ctx, row); lookupErr == nil && entry != nil {
 				mapped[entry.Path] = true

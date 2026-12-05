@@ -175,7 +175,6 @@ def attach_resource_links(items: Sequence[dict[str, Any]]) -> None:
         return
     for item in items:
         cached_file = item.get("cached_file")
-        cache_label = os.path.basename(cached_file) if cached_file and os.path.isabs(cached_file) else cached_file
         if cached_file and cached_file.startswith(media_read.MEDIA_URI_PREFIX):
             cached_path = cached_file
         else:
@@ -189,7 +188,7 @@ def attach_resource_links(items: Sequence[dict[str, Any]]) -> None:
         item["resource_link"] = media_read.resource_link(
             item["chat_jid"],
             item["message_id"],
-            item.get("filename") or cache_label or f"{item.get('media_type') or 'media'}-{item['message_id']}",
+            item.get("filename") or cached_file or f"{item.get('media_type') or 'media'}-{item['message_id']}",
             mime,
             size,
         )

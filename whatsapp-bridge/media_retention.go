@@ -136,13 +136,12 @@ func sweepMediaWithStatus(root *os.Root, maxAge time.Duration, statusAge *time.D
 		if age <= 0 || !file.info.ModTime().Before(now.Add(-age)) {
 			return
 		}
-		bytes, err := file.Remove()
-		freed += bytes
-		if err != nil {
+		if err := file.Remove(); err != nil {
 			failed++
 			return
 		}
 		removed++
+		freed += file.info.Size()
 	}); err != nil {
 		failed++
 	}

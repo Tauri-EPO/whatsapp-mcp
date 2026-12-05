@@ -279,14 +279,6 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 		return ctx, func() {}, accountingError(err)
 	}
 	if used >= quota || incoming > quota-used || b.mediaQuotaNeedsLowWater.Load() {
-		var legacy *mediaCacheLegacy
-		if len(candidates) > 0 {
-			legacy, err = b.Store.mediaCacheLegacy(accountingCtx, true)
-			if err != nil {
-				release()
-				return ctx, func() {}, accountingError(err)
-			}
-		}
 		low := mediaQuotaLowWater(quota, target)
 		sort.Slice(candidates, func(i, j int) bool {
 			if candidates[i].at.Equal(candidates[j].at) {
@@ -302,13 +294,17 @@ func (b *Bridge) acquireMediaQuota(ctx context.Context, incoming uint64) (contex
 			if used <= low && incoming <= quota-used {
 				break
 			}
-			found, err := legacy.find(b.StoreRoot, legacy.owner(file.chat, file.name), []string{file.name})
+			found, err := findCachedMedia(b.StoreRoot, file.chat, []string{file.name})
 			if err != nil || found == nil {
 				continue
 			}
-			size, _ := found.Remove()
-			if size > 0 {
-				bytes := uint64(size)
+			size := found.info.Size()
+			if size < 0 {
+				found.Close()
+				continue
+			}
+			bytes := uint64(size)
+			if found.Remove() == nil {
 				used -= min(used, bytes)
 				freed += bytes
 				b.metrics.recordMediaEviction(file.kind, bytes)

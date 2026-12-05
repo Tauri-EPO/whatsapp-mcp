@@ -11,14 +11,13 @@ cached on disk right now. Nothing here writes; purge and notes live elsewhere
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,7 +27,6 @@ import media_notes
 import media_remote
 import whatsapp
 from errors import ToolError
-from phone import br_mobile_alternate
 from whatsapp import (
     CHAT_POLICY,
     PageResult,
@@ -98,104 +96,6 @@ class CachedFile:
     bytes: int
 
 
-class _CacheOwnership:
-    """One drained ledger/ownership snapshot, never a live LID-map lookup."""
-
-    def __init__(self, wide: bool = False) -> None:
-        self.phones: dict[str, str] = {}
-        self.legacy: dict[str, list[str]] = {}
-        self.rows: dict[str, set[tuple[str, str]]] = {}
-        if not os.path.isfile(whatsapp.MESSAGES_DB_PATH):
-            return
-        conn = None
-        try:
-            conn = whatsapp._connect_messages_db()
-            if not conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='lid_chat_migrations' AND type='table'"
-            ).fetchone():
-                return
-            recorded = conn.execute("SELECT lid_jid,phone_jid FROM lid_chat_migrations ORDER BY lid_jid").fetchall()
-            pairs = [
-                (lid, phone, _cache_phone_alternate(phone))
-                for lid, phone in recorded
-                if _plain_component(lid) and _plain_component(phone)
-            ]
-            ownership = conn.execute(_CACHE_OWNERSHIP_SQL, (json.dumps(pairs),)).fetchall() if wide and pairs else []
-        except whatsapp.MessagesDbNotFoundError:
-            raise
-        except sqlite3.Error:
-            # Optional legacy metadata must not break a local cache helper.
-            return
-        finally:
-            if conn is not None:
-                conn.close()
-        for lid, phone, alternate in pairs:
-            self.phones[lid] = phone
-            self.legacy.setdefault(phone, []).append(lid)
-            if alternate:
-                self.legacy.setdefault(alternate, []).append(lid)
-        for lid, phone, message_id, chat in ownership:
-            self.phones[lid] = phone
-            if message_id is not None:
-                self.rows.setdefault(lid, set()).add((chat, message_id))
-                if chat == lid:
-                    self.rows[lid].add((lid, ""))
-
-    def directories(self, chat: str) -> list[str]:
-        return [chat, *self.legacy.get(chat, [])]
-
-    def owner(self, chat: str, message_id: str) -> str:
-        phone = self.phones.get(chat)
-        if phone is None:
-            return chat
-        ids = self.rows.get(chat)
-        if ids is None:
-            return phone
-        if (chat, message_id) not in ids:
-            if (phone, message_id) in ids:
-                return phone
-            alternate = _cache_phone_alternate(phone)
-            if alternate and (alternate, message_id) in ids:
-                return alternate
-            if (chat, "") not in ids:
-                return phone
-        return chat
-
-    def names(self, chat: str, listing: Callable[[str], dict[str, str]]) -> dict[str, str]:
-        if chat not in self.legacy and chat not in self.phones:
-            return listing(chat)
-        names: dict[str, str] = {}
-        for physical in self.directories(chat):
-            for message_id, name in listing(physical).items():
-                if self.owner(physical, message_id) == chat:
-                    names.setdefault(
-                        message_id, name if physical == chat else os.path.join(chat_media_dir(physical), name)
-                    )
-        return names
-
-
-def _cache_phone_alternate(jid: str) -> str:
-    if jid.endswith("@s.whatsapp.net") and (alternate := br_mobile_alternate(jid.removesuffix("@s.whatsapp.net"))):
-        return alternate + "@s.whatsapp.net"
-    return ""
-
-
-_CACHE_OWNERSHIP_SQL = """WITH pairs AS (
-    SELECT CAST(json_extract(value,'$[0]') AS TEXT) AS lid,CAST(json_extract(value,'$[1]') AS TEXT) AS phone,CAST(NULLIF(json_extract(value,'$[2]'),'') AS TEXT) AS alternate
-    FROM json_each(?)
-    ) SELECT p.lid,CASE WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) THEN p.phone
-    WHEN EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate) THEN p.alternate ELSE p.phone END,m.id,m.chat_jid
-    FROM pairs p LEFT JOIN messages m ON m.chat_jid IN (
-    SELECT value FROM json_each(json_array(p.lid,p.phone,p.alternate))
-    WHERE EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.lid)
-    OR (EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.phone) AND EXISTS(SELECT 1 FROM messages WHERE chat_jid=p.alternate)))"""
-
-
-def cache_directories(chat_jid: str, ownership: _CacheOwnership | None = None) -> list[str]:
-    """Own directory first, then only the ledger's recorded legacy directories."""
-    return (ownership or _CacheOwnership()).directories(chat_jid)
-
-
 def cached_message_id(name: str) -> str | None:
     """The message id a cached filename carries, or None when it is not one.
 
@@ -217,7 +117,7 @@ def cached_message_id(name: str) -> str | None:
     return os.path.splitext(parts[3])[0]
 
 
-def scan_chat_cache(chat_jid: str, ownership: _CacheOwnership | None = None) -> dict[str, CachedFile]:
+def scan_chat_cache(chat_jid: str) -> dict[str, CachedFile]:
     """Map message id -> cached file for one chat directory.
 
     One stat per file, so this is for callers that want every entry (the store
@@ -232,54 +132,23 @@ def scan_chat_cache(chat_jid: str, ownership: _CacheOwnership | None = None) -> 
             for message_id, item in media_remote.catalog(chat_jid).items()
         }
     found: dict[str, CachedFile] = {}
-    ownership = ownership or _CacheOwnership(wide=True)
-    for physical in ownership.directories(chat_jid):
-        local: dict[str, CachedFile] = {}
-        try:
-            with _cache_directory(physical) as directory, os.scandir(directory) as entries:
-                for entry in entries:
-                    message_id = cached_message_id(entry.name)
-                    if (
-                        message_id is None
-                        or not entry.is_file(follow_symlinks=False)
-                        or ownership.owner(physical, message_id) != chat_jid
-                    ):
-                        continue
-                    try:
-                        size = entry.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        continue
-                    name = entry.name if physical == chat_jid else os.path.join(chat_media_dir(physical), entry.name)
-                    local[message_id] = CachedFile(name, size)
-        except OSError:
-            continue
-        for message_id, cached in local.items():
-            found.setdefault(message_id, cached)
+    try:
+        with _cache_directory(chat_jid) as directory, os.scandir(directory) as entries:
+            for entry in entries:
+                message_id = cached_message_id(entry.name)
+                if message_id is None or not entry.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    size = entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+                found[message_id] = CachedFile(entry.name, size)
+    except OSError:
+        return {}
     return found
 
 
-def lookup_cached_location(
-    chat_jid: str, message_id: str, *, refuse_unsafe: bool = False, ownership: _CacheOwnership | None = None
-) -> tuple[str, str] | None:
-    """By-ID reads use the row's chat, including its recorded legacy fallback."""
-    for physical in cache_directories(chat_jid, ownership):
-        name = _lookup_cached_name(physical, message_id, refuse_unsafe=refuse_unsafe)
-        if name is not None:
-            return physical, name
-    return None
-
-
-def lookup_cached_name(
-    chat_jid: str, message_id: str, *, refuse_unsafe: bool = False, ownership: _CacheOwnership | None = None
-) -> str | None:
-    location = lookup_cached_location(chat_jid, message_id, refuse_unsafe=refuse_unsafe, ownership=ownership)
-    if location is None:
-        return None
-    physical, name = location
-    return name if physical == chat_jid else os.path.join(chat_media_dir(physical), name)
-
-
-def _lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> str | None:
+def lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool = False) -> str | None:
     """The filename cached for one message, or None when nothing is.
 
     The names come from the directory entries, which cost no syscall of their
@@ -315,7 +184,7 @@ def _lookup_cached_name(chat_jid: str, message_id: str, *, refuse_unsafe: bool =
     return found
 
 
-def _list_chat_names(chat_jid: str) -> dict[str, str]:
+def list_chat_names(chat_jid: str) -> dict[str, str]:
     """Map message id -> cached filename for one chat, without stat-ing anything.
 
     The names alone answer "which message is this file", and reading them costs
@@ -333,11 +202,6 @@ def _list_chat_names(chat_jid: str) -> dict[str, str]:
     except OSError:
         return {}
     return names
-
-
-def list_chat_names(chat_jid: str, ownership: _CacheOwnership | None = None) -> dict[str, str]:
-    """Names for a logical chat, with readable legacy identities for consumers."""
-    return (ownership or _CacheOwnership(wide=True)).names(chat_jid, _list_chat_names)
 
 
 def _stat_cached(chat_jid: str, name: str) -> CachedFile | None:
@@ -387,7 +251,7 @@ def _dir_mtime_ns(chat_jid: str) -> int:
         return 0
 
 
-def _cached_names(chat_jid: str) -> dict[str, str]:
+def cached_names(chat_jid: str) -> dict[str, str]:
     """``list_chat_names`` memoised per process, bounded by the mtime and CACHE_TTL_S."""
     mtime, now = _dir_mtime_ns(chat_jid), time.monotonic()
     with _names_lock:
@@ -395,7 +259,7 @@ def _cached_names(chat_jid: str) -> dict[str, str]:
         if entry is not None and entry[0] == mtime and now - entry[1] < CACHE_TTL_S:
             _names.move_to_end(chat_jid)
             return entry[2]
-    listed = _list_chat_names(chat_jid)
+    listed = list_chat_names(chat_jid)
     with _names_lock:
         # Expired entries can never be served again: drop them instead of
         # holding one map per file of the last CACHE_MAX_CHATS chats forever.
@@ -406,11 +270,6 @@ def _cached_names(chat_jid: str) -> dict[str, str]:
         while len(_names) > CACHE_MAX_CHATS:
             _names.popitem(last=False)
     return listed
-
-
-def cached_names(chat_jid: str, ownership: _CacheOwnership | None = None) -> dict[str, str]:
-    """Preferred readable identities, reusing the bounded physical listings."""
-    return (ownership or _CacheOwnership(wide=True)).names(chat_jid, _cached_names)
 
 
 def forget_cached_names(chat_jid: str | None = None) -> None:
@@ -432,8 +291,7 @@ class _CacheIndex:
     """
 
     def __init__(self) -> None:
-        self._by_chat: dict[str, list[tuple[str, dict[str, str]]]] = {}
-        self._ownership: _CacheOwnership | None = None
+        self._by_chat: dict[str, dict[str, str]] = {}
 
         self._remote: dict[tuple[str, str], CachedFile | None] = {}
 
@@ -461,20 +319,9 @@ class _CacheIndex:
             self.prefetch([(message_id, chat_jid)])
             return self._remote[chat_jid, message_id]
         if chat_jid not in self._by_chat:
-            if self._ownership is None:
-                self._ownership = _CacheOwnership(wide=True)
-            self._by_chat[chat_jid] = [
-                (physical, _cached_names(physical)) for physical in self._ownership.directories(chat_jid)
-            ]
-        for physical, names in self._by_chat[chat_jid]:
-            if self._ownership is not None and self._ownership.owner(physical, message_id) != chat_jid:
-                continue
-            name = names.get(message_id)
-            if name and (cached := _stat_cached(physical, name)):
-                if physical != chat_jid:
-                    cached.name = os.path.join(chat_media_dir(physical), cached.name)
-                return cached
-        return None
+            self._by_chat[chat_jid] = cached_names(chat_jid)
+        name = self._by_chat[chat_jid].get(message_id)
+        return _stat_cached(chat_jid, name) if name else None
 
 
 def _media_filters(
@@ -795,9 +642,8 @@ def media_stats(
 
     by_chat = []
     cached_files_total = cached_bytes_total = 0
-    ownership = None if media_remote.enabled() else _CacheOwnership(wide=True)
     for jid, name, count, total_bytes, distinct in by_chat_rows:
-        cached = scan_chat_cache(jid, ownership)
+        cached = scan_chat_cache(jid)
         cached_bytes = sum(f.bytes for f in cached.values())
         cached_files_total += len(cached)
         cached_bytes_total += cached_bytes

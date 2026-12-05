@@ -2846,8 +2846,7 @@ def list_media(
     into many chats (sort="copies": rows sharing the same sha256), what a chat
     received lately (sort="date"), or what you have never interpreted
     (has_notes=false). `cached` tells whether the bytes are on disk right now; a
-    false entry can still be fetched with download_media. Cache lookup includes
-    recorded legacy LID directories after chat migration, counting a phone copy once. Pointer rows
+    false entry can still be fetched with download_media. Pointer rows
     (reactions, poll votes) and plain text never appear.
 
     When using this listing to drive deletions, continue by cursor, never by
@@ -2916,8 +2915,6 @@ def get_media_stats(chat_jid: str | list[str] = "", exclude_chat_jid: str | list
 
     Read-only. `bytes` comes from the message rows (what WhatsApp reported),
     `cached_bytes` from the files actually on disk under the store directory.
-    Migrated chats include their recorded legacy LID files under the owning chat;
-    when a phone copy also exists it wins and is counted once.
     `duplicate_bytes` is how much the copies beyond the first of each sha256 add up
     to. Compare with bridge_status(detail=true) store_bytes / media_bytes for the operator view.
 

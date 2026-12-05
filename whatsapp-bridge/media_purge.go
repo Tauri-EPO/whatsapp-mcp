@@ -287,16 +287,15 @@ func purgeOneUsing(root *os.Root, row mediaRow, dryRun bool, finder *cachedMedia
 		return res
 	}
 	defer found.Close()
-	res.Bytes = found.bytes()
+	res.Bytes = found.info.Size()
 	res.File = found.name
 	if dryRun {
 		res.Purged = true
 		return res
 	}
-	var err error
-	res.Bytes, err = found.Remove()
-	if err != nil {
+	if err := found.Remove(); err != nil {
 		res.Reason = "remove failed: " + err.Error()
+		res.Bytes = 0
 		return res
 	}
 	res.Purged = true
@@ -375,12 +374,7 @@ func (b *Bridge) handleMediaPurge() http.HandlerFunc {
 		}
 
 		var rows []mediaRow
-		legacy, err := b.Store.mediaCacheLegacy(r.Context(), true)
-		if err != nil {
-			writeError(w, 503, "Media ownership unavailable")
-			return
-		}
-		finder := &cachedMediaFinder{root: b.StoreRoot, legacy: legacy}
+		finder := &cachedMediaFinder{root: b.StoreRoot}
 		defer finder.Close()
 		storage := b.mediaStorage()
 		if b.MediaStorage == nil {
@@ -511,9 +505,9 @@ func (b *Bridge) handleMediaPurge() http.HandlerFunc {
 			return
 		}
 		for _, res := range deleted {
-			resp.PurgedBytes += res.Bytes
 			if res.Purged {
 				resp.PurgedFiles++
+				resp.PurgedBytes += res.Bytes
 			} else if !dryRun {
 				resp.Failed++ // the probe saw the file, so the removal is what failed
 			}

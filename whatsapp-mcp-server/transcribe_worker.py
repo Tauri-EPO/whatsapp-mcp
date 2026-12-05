@@ -648,7 +648,6 @@ def find_pending(
     parked = False  # out of fetches: the walk stops advancing so nothing is stepped over untried
     walking = False
     caches: dict[str, dict[str, str]] = {}  # chat -> message id -> cached filename
-    ownership = None
     remote_lookups: dict[tuple[str, str], dict | None] = {}
     out: list[Candidate] = []
     seen: set[str] = set()
@@ -665,9 +664,7 @@ def find_pending(
         if chat_jid not in caches:
             # Names only: the worker wants the path of a file, never its size,
             # so the chat's map costs one directory read and no stat (#318).
-            if not media_remote.enabled() and ownership is None:
-                ownership = media_inventory._CacheOwnership(wide=True)
-            caches[chat_jid] = {} if media_remote.enabled() else media_inventory.list_chat_names(chat_jid, ownership)
+            caches[chat_jid] = {} if media_remote.enabled() else media_inventory.list_chat_names(chat_jid)
         if media_remote.enabled():
             identity = (chat_jid, message_id)
             check_key = (whatsapp.MESSAGES_DB_PATH, message_id, chat_jid)
@@ -717,7 +714,6 @@ def find_pending(
                 fetcher,
                 caches,
                 quiet=failures > 0,
-                ownership=ownership,
                 repeat_answer=previous[4]
                 if media_remote.enabled() and previous and previous[0] == media_identity
                 else None,
@@ -813,7 +809,6 @@ def _fetch_bytes(
     caches: dict[str, dict[str, str]],
     *,
     quiet: bool | None,
-    ownership: media_inventory._CacheOwnership | None = None,
     repeat_answer: str | None = None,
 ) -> Fetched:
     """Ask the bridge to cache one message's media: the local path, or why there is none.
@@ -864,7 +859,7 @@ def _fetch_bytes(
             return Fetched(path=path)
         _log_fetch_problem(bool(quiet), f"the bytes of {message_id} are not readable here ({path or 'no path'})")
         return Fetched()
-    name = media_inventory.lookup_cached_name(chat_jid, message_id, ownership=ownership)
+    name = media_inventory.lookup_cached_name(chat_jid, message_id)
     if name is not None:
         caches.setdefault(chat_jid, {})[message_id] = name
         return Fetched(path=os.path.join(media_inventory.chat_media_dir(chat_jid), name))
@@ -912,7 +907,6 @@ def _cached_copy_paths(sha256: str, exclude: tuple[str, str]) -> Iterator[str]:
     except (sqlite3.Error, ValueError) as exc:  # unreadable archive, or a hash that is not hex
         logger.debug("transcribe_on_ingest: could not look for other copies of %s: %s", sha256[:12], exc)
         return
-    ownership = None if media_remote.enabled() else media_inventory._CacheOwnership()
     for message_id, chat_jid in rows:
         message_id, chat_jid = str(message_id), str(chat_jid)
         if (message_id, chat_jid) == exclude:
@@ -921,7 +915,7 @@ def _cached_copy_paths(sha256: str, exclude: tuple[str, str]) -> Iterator[str]:
             if media_remote.lookup(chat_jid, message_id) is not None:
                 yield media_remote.uri(chat_jid, message_id)
         else:
-            name = media_inventory.lookup_cached_name(chat_jid, message_id, ownership=ownership)
+            name = media_inventory.lookup_cached_name(chat_jid, message_id)
             if name is not None:
                 yield os.path.join(media_inventory.chat_media_dir(chat_jid), name)
 

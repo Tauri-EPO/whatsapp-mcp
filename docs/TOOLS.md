@@ -2390,12 +2390,6 @@ Inventory of the media the archive knows about, read-only. Rows with
 `media_type` image, video, audio, document or sticker; reactions, poll votes
 and text never appear.
 
-Cached state includes recorded legacy LID directories after chat migration.
-The phone copy wins when both directories contain the file, counting it once.
-In a mixed legacy directory, files whose rows remain in the LID chat stay there.
-For a legacy local hit, `cached_file` carries its actual path; ordinary local
-hits keep their filename and S3 hits keep their media URI.
-
 **Parameters:**
 
 - `chat_jid` / `exclude_chat_jid` (optional): one chat or a list of them (see [Chat filters](#chat-filters)); default every allowed chat
@@ -2495,8 +2489,6 @@ because `resources/read` has no envelope to put one in.
 
 Totals per chat and per media type so the agent knows where the bytes are.
 
-Cached totals use the same legacy-directory ownership rule as `list_media`.
-
 **Parameters:**
 
 - `chat_jid` / `exclude_chat_jid` (optional): one chat or a list of them (see [Chat filters](#chat-filters)); default every allowed chat
@@ -2505,10 +2497,8 @@ Returns `total` (`files`, `bytes`, `cached_files`, `cached_bytes`,
 `duplicate_groups`, `duplicate_bytes`: what the copies beyond the first of each
 hash add up to), `by_chat` (with `distinct_files`, `cached_files`,
 `cached_bytes` from the directory on disk) and `by_type`. `bridge_status(detail=true)`
-reports physical store/cache totals (`store_bytes`, `media_bytes`, `media_files`),
-including extra physical copies, as does the instance quota; inventory prefers
-one logical copy. Purge reports the bytes removed from all owned copies while
-`purged_files` counts messages.
+shows the same cache from the operator's side (`store_bytes`, `media_bytes`,
+`media_files`).
 
 ### `annotate_media` / `get_media_notes` / `search_media_notes`
 

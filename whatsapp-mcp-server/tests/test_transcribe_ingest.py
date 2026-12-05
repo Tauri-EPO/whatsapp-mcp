@@ -2184,13 +2184,13 @@ def test_ten_fetches_do_not_read_the_chat_directory_ten_more_times(paired_dbs, m
     listings, lookups = [], []
     real_list, real_lookup = media_inventory.list_chat_names, media_inventory.lookup_cached_name
 
-    def counting_list(chat_jid, ownership=None):
+    def counting_list(chat_jid):
         listings.append(chat_jid)
-        return real_list(chat_jid, ownership)
+        return real_list(chat_jid)
 
-    def counting_lookup(chat_jid, message_id, **kwargs):
+    def counting_lookup(chat_jid, message_id):
         lookups.append((chat_jid, message_id))
-        return real_lookup(chat_jid, message_id, **kwargs)
+        return real_lookup(chat_jid, message_id)
 
     monkeypatch.setattr(media_inventory, "list_chat_names", counting_list)
     monkeypatch.setattr(media_inventory, "lookup_cached_name", counting_lookup)

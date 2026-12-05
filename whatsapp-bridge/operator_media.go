@@ -58,7 +58,7 @@ func (b *Bridge) handleOperatorMediaUsage(w http.ResponseWriter, r *http.Request
 	}
 	byChat := map[string]int64{}
 	var total int64
-	err := b.eachCachedMedia(r.Context(), func(chat string, file *cachedMedia) {
+	err := eachCachedMediaContext(r.Context(), b.StoreRoot, func(chat string, file *cachedMedia) {
 		if r.Context().Err() != nil {
 			return
 		}
@@ -228,7 +228,7 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 	// directories and user-created names can never enter the orphan deletion.
 	orphans := map[string]bool{}
 	if req.Type == "status" {
-		if err := b.eachCachedMedia(ctx, func(chat string, file *cachedMedia) {
+		if err := eachCachedMediaContext(ctx, b.StoreRoot, func(chat string, file *cachedMedia) {
 			if chat == "status@broadcast" {
 				orphans[file.name] = true
 			}
@@ -236,14 +236,10 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 			return result, err
 		}
 	}
-	legacy, err := b.Store.mediaCacheLegacy(ctx, true)
-	if err != nil {
-		return result, err
-	}
-	finder := &cachedMediaFinder{root: b.StoreRoot, legacy: legacy}
+	finder := &cachedMediaFinder{root: b.StoreRoot}
 	defer finder.Close()
 	examined := 0
-	_, err = b.Store.EachMediaRowMatchingContext(ctx, req.Chat, time.Time{}, purgeCursor{}, kind, chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
+	_, err := b.Store.EachMediaRowMatchingContext(ctx, req.Chat, time.Time{}, purgeCursor{}, kind, chatPolicy{}, math.MaxInt, func(row mediaRow) bool {
 		examined++
 		if progress != nil && examined%256 == 0 {
 			progress(result)
@@ -277,26 +273,21 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 				if found == nil {
 					continue
 				}
-				bytes := found.bytes()
-				var removeErr error
-				if !result.DryRun {
-					bytes, removeErr = found.Remove()
-				}
-				result.FreedBytes += bytes
-				if removeErr != nil {
+				if !result.DryRun && found.Remove() != nil {
 					result.Failed++
 					found.Close()
 					continue
 				}
 				result.Files++
+				result.FreedBytes += found.info.Size()
 				found.Close()
 			}
 			return true
 		}
 		res := purgeOneUsing(b.StoreRoot, row, result.DryRun, finder)
-		result.FreedBytes += res.Bytes
 		if res.Purged {
 			result.Files++
+			result.FreedBytes += res.Bytes
 		} else if res.Reason != purgeReasonNotCached {
 			result.Failed++
 		}
@@ -309,7 +300,7 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 		return result, ctx.Err()
 	}
 	if req.Type == "status" {
-		err = b.eachCachedMedia(ctx, func(chat string, file *cachedMedia) {
+		err = eachCachedMediaContext(ctx, b.StoreRoot, func(chat string, file *cachedMedia) {
 			if ctx.Err() != nil || chat != "status@broadcast" || !orphans[file.name] || (!before.IsZero() && !file.info.ModTime().Before(before)) {
 				return
 			}
@@ -318,17 +309,12 @@ func (b *Bridge) purgeOperatorMediaProgress(ctx context.Context, req operatorMed
 			if !req.IncludeOrphans {
 				return
 			}
-			bytes := file.bytes()
-			var removeErr error
-			if !result.DryRun {
-				bytes, removeErr = file.Remove()
-			}
-			result.FreedBytes += bytes
-			if removeErr != nil {
+			if !result.DryRun && file.Remove() != nil {
 				result.Failed++
 				return
 			}
 			result.Files++
+			result.FreedBytes += file.info.Size()
 		})
 	}
 	if !result.DryRun {

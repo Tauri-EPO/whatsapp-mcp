@@ -530,9 +530,9 @@ def test_coverage_audio_reads_each_chat_directory_once(audio_archive, monkeypatc
     listed: list[str] = []
     real = media_inventory.list_chat_names
 
-    def counting(chat_jid: str, ownership=None) -> dict[str, str]:
+    def counting(chat_jid: str) -> dict[str, str]:
         listed.append(chat_jid)
-        return real(chat_jid, ownership)
+        return real(chat_jid)
 
     monkeypatch.setattr(media_inventory, "list_chat_names", counting)
     monkeypatch.setattr(media_inventory, "cached_names", counting)
