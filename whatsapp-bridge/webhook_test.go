@@ -505,14 +505,20 @@ func TestWebhookMentionIdentityStaysOffUnlessAsked(t *testing.T) {
 	raw := []string{ownerLID + "@lid", otherLID + "@lid"}
 
 	view := b.webhookMentionView(raw)
-	if !view.Me || len(view.Items) != 0 || lids.calls != 0 || contacts.calls != 0 {
+	if !view.Me || len(view.Items) != 0 || contacts.calls == 0 {
 		t.Fatalf("default view %#v lidCalls=%d contactCalls=%d", view, lids.calls, contacts.calls)
+	}
+	if len(view.Names) != 2 || view.Names[0] == nil || *view.Names[0] != "Bob" || view.Names[1] == nil || *view.Names[1] != "Bob" {
+		t.Fatalf("mentioned names = %#v", view.Names)
 	}
 	legacy := postedWebhookBody(t, view, ownerLID)
 	runtimeBody := runtimeMentionBody(t, view, ownerLID)
 	for _, body := range [][]byte{legacy, runtimeBody} {
-		if bytes.Contains(body, []byte(ownerPhone)) || bytes.Contains(body, []byte(otherPhone)) || bytes.Contains(body, []byte("Bob")) || bytes.Contains(body, []byte(`"phone"`)) || bytes.Contains(body, []byte(`"name"`)) || bytes.Contains(body, []byte(`"mentions":`)) {
-			t.Fatalf("resolved identity in default payload: %s", body)
+		if bytes.Contains(body, []byte(ownerPhone)) || bytes.Contains(body, []byte(otherPhone)) || bytes.Contains(body, []byte(`"phone"`)) || bytes.Contains(body, []byte(`"mentions":`)) {
+			t.Fatalf("resolved mention object in default payload: %s", body)
+		}
+		if !bytes.Contains(body, []byte(`"mentioned_names"`)) || !bytes.Contains(body, []byte("Bob")) {
+			t.Fatalf("mention names missing: %s", body)
 		}
 	}
 	if !bytes.Contains(legacy, []byte(`"mentionsMe":true`)) || !bytes.Contains(runtimeBody, []byte(`"mentions_me":true`)) {
@@ -569,13 +575,11 @@ func postedWebhookBody(t *testing.T, view webhookMentionView, ownerLID string) [
 func runtimeMentionBody(t *testing.T, view webhookMentionView, ownerLID string) []byte {
 	t.Helper()
 	delivery, err := webhookDelivery(runtimeWebhookEvent{
-		Event:      "message.received",
-		Type:       "text",
-		Text:       "@" + ownerLID,
-		Chat:       "120363000000000001@g.us",
-		MentionsMe: view.Me,
-		Mentions:   view.runtime(),
-	})
+		Event: "message.received",
+		Type:  "text",
+		Text:  "@" + ownerLID,
+		Chat:  "120363000000000001@g.us",
+	}.withMentionView(view))
 	if err != nil {
 		t.Fatalf("runtime payload: %v", err)
 	}

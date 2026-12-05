@@ -268,9 +268,13 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			}
 			forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
 			removed := emoji == ""
-			b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{MessageID: msg.Info.ID, Chat: chatJID, Sender: storedSenderJID, Type: "reaction", Text: emoji, Timestamp: msgTimestamp, FromMe: msg.Info.IsFromMe, Stored: stored, ReactionToMessageID: reactedToID, ReactionRemoved: &removed})
+			senderName, senderUnknown := "", false
+			if forwardRuntime != nil || forwardLegacy {
+				senderName, senderUnknown = b.senderDisplayName(resolvedSender, msg.Info.Sender, msg.Info.PushName)
+			}
+			b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{MessageID: msg.Info.ID, Chat: chatJID, Sender: storedSenderJID, Type: "reaction", Text: emoji, Timestamp: msgTimestamp, FromMe: msg.Info.IsFromMe, Stored: stored, ReactionToMessageID: reactedToID, ReactionRemoved: &removed, SenderName: senderName, SenderNameUnknown: senderUnknown})
 			if forwardLegacy {
-				b.Webhook.SendReactionWebhook(sender, chatJID, msg.Info.IsFromMe, msg.Info.ID, reactedToID, emoji, stored)
+				b.Webhook.SendReactionWebhook(sender, chatJID, msg.Info.IsFromMe, msg.Info.ID, reactedToID, emoji, stored, senderName, senderUnknown)
 			}
 		}
 		return
@@ -404,20 +408,19 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	mentionView := webhookMentionView{}
 	if forwardRuntime != nil || shouldForward {
 		mentionView = b.webhookMentionView(mentionedJIDs)
+		mentionView.SenderName, mentionView.SenderUnknown = b.senderDisplayName(resolvedSender, msg.Info.Sender, msg.Info.PushName)
 	}
 	if !bareContentEnvelope(ex.inner, content) {
 		b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{
-			MessageID:  msg.Info.ID,
-			Chat:       chatJID,
-			Sender:     storedSenderJID,
-			Type:       mediaType,
-			Text:       content,
-			Timestamp:  msgTimestamp,
-			FromMe:     msg.Info.IsFromMe,
-			Stored:     stored,
-			MentionsMe: mentionView.Me,
-			Mentions:   mentionView.runtime(),
-		})
+			MessageID: msg.Info.ID,
+			Chat:      chatJID,
+			Sender:    storedSenderJID,
+			Type:      mediaType,
+			Text:      content,
+			Timestamp: msgTimestamp,
+			FromMe:    msg.Info.IsFromMe,
+			Stored:    stored,
+		}.withMentionView(mentionView))
 	}
 
 	// A message that was not stored has no row for downloadMedia to find: a

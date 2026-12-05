@@ -144,6 +144,20 @@ type runtimeWebhookEvent struct {
 	ReactionRemoved     *bool            `json:"reaction_removed,omitempty"`
 	MentionsMe          bool             `json:"mentions_me,omitempty"`
 	Mentions            []runtimeMention `json:"mentions,omitempty"`
+	SenderName          string           `json:"sender_name,omitempty"`
+	SenderNameUnknown   bool             `json:"sender_name_unknown,omitempty"`
+	MentionedNames      []*string        `json:"mentioned_names,omitempty"`
+	MentionsOwner       bool             `json:"mentions_owner,omitempty"`
+}
+
+func (event runtimeWebhookEvent) withMentionView(view webhookMentionView) runtimeWebhookEvent {
+	event.MentionsMe = view.Me
+	event.Mentions = view.runtime()
+	event.SenderName = view.SenderName
+	event.SenderNameUnknown = view.SenderUnknown
+	event.MentionedNames = view.Names
+	event.MentionsOwner = view.Owner
+	return event
 }
 
 // runtimeMention is one resolved @-mention on the snake_case receiver payload.
@@ -529,7 +543,21 @@ func webhookDelivery(event runtimeWebhookEvent) (runtimeWebhookDelivery, error) 
 		}{event.ID, event.Event, event.storage}
 	}
 	body, err := json.Marshal(payload)
-	if err != nil || len(body) > 64<<10 {
+	if err != nil {
+		return runtimeWebhookDelivery{}, err
+	}
+	// A long mention-name list on a message that already fit is omitted
+	// rather than dropping the event. mentions_me, mentions_owner,
+	// sender_name and sender_name_unknown stay. A payload that is still
+	// over the limit is refused.
+	if len(body) > 64<<10 && event.connection == nil && event.storage == nil && event.MentionedNames != nil {
+		event.MentionedNames = nil
+		body, err = json.Marshal(event)
+		if err != nil {
+			return runtimeWebhookDelivery{}, err
+		}
+	}
+	if len(body) > 64<<10 {
 		return runtimeWebhookDelivery{}, errors.New("event exceeds the 64 KiB payload limit")
 	}
 	return runtimeWebhookDelivery{body: body, id: event.ID, at: time.Now(), test: event.Event == "webhook.test"}, nil

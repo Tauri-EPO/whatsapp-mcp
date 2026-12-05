@@ -146,6 +146,7 @@ whatsapp-mcp/
 │   ├── mentions.go             # messages.mentions: who a message addressed + the backfill from old text
 │   ├── sender_namespace.go     # messages.sender_server: which namespace a stored sender is in + its backfill
 │   ├── contact_names.go        # batched local-only contact names and phone/LID alternates
+│   ├── person_name.go          # one display name (saved, push, verified) and extra owner JIDs
 │   ├── chat_names.go           # chat name resolution; history sync never calls the network for one
 │   ├── logging.go              # bridgeLog + WHATSAPP_LOG_LEVEL; text writer: marked multiline stacks, escaped controls and 8 KiB lines
 │   ├── sdk_log.go              # permanent SDK logger adapter redacts network-error URLs
@@ -518,7 +519,8 @@ Local Bandit commands from the repository root (install with `python -m pip inst
 | `WEBHOOK_FORWARD_BROADCASTS` | `false` | Forward broadcast-list messages (`@broadcast`, except `status@broadcast`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. Status posts still need `WEBHOOK_FORWARD_STATUS`. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the list JID or `*@broadcast`. |
 | `WHATSAPP_PARENT_WATCHDOG_S` | `30` | Stdio parent-liveness poll interval (seconds) |
 | `WEBHOOK_FORWARD_CONNECTION_EVENTS` | `false` | POST safe connection-state transitions to `WEBHOOK_URL` when `WEBHOOK_ENABLED` is on; disconnects wait five seconds and are cancelled on a quick reconnect. Logout finishes a POST bounded to two seconds before exit. No QR, passkey material, phone/JID or message content. Strict boolean parsing. Explicit `false` refuses runtime `connection.changed`; absent/empty permits it. Runtime `storage.warning` is independent |
-| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Add saved names and phone numbers resolved from mention LIDs to the legacy and runtime webhook bodies (`webhook.go`). Off by default the bridge does not look up the contact store or the LID map for that list. The legacy body keeps raw `mentionedJids` and adds `mentionsMe` when this account was mentioned. The runtime event adds `mentions_me` in that case and has no raw JID list. Either payload adds `mentions` only when this is true. A boolean; anything else stops the bridge |
+| `WHATSAPP_WEBHOOK_RESOLVE_MENTIONS` | `false` | Add the resolved `mentions` objects (saved names and phone numbers from mention LIDs) to the legacy and runtime webhook bodies (`webhook.go`). Off by default those objects are omitted. `sender_name`, `mentioned_names`, `mentions_me` and `mentions_owner` are still filled from the local store. The legacy body keeps raw `mentionedJids`. The runtime event has no raw JID list. A boolean; anything else stops the bridge |
+| `WHATSAPP_OWNER_JIDS` | empty | Comma-separated extra phone numbers or user JIDs (`@s.whatsapp.net` or `@lid`) treated as self for `mentions_owner` only. `mentions_me` stays the paired account's phone and LID. At most 32. Empty means none. A value that is not a phone number or user JID stops the process. The value is not logged. Set for both processes |
 | `WHISPER_URL` | *(unset)* | whisper.cpp `whisper-server` inference endpoint for `transcribe_audio` (`transcribe.py`). Wins over `WHISPER_BIN` |
 | `WHISPER_BIN` / `WHISPER_MODEL` | *(unset)* | Local `whisper-cli` binary + `ggml-*.bin` model, alternative backend |
 | `WHISPER_LANGUAGE` | `pt` | Default transcription language; `auto` to detect |

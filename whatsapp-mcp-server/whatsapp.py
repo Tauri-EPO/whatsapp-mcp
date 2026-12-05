@@ -10,6 +10,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -1176,7 +1177,8 @@ def mention_directory(users: Sequence[str]) -> dict[str, dict[str, Any]]:
     own_phone = owner.get("phone")
     own_lid = owner.get("lid")
     own = {value for value in (own_phone, own_lid) if value}
-    directory: dict[str, dict[str, Any]] = {}
+    extras = owner_extra_users()
+    staged: list[tuple[str, str, str | None, str | None, bool, str, bool]] = []
     for user in unique:
         identity = identities.get(user) or SenderIdentity(None, None)
         phone, lid = identity.phone, identity.lid
@@ -1190,6 +1192,7 @@ def mention_directory(users: Sequence[str]) -> dict[str, dict[str, Any]]:
             phone = own_phone
             lid = own_lid or lid
         is_me = bool((user and user in own) or (phone and phone in own) or (lid and lid in own))
+        is_owner = any(bool(value) and value in extras for value in (user, phone, lid))
         if phone:
             jid = f"{phone}@{DEFAULT_USER_SERVER}"
         elif lid:
@@ -1197,10 +1200,17 @@ def mention_directory(users: Sequence[str]) -> dict[str, dict[str, Any]]:
         else:
             jid = user
         lookup = jid if "@" in jid else user
+        staged.append((user, jid, phone, lid, is_me, lookup, is_owner))
+    displays = person_display_names([item[5] for item in staged if item[5]])
+    directory: dict[str, dict[str, Any]] = {}
+    for user, jid, phone, lid, is_me, lookup, is_owner in staged:
         raw_name = get_sender_name(lookup) if lookup else ""
         name = sanitize_name(raw_name) if raw_name else ""
         if not name or _is_placeholder_name(name) or name in {jid, phone, lid, user, lookup}:
             name = None
+        resolved = sanitize_name(displays.get(lookup) or "") if lookup else ""
+        if not resolved or _is_placeholder_name(resolved) or resolved in {jid, phone, lid, user, lookup}:
+            resolved = None
         # Show a saved name, or the phone when the stored token is a LID.
         label = name or (phone if phone and phone != user else None)
         directory[user] = {
@@ -1208,7 +1218,9 @@ def mention_directory(users: Sequence[str]) -> dict[str, dict[str, Any]]:
             "phone": phone,
             "lid": lid,
             "name": name,
+            "resolved_name": resolved,
             "is_me": is_me,
+            "is_owner": is_owner,
             "user": user,
             "label": label,
         }
@@ -1325,19 +1337,38 @@ def msg_to_dict(
             # The name the sender gave themselves, whatever `sender_name` ends
             # up being: a cached snapshot of unknown age, not a live claim
             # (#280). Served from the cache prefetch_sender_names filled.
-            sender_push_name = _contact_profiles([message.sender]).get(message.sender, _NO_PROFILE).push_name
+            profile = _contact_profiles([message.sender]).get(message.sender, _NO_PROFILE)
+            sender_push_name = profile.push_name
             # What to show when nobody has a name for this sender. An
             # unresolved LID has no phone number to fall back on, and echoing
             # its digits as a name would invent a contact called "1171581...".
             label = sender_phone if sender_phone is not None else f"{sender_lid}@lid"
-            resolved_name = get_sender_name(message.sender)
-            # Check if we got an actual name (not just the JID back)
-            if resolved_name and resolved_name not in (message.sender, bare, sender_phone):
-                sender_name = resolved_name
-                sender_display = f"{resolved_name} ({label})"
+            # Saved contact, then push name, then verified name. A chat label
+            # is only the last resort: an old chats.name must not hide the
+            # phone book.
+            display = person_display_name(message.sender) if message.sender else None
+            if not display:
+                # The chat label is the last resort and the same kind of name:
+                # an emoji or the number itself is not a sender_name.
+                chat_label = normalize_person_name(get_sender_name(message.sender))
+                if usable_person_name(chat_label) and chat_label not in (
+                    message.sender,
+                    bare,
+                    sender_phone,
+                    sender_lid,
+                ):
+                    display = chat_label
+            if display:
+                sender_name = display
+                sender_display = f"{display} ({label})" if label else display
             else:
-                sender_name = sender_phone
+                sender_name = None
                 sender_display = label
+    sender_name_unknown = (
+        include_sender_name
+        and not message.is_from_me
+        and not _person_name_known(sender_name, message.sender, bare, sender_phone, sender_lid)
+    )
 
     is_media = message.media_type in MEDIA_TYPES
     sha256 = message.sha256 if is_media else None
@@ -1349,6 +1380,7 @@ def msg_to_dict(
         "sender_phone": sender_phone,
         "sender_lid": sender_lid,
         "sender_name": sender_name,
+        "sender_name_unknown": sender_name_unknown,
         "sender_push_name": sender_push_name,  # what they call themselves, when known
         "sender_display": sender_display,  # "Name (phone)" or just phone if no name
         "content": message.content,
@@ -1392,7 +1424,9 @@ def msg_to_dict(
             if entry is not None:
                 entries.append(entry)
     row["mentions_me"] = any(bool(entry.get("is_me")) for entry in entries)
+    row["mentions_owner"] = any(bool(entry.get("is_owner")) for entry in entries)
     row["mentioned_jids"] = [_mentioned_jid(entry) for entry in entries] or None
+    row["mentioned_names"] = [entry.get("resolved_name") for entry in entries] or None
     row["content_display"] = _content_display(message.content, entries)
     if sha256:
         page_notes = notes if notes is not None else fetch_media_notes([message])
@@ -1482,7 +1516,14 @@ _CHAT_ROW_FIELDS: tuple[str, ...] = (
 # "is_status" is only on the chat listings: list_unanswered never returns the
 # status feed (issue #379), so the name would be a column of nothing there.
 CHAT_FIELDS: tuple[str, ...] = (*_CHAT_ROW_FIELDS, "content_truncated", "aliases", "is_status")
-UNANSWERED_FIELDS: tuple[str, ...] = (*_CHAT_ROW_FIELDS, "last_inbound_time", "age_hours", "aliases")
+UNANSWERED_FIELDS: tuple[str, ...] = (
+    *_CHAT_ROW_FIELDS,
+    "last_inbound_time",
+    "age_hours",
+    "aliases",
+    "mentions_me",
+    "mentions_owner",
+)
 
 # The three keys include_group_mentions=True adds. They are only valid names
 # when that flag is on: naming `mention` without it must be the error every
@@ -1627,6 +1668,19 @@ def mentions_me_predicate(cursor: sqlite3.Cursor, alias: str) -> tuple[str, list
         )
     matches = " OR ".join([f"(',' || {alias}.mentions || ',') LIKE ?"] * len(users))
     return f"({alias}.mentions IS NOT NULL AND ({matches}))", [f"%,{user},%" for user in users]
+
+
+def _row_mention_flags(raw: str | None, *, forced_me: bool = False) -> tuple[bool, bool]:
+    """Whether a stored mention list names this account or an extra self JID.
+
+    ``forced_me`` covers a mention-only unanswered row: that query already
+    kept the message because it names the paired account.
+    """
+    users = _mention_users(raw)
+    owner = owner_identity_local() or {}
+    own = {value for value in (owner.get("phone"), owner.get("lid")) if value}
+    extras = owner_extra_users()
+    return forced_me or any(user in own for user in users), any(user in extras for user in users)
 
 
 def _spoken_filter(alias: str) -> str:
@@ -1828,6 +1882,117 @@ def _is_placeholder_name(name: str | None) -> bool:
     return name.strip().lstrip("+").replace(" ", "").replace("-", "").isdigit()
 
 
+_DROPPED_PERSON_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn"})
+_PERSON_NAME_MAX_CHARS = 200
+
+
+def normalize_person_name(name: str | None) -> str:
+    """Drop Cc/Cf/Co/Cs/Cn, turn Z separators into spaces, collapse, trim and cap at 200."""
+    chars: list[str] = []
+    pending_space = False
+    started = False
+    for ch in name or "":
+        category = unicodedata.category(ch)
+        if category in _DROPPED_PERSON_CATEGORIES:
+            continue
+        if category.startswith("Z"):
+            if started:
+                pending_space = True
+            continue
+        if pending_space:
+            if len(chars) >= _PERSON_NAME_MAX_CHARS:
+                break
+            chars.append(" ")
+            pending_space = False
+        if len(chars) >= _PERSON_NAME_MAX_CHARS:
+            break
+        chars.append(ch)
+        started = True
+    return "".join(chars)
+
+
+def usable_person_name(name: str | None) -> bool:
+    """True when the normalized text has a letter and is not a JID.
+
+    ``name`` is that normalized text. The caller returns the same value.
+    """
+    text = name or ""
+    if not text or "@" in text:
+        return False
+    return any(unicodedata.category(ch).startswith("L") for ch in text)
+
+
+def first_person_name(*values: str | None) -> str | None:
+    """The first normalized value usable_person_name accepts, unchanged."""
+    for value in values:
+        text = normalize_person_name(value)
+        if usable_person_name(text):
+            return text
+    return None
+
+
+def resolve_person_name(saved: str | None, push: str | None, verified: str | None) -> str | None:
+    """One display name: saved contact, then push name, then verified name.
+
+    ``saved`` is the phone-book label (full name, otherwise first name). A number
+    or a JID is not a name. None means none of the three named a person.
+    """
+    return first_person_name(saved, push, verified)
+
+
+def _person_name_known(name: str | None, *idents: str | None) -> bool:
+    """True when ``name`` is a label rather than a JID, a number or nothing."""
+    if not name or _is_placeholder_name(name):
+        return False
+    rejected = {item for item in idents if item}
+    return name not in rejected
+
+
+_OWNER_JID_LIMIT = 32
+
+
+def parse_owner_users(raw: str | None) -> set[str]:
+    """Bare users from WHATSAPP_OWNER_JIDS. Empty is none; a bad entry is an error.
+
+    The value itself is not repeated: a startup log would otherwise publish it.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return set()
+    users: set[str] = set()
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        user = _owner_user(part)
+        if user is None or (user not in users and len(users) >= _OWNER_JID_LIMIT):
+            raise ValueError("WHATSAPP_OWNER_JIDS must list at most 32 phone numbers or user JIDs")
+        users.add(user)
+    if not users:
+        raise ValueError("WHATSAPP_OWNER_JIDS must list at most 32 phone numbers or user JIDs")
+    return users
+
+
+def _owner_user(part: str) -> str | None:
+    if "@" in part:
+        user, _, server = part.partition("@")
+        user = user.split(":", 1)[0].split(".", 1)[0]
+        if server not in (DEFAULT_USER_SERVER, LID_SERVER) or not user.isdigit() or not 5 <= len(user) <= 20:
+            return None
+        return user
+    if part.isdigit() and 5 <= len(part) <= 20:
+        return part
+    return None
+
+
+def owner_extra_users() -> set[str]:
+    """Extra identities that count as self for mentions_owner, read on each call."""
+    try:
+        return parse_owner_users(os.getenv("WHATSAPP_OWNER_JIDS"))
+    except ValueError as exc:
+        raise ToolError("invalid_argument", str(exc)) from exc
+
+
 class ContactProfile(NamedTuple):
     """What whatsmeow's contact store knows about one person.
 
@@ -1903,38 +2068,50 @@ def prefetch_sender_names(messages: Sequence[Message]) -> None:
     _contact_profiles([message.sender for message in messages if message.sender and not message.is_from_me])
 
 
-def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[str, ContactProfile]:
-    """The two-query core of _contact_profiles; also fills the name cache."""
-    # whatsmeow_contacts is keyed by the phone JID, so LIDs (and bare numbers,
-    # which may be either form) go through whatsmeow_lid_map first.
-    lookup: dict[str, str] = {}
-    lid_jids = []
-    for jid in jids:
-        prefix, _, suffix = jid.partition("@")
-        if suffix in ("lid", ""):
-            lid_jids.append(jid)
-        else:
-            lookup[jid] = jid
+def _person_contact_keys(jid: str, pn_by_lid: dict[str, str], lid_by_pn: dict[str, tuple[str, ...]]) -> list[str]:
+    """Phone JID, then every LID JID, for one requested identity. Phone comes first."""
+    prefix, _, suffix = jid.partition("@")
+    phone = ""
+    lids: tuple[str, ...] = ()
+    if suffix == LID_SERVER or (suffix == "" and prefix in pn_by_lid):
+        phone = pn_by_lid.get(prefix, "")
+        lids = (prefix,)
+    elif suffix in ("", DEFAULT_USER_SERVER):
+        phone = prefix
+        lids = lid_by_pn.get(prefix, ())
+    else:
+        return [jid]
+    keys: list[str] = []
+    if phone:
+        keys.append(f"{phone}@{DEFAULT_USER_SERVER}")
+    for lid in lids:
+        lid_jid = f"{lid}@{LID_SERVER}"
+        if lid_jid not in keys:
+            keys.append(lid_jid)
+    return keys or [jid if "@" in jid else f"{prefix}@{DEFAULT_USER_SERVER}"]
 
-    if lid_jids:
-        pn_by_lid: dict[str, str] = {}
-        for chunk in _in_chunks([jid.partition("@")[0] for jid in lid_jids]):
-            rows = conn.execute(
-                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
-                chunk,
-            ).fetchall()
-            pn_by_lid.update({lid: pn for lid, pn in rows if pn})
-        for jid in lid_jids:
-            prefix, _, suffix = jid.partition("@")
-            pn = pn_by_lid.get(prefix)
-            if pn:
-                lookup[jid] = f"{pn}@s.whatsapp.net"
-            elif suffix == "":
-                # Not in the map: a bare number may still be a phone number.
-                lookup[jid] = f"{prefix}@s.whatsapp.net"
+
+def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[str, ContactProfile]:
+    """Contact rows for a batch; the LID map is the one the listing already loaded."""
+    # A saved name may live on the phone row, the LID row, or both. The map
+    # answers either direction so a phone lookup still reads the LID contact.
+    users = sorted({jid.partition("@")[0] for jid in jids if jid})
+    _cached_lid_counterparts(users, conn)
+    pn_by_lid: dict[str, str] = {}
+    lid_by_pn: dict[str, tuple[str, ...]] = {}
+    for user in users:
+        hit, phone = _cache_get("lid_to_pn", user)
+        if hit and phone:
+            pn_by_lid[user] = phone
+        hit, lids = _cache_get("pn_to_lid", user)
+        if hit and lids:
+            lid_by_pn[user] = lids
+    keys_by_jid = {jid: _person_contact_keys(jid, pn_by_lid, lid_by_pn) for jid in jids}
 
     profiles_by_contact: dict[str, ContactProfile] = {}
-    for chunk in _in_chunks(sorted(set(lookup.values()))):
+    fields_by_contact: dict[str, tuple[str | None, str | None, str | None, str | None]] = {}
+    contact_keys = sorted({key for keys in keys_by_jid.values() for key in keys})
+    for chunk in _in_chunks(contact_keys):
         rows = conn.execute(
             "SELECT their_jid, full_name, push_name, first_name, business_name "
             f"FROM whatsmeow_contacts WHERE their_jid IN ({_placeholders(chunk)})",  # nosec B608 # _placeholders emits only ? tokens; chunk values are bound
@@ -1952,14 +2129,48 @@ def _contact_names_uncached(conn: sqlite3.Connection, jids: list[str]) -> dict[s
             if name and their_jid not in profiles_by_contact:
                 source = "push" if name == push and not full else "contacts"
                 profiles_by_contact[their_jid] = ContactProfile(name, push, source)
+            if their_jid not in fields_by_contact:
+                fields_by_contact[their_jid] = (full_name, first_name, push_name, business_name)
 
     found: dict[str, ContactProfile] = {}
     for jid in jids:
-        profile = profiles_by_contact.get(lookup.get(jid, ""), _NO_PROFILE)
+        keys = keys_by_jid[jid]
+        # Full name, then first name, then push, then verified, phone before LID.
+        ordered: list[str | None] = []
+        for index in range(4):
+            for key in keys:
+                fields = fields_by_contact.get(key)
+                if fields is not None:
+                    ordered.append(fields[index])
+        profile = _NO_PROFILE
+        for key in keys:
+            if key in profiles_by_contact:
+                profile = profiles_by_contact[key]
+                break
         _cache_put("contact_profile", jid, profile)
+        _cache_put("person_name", jid, first_person_name(*ordered) or "")
         if profile != _NO_PROFILE:
             found[jid] = profile
     return found
+
+
+def person_display_names(jids: Sequence[str]) -> dict[str, str]:
+    """resolve_person_name for each JID the contact store knows, one lookup."""
+    wanted = [jid for jid in jids if jid and not str(jid).endswith("@g.us")]
+    if not wanted:
+        return {}
+    _contact_profiles(wanted)
+    found: dict[str, str] = {}
+    for jid in wanted:
+        hit, cached = _cache_get("person_name", jid)
+        if hit and cached:
+            found[jid] = str(cached)
+    return found
+
+
+def person_display_name(jid: str) -> str | None:
+    """The one display name for a person, or None when nobody is saved."""
+    return person_display_names([jid]).get(jid)
 
 
 def _placeholders(values: Sequence[object], *, row_width: int = 1) -> str:
@@ -1983,41 +2194,63 @@ def _in_chunks(values: list[str], size: int = _SQL_IN_CHUNK) -> list[list[str]]:
     return [values[i : i + size] for i in range(0, len(values), size)]
 
 
-def lid_map_counterparts(users: Sequence[str]) -> dict[str, str]:
+def lid_map_counterparts(users: Sequence[str], conn: sqlite3.Connection | None = None) -> dict[str, str]:
     """{bare user part: the same person's user part in the other namespace}, in one query.
 
     The batched form of what `_sender_aliases` answers one value at a time: a
     filter that has to resolve a few thousand stored JIDs must not open a
-    connection per value. Both directions are returned; users the LID map has
+    connection per value. A phone that was asked for is mapped back to one of
+    its LIDs; a LID query returns that LID's phone only. Users the map has
     not paired are absent, and a missing or locked whatsapp.db yields {} rather
     than an error — a caller that cannot see the pairing degrades to the single
-    spelling it was given.
+    spelling it was given. `conn` reuses a connection the caller already holds.
     """
     wanted = sorted({user for user in users if user})
-    if not wanted or not os.path.isfile(WHATSMEOW_DB_PATH):
+    if not wanted or (conn is None and not os.path.isfile(WHATSMEOW_DB_PATH)):
         return {}
+    asked = set(wanted)
     pairs: dict[str, str] = {}
+    lids_for_phone: dict[str, list[str]] = {}
+    owned: sqlite3.Connection | None = None
     try:
-        conn = _connect_whatsmeow_db()
-        try:
-            for chunk in _in_chunks(wanted):
-                marks = _placeholders(chunk)
-                rows = conn.execute(
-                    f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks}) OR pn IN ({marks})",  # nosec B608 # marks contains only ? placeholders; both chunks are bound
-                    [*chunk, *chunk],
-                ).fetchall()
-                for lid, pn in rows:
-                    # Equal parts are the map repeating one identifier, not a pair.
-                    if lid and pn and lid != pn:
-                        pairs[lid], pairs[pn] = pn, lid
-        finally:
-            conn.close()
+        active = conn
+        if active is None:
+            owned = _connect_whatsmeow_db()
+            active = owned
+        for chunk in _in_chunks(wanted):
+            marks = _placeholders(chunk)
+            rows = active.execute(
+                f"SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IN ({marks}) OR pn IN ({marks})",  # nosec B608 # marks contains only ? placeholders; both chunks are bound
+                [*chunk, *chunk],
+            ).fetchall()
+            for lid, pn in rows:
+                # Equal parts are the map repeating one identifier, not a pair.
+                # A row found by its LID does not list every LID of that phone,
+                # so the phone side is recorded only when the phone was asked for.
+                if not lid or not pn or lid == pn:
+                    continue
+                pairs[lid] = pn
+                _cache_put("lid_to_pn", lid, pn)
+                if pn in asked:
+                    pairs[pn] = lid
+                    found_lids = lids_for_phone.setdefault(pn, [])
+                    if lid not in found_lids:
+                        found_lids.append(lid)
+        for pn, lids in lids_for_phone.items():
+            _cache_put("pn_to_lid", pn, tuple(lids))
     except sqlite3.Error as e:
+        # A shared connection lets the caller keep reading contacts after a
+        # missing map. An owned connection degrades to no pairs.
+        if conn is not None:
+            raise
         logger.debug("lid-map batch failed: %s", e)
+    finally:
+        if owned is not None:
+            owned.close()
     return pairs
 
 
-def _cached_lid_counterparts(users: Sequence[str]) -> dict[str, str]:
+def _cached_lid_counterparts(users: Sequence[str], conn: sqlite3.Connection | None = None) -> dict[str, str]:
     """`lid_map_counterparts` behind the name cache: one query for the users not seen yet.
 
     Every chat listing asks this (`_chat_twins`), and a pairing changes about as
@@ -2035,10 +2268,18 @@ def _cached_lid_counterparts(users: Sequence[str]) -> dict[str, str]:
         elif cached:
             pairs[user] = cached
     if unseen:
-        found = lid_map_counterparts(unseen)
+        try:
+            found = lid_map_counterparts(unseen, conn)
+        except sqlite3.Error as exc:
+            logger.debug("lid-map batch failed: %s", exc)
+            return pairs
+        # Only the users this call asked for are complete. A phone learned from
+        # one LID is not: that number can have another LID with the saved name.
         for user in unseen:
-            if counterpart := _cache_put("lid_pair", user, found.get(user)):
-                pairs[user] = counterpart
+            other = found.get(user)
+            _cache_put("lid_pair", user, other)
+            if other:
+                pairs[user] = other
     return pairs
 
 
@@ -2212,8 +2453,16 @@ def _paired_lid_chats(cur: sqlite3.Cursor) -> dict[str, str]:
     hit, cached = _cache_get("lid_chats", MESSAGES_DB_PATH)
     if hit:
         return cached
-    lid_jids = [row[0] for row in cur.execute("SELECT jid FROM chats WHERE jid LIKE '%@lid'").fetchall()]
-    counterparts = _cached_lid_counterparts([jid.split("@", 1)[0] for jid in lid_jids]) if lid_jids else {}
+    # Phone chats join the same map read. Name fallback then reuses the pairs
+    # instead of opening whatsmeow_lid_map again for the page.
+    stored = [
+        row[0]
+        for row in cur.execute("SELECT jid FROM chats WHERE jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net'").fetchall()
+    ]
+    lid_jids = [jid for jid in stored if jid.endswith("@lid")]
+    users = [jid.split("@", 1)[0] for jid in stored]
+    users.extend(alternate.split("@", 1)[0] for jid in stored if (alternate := other_phone_spelling(jid)))
+    counterparts = _cached_lid_counterparts(users) if users else {}
     paired = {
         lid_jid: f"{counterparts[lid_jid.split('@', 1)[0]]}@{DEFAULT_USER_SERVER}"
         for lid_jid in lid_jids
@@ -7049,6 +7298,7 @@ def list_unread(
     hide_handled: bool = False,
     exclude_muted: bool = True,
     include_snoozed: bool = False,
+    only_mentions_me: bool = False,
 ) -> dict[str, Any]:
     """Chats with unread inbound messages, each with its newest unread rows.
 
@@ -7080,6 +7330,8 @@ def list_unread(
         limit_chats = page_size(limit_chats, UNREAD_MAX_CHATS, "limit_chats")
         limit_per_chat = page_size(limit_per_chat, UNREAD_MAX_PER_CHAT, "limit_per_chat")
     filter_clause, filter_params = unread_filters(since, max_age_days, exclude_groups, chat_jid, exclude_chat_jid)
+    if only_mentions_me:
+        owner_identity()
     try:
         conn = _connect_messages_db()
         cursor = conn.cursor()
@@ -7115,6 +7367,10 @@ def list_unread(
                     break
         policy_clause, policy_params = CHAT_POLICY.sql_clause("chats.jid")
         spoken_filter = _spoken_filter("messages")
+        if only_mentions_me:
+            mention_clause, mention_params = mentions_me_predicate(cursor, "messages")
+            filter_clause += " AND " + mention_clause
+            filter_params = [*filter_params, *mention_params]
         unread_where = f"""
             FROM chats
             {twin_join}
@@ -7202,6 +7458,8 @@ def list_unread(
                 msg_to_dict(message, notes=notes, identities=identities, mention_users=mentions)
                 for message in chat["messages"]
             ]
+            chat["mentions_me"] = any(message.get("mentions_me") for message in chat["messages"])
+            chat["mentions_owner"] = any(message.get("mentions_owner") for message in chat["messages"])
         return {"chats": chats, "total_unread": total, "chats_with_unread": len(chats)}
     except sqlite3.Error as e:
         logger.error("Database error: %s", e)
@@ -7242,6 +7500,7 @@ def list_unanswered(
     ignore_closing_messages: bool = False,
     include_group_mentions: bool = False,
     min_messages: int = 0,
+    only_mentions_me: bool = False,
 ) -> list[dict[str, Any]]:
     """Items of one page of list_unanswered_page."""
     return list_unanswered_page(
@@ -7258,6 +7517,7 @@ def list_unanswered(
         ignore_closing_messages=ignore_closing_messages,
         include_group_mentions=include_group_mentions,
         min_messages=min_messages,
+        only_mentions_me=only_mentions_me,
     ).items
 
 
@@ -7672,8 +7932,11 @@ def count_unanswered(
     include_snoozed: bool = False,
     ignore_closing_messages: bool = False,
     min_messages: int = 0,
+    only_mentions_me: bool = False,
 ) -> int:
     """How many chats are waiting for a reply, without returning any of them."""
+    if only_mentions_me:
+        owner_identity()
     try:
         conn = _connect_messages_db()
         cur = conn.cursor()
@@ -7690,6 +7953,10 @@ def count_unanswered(
             _chat_twins(cur),
         )
         triage_clause, triage_params = _install_triage_filter(conn, hide_handled, exclude_muted, include_snoozed)
+        if only_mentions_me:
+            mention_clause, mention_params = mentions_me_predicate(cur, "messages")
+            from_where += " AND " + mention_clause
+            params = [*params, *mention_params]
         cur.execute(f"{prefix}SELECT COUNT(*) {from_where} {triage_clause}", (*params, *triage_params))
         row = cur.fetchone()
         return int(row[0]) if row else 0
@@ -7716,6 +7983,7 @@ def list_unanswered_page(
     ignore_closing_messages: bool = False,
     include_group_mentions: bool = False,
     min_messages: int = 0,
+    only_mentions_me: bool = False,
 ) -> PageResult:
     """Chats whose newest stored message is inbound: the other side spoke last.
 
@@ -7746,7 +8014,7 @@ def list_unanswered_page(
     limit = page_size(limit, UNANSWERED_MAX_LIMIT)
     cursor_state = decode_cursor(cursor, "unanswered")
     # Resolve "who am I" before opening the database (see list_messages_page).
-    if include_group_mentions:
+    if include_group_mentions or only_mentions_me:
         owner_identity()
 
     try:
@@ -7775,20 +8043,32 @@ def list_unanswered_page(
         if cursor_state is not None:
             keyset_clause = "AND (messages.timestamp < ? OR (messages.timestamp = ? AND chats.jid > ?))"
             keyset_params = [cursor_state["t"], cursor_state["t"], cursor_state["j"]]
+        if only_mentions_me:
+            mention_clause, mention_params = mentions_me_predicate(cur, "messages")
+            from_where += " AND " + mention_clause
+            where_params = (*where_params, *mention_params)
+        mention_column = "messages.mentions" if _has_mentions_column(cur) else "NULL"
 
         cur.execute(
             f"""
             {prefix}SELECT chats.jid, chats.name, chats.last_message_time,
                    {last_message_select},
                    messages.is_from_me, {read_marker},
-                   messages.id IS NOT NULL, messages.timestamp
+                   messages.id IS NOT NULL, messages.timestamp, {mention_column}
             {from_where} {triage_clause} {keyset_clause}
             ORDER BY messages.timestamp DESC, chats.jid ASC
             LIMIT ?
             """,
             (*where_params, *triage_params, *keyset_params, limit + 1),
         )
-        rows = cur.fetchall()
+        # The historical nine columns stay the row the cursor and Chat read.
+        # Mention text and the mention-only flag travel beside them.
+        mention_text: dict[str, str | None] = {}
+        forced_me: dict[str, bool] = {}
+        rows = []
+        for row in cur.fetchall():
+            rows.append(tuple(row)[:9])
+            mention_text[row[0]] = row[9]
         mentions_by_chat: dict[str, tuple[str, str]] = {}
         if include_group_mentions:
             # exclude_groups wins: it says "no groups", so no group is added back
@@ -7818,6 +8098,8 @@ def list_unanswered_page(
                     triage_clause=triage_clause,
                     triage_params=triage_params,
                 )
+            for row in extra:
+                forced_me[row[0]] = True
             rows = _merge_by_anchor(rows, extra, limit + 1)
             # Same bounds as the rows, and the same closing-message rule: the
             # mention named here is the one the page was built around, never a
@@ -7857,6 +8139,11 @@ def list_unanswered_page(
             item = chat_to_dict(chat)
             item["last_inbound_time"] = row[8]
             item["age_hours"] = _hours_since(row[8])
+            mentions_me, mentions_owner = _row_mention_flags(
+                mention_text.get(row[0]), forced_me=forced_me.get(row[0], False)
+            )
+            item["mentions_me"] = mentions_me
+            item["mentions_owner"] = mentions_owner
             if include_group_mentions:
                 # Keyed by the row, not by chat.jid: merge() has just relabelled
                 # a pair to its phone spelling, which need not be the row's.
