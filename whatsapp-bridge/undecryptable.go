@@ -58,13 +58,14 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
 		return
 	}
+	senderUser, senderServer := splitSenderJID(storedSender(sender))
 	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
 	if !b.storeLive("undecryptable marker", v.Info.ID, chat.String(), func() error {
 		if err := b.Store.EnsureChat(chat.String(), name); err != nil {
 			return err
 		}
 		_, err := b.Store.db.Exec(`INSERT INTO messages (id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type)
-			VALUES (?, ?, ?, ?, '', ?, ?, 'undecryptable') ON CONFLICT(id, chat_jid) DO NOTHING`, v.Info.ID, chat.String(), sender.User, sender.Server, dbTime(v.Info.Timestamp), v.Info.IsFromMe)
+			VALUES (?, ?, ?, ?, '', ?, ?, 'undecryptable') ON CONFLICT(id, chat_jid) DO NOTHING`, v.Info.ID, chat.String(), senderUser, senderServer, dbTime(v.Info.Timestamp), v.Info.IsFromMe)
 		return err
 	}) {
 		return

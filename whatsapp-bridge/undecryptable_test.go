@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -253,5 +254,19 @@ func TestUndecryptableTwinReplacement(t *testing.T) {
 		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[0],MediaType:"undecryptable",Timestamp:stamp}); err != nil { t.Fatal(err) }
 		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[1],PendingChatAlias:chats[0],Content:"real",Timestamp:stamp.Add(time.Hour)}); err != nil { t.Fatal(err) }
 		if b.isUndecryptable(chats[0],"twin") { t.Fatal("twin marker remained") }
+	}
+}
+
+func TestUndecryptableSenderNamespace(t *testing.T) {
+	for _, server := range []string{types.DefaultUserServer,types.HiddenUserServer,"hosted",""} {
+		b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+		phone := types.NewJID("5511999999999",types.DefaultUserServer)
+		sender := types.NewJID("123456789",server)
+		info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:sender},ID:"namespace",Timestamp:time.Now()}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+		var gotUser string; var gotServer sql.NullString
+		if err := b.Store.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id=?`,info.ID).Scan(&gotUser,&gotServer); err != nil { t.Fatal(err) }
+		user, namespace := splitSenderJID(storedSender(resolveUserJID(b.currentClient(),sender,senderAltForMessage(b.currentClient(),info))))
+		if gotUser != user || (namespace == nil && gotServer.Valid) || (namespace != nil && gotServer.String != namespace) { t.Fatalf("namespace %q %v",gotUser,gotServer) }
 	}
 }
