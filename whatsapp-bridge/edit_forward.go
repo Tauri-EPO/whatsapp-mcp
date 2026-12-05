@@ -131,6 +131,16 @@ func handleEditMessage(store *MessageStore, edit editFunc, policy chatPolicyReso
 			writeEditForward(w, http.StatusBadRequest, editForwardResponse{Message: "text must not be empty"})
 			return
 		}
+		// A marker cannot supply the original text that an archived edit preserves.
+		var marker bool
+		if err := store.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND chat_jid=? AND media_type='undecryptable')`, id, chat.String()).Scan(&marker); err != nil {
+			writeEditForward(w, http.StatusInternalServerError, editForwardResponse{Message: "Failed to look up message: " + err.Error()})
+			return
+		}
+		if marker {
+			writeEditForward(w, http.StatusNotFound, editForwardResponse{Message: "Message has not been decrypted in the local archive"})
+			return
+		}
 		isFromMe, err := store.GetMessageIsFromMe(id, chat.String())
 		if err != nil {
 			writeEditForward(w, http.StatusInternalServerError, editForwardResponse{Message: "Failed to look up message: " + err.Error()})

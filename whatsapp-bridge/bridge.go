@@ -271,7 +271,7 @@ type Bridge struct {
 	UndecryptableDelay    time.Duration
 	UnavailableRequest    func(context.Context, types.MessageInfo) error
 	undecryptableRequests undecryptableRequests
-	undecryptableWait func(context.Context, time.Duration, <-chan struct{}) bool
+	undecryptableWait     func(context.Context, time.Duration, <-chan struct{}) bool
 	// mediaRetry routes MediaRetry events to waiting downloads (see mediaRetryHub).
 	mediaRetry *mediaRetryHub
 	// mediaRetryCooldown keeps a failed media retry from being sent to the

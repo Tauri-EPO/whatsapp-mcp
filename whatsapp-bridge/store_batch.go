@@ -266,7 +266,9 @@ func (b *messageBatch) StoreMessage(message storedMessage) error {
 		}
 		if message.PendingChatAlias != "" && message.PendingChatAlias != message.ChatJID {
 			// A twin marker is diagnostic state, not a removed archive message.
-			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil { return err }
+			if _, err := b.tx.Exec(`DELETE FROM messages WHERE chat_jid = ? AND id = ? AND media_type = 'undecryptable'`, message.PendingChatAlias, message.ID); err != nil {
+				return err
+			}
 		}
 		now := b.store.pendingMetadataNow()
 		if !b.pendingChecked {

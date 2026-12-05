@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-"database/sql"
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -92,7 +92,9 @@ func TestUndecryptableRequests(t *testing.T) {
 				return nil
 			}
 			v := &events.UndecryptableMessage{Info: info, IsUnavailable: mode == "unavailable"}
-			if mode == "view_once" { v.UnavailableType = "view_once" }
+			if mode == "view_once" {
+				v.UnavailableType = "view_once"
+			}
 			if mode == "hidden" {
 				v.DecryptFailMode = events.DecryptFailHide
 			}
@@ -198,173 +200,298 @@ func TestUndecryptableDoesNotEstablishReceiptOriginal(t *testing.T) {
 func TestUndecryptableControlStanzaCleanup(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 	phone := types.NewJID("5511999999999", types.DefaultUserServer)
-	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID:"control", Timestamp:time.Now()}
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "control", Timestamp: time.Now()}
 	info.Category = "peer"
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-	if b.isUndecryptable(phone.String(), info.ID) { t.Fatal("peer marker") }
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	if b.isUndecryptable(phone.String(), info.ID) {
+		t.Fatal("peer marker")
+	}
 	info.Category = ""
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{ProtocolMessage:&waE2E.ProtocolMessage{Type:waE2E.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}}})
-	if b.isUndecryptable(phone.String(), info.ID) { t.Fatal("control marker survived decryption") }
-	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{Conversation:proto.String("hello")}})
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{Type: waE2E.ProtocolMessage_APP_STATE_SYNC_KEY_SHARE.Enum()}}})
+	if b.isUndecryptable(phone.String(), info.ID) {
+		t.Fatal("control marker survived decryption")
+	}
+	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("hello")}})
 	b.clearUndecryptableMarker(phone.String(), info.ID)
 	var content string
-	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&content); err != nil || content != "hello" { t.Fatal(content,err) }
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=? AND chat_jid=?`, info.ID, phone.String()).Scan(&content); err != nil || content != "hello" {
+		t.Fatal(content, err)
+	}
 }
 
 func TestUndecryptableOriginalDefersEdit(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 	phone := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now()
-	info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone, Sender:phone}, ID:"original", Timestamp:stamp}
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-	editInfo := info; editInfo.ID = "edit"
-	b.handleMessage(&events.Message{Info:editInfo, Message:pendingEditMessage(info.ID,"edited",stamp.Add(time.Minute),true)})
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "original", Timestamp: stamp}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+	editInfo := info
+	editInfo.ID = "edit"
+	b.handleMessage(&events.Message{Info: editInfo, Message: pendingEditMessage(info.ID, "edited", stamp.Add(time.Minute), true)})
 	var content string
-	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=?`, info.ID).Scan(&content); err != nil || content != "" { t.Fatal(content,err) }
-	b.handleMessage(&events.Message{Info:info, Message:&waE2E.Message{Conversation:proto.String("original")}})
+	if err := b.Store.db.QueryRow(`SELECT content FROM messages WHERE id=?`, info.ID).Scan(&content); err != nil || content != "" {
+		t.Fatal(content, err)
+	}
+	b.handleMessage(&events.Message{Info: info, Message: &waE2E.Message{Conversation: proto.String("original")}})
 	var original string
-	if err := b.Store.db.QueryRow(`SELECT content,original_content FROM messages WHERE id=?`,info.ID).Scan(&content,&original); err != nil || content != "edited" || original != "original" { t.Fatal(content,original,err) }
+	if err := b.Store.db.QueryRow(`SELECT content,original_content FROM messages WHERE id=?`, info.ID).Scan(&content, &original); err != nil || content != "edited" || original != "original" {
+		t.Fatal(content, original, err)
+	}
 }
 
 func TestUndecryptableTwinReplacement(t *testing.T) {
-	phone := types.NewJID("5511999999999",types.DefaultUserServer)
-	lid := types.NewJID("123456789",types.HiddenUserServer)
-	for _, history := range []bool{false,true} {
-		t.Run(fmt.Sprint(history),func(t *testing.T) {
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
+	lid := types.NewJID("123456789", types.HiddenUserServer)
+	for _, history := range []bool{false, true} {
+		t.Run(fmt.Sprint(history), func(t *testing.T) {
 			mapping := &mockLIDStore{}
-			b := testBridge(t,newTestClient(mapping),newTestMessageStore(t),installRecordingLogger(t))
+			b := testBridge(t, newTestClient(mapping), newTestMessageStore(t), installRecordingLogger(t))
 			stamp := time.Now().Truncate(time.Second)
-			info := types.MessageInfo{MessageSource:types.MessageSource{Chat:lid,Sender:lid},ID:"late-map",Timestamp:stamp}
-			b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-			mapping.pnByLID = map[types.JID]types.JID{lid:phone}; mapping.lidByPN = map[types.JID]types.JID{phone:lid}
-			info.Chat, info.Sender, info.Timestamp = phone,phone,stamp.Add(time.Hour)
-			payload := &waE2E.Message{Conversation:proto.String("recovered")}
+			info := types.MessageInfo{MessageSource: types.MessageSource{Chat: lid, Sender: lid}, ID: "late-map", Timestamp: stamp}
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			mapping.pnByLID = map[types.JID]types.JID{lid: phone}
+			mapping.lidByPN = map[types.JID]types.JID{phone: lid}
+			info.Chat, info.Sender, info.Timestamp = phone, phone, stamp.Add(time.Hour)
+			payload := &waE2E.Message{Conversation: proto.String("recovered")}
 			if history {
-				b.handleHistorySync(&events.HistorySync{Data:&waHistorySync.HistorySync{SyncType:waHistorySync.HistorySync_RECENT.Enum(),Conversations:[]*waHistorySync.Conversation{{ID:proto.String(phone.String()),Messages:[]*waHistorySync.HistorySyncMsg{{Message:&waWeb.WebMessageInfo{Key:&waCommon.MessageKey{ID:proto.String(info.ID)},MessageTimestamp:proto.Uint64(uint64(info.Timestamp.Unix())),Message:payload}}}}}}}) //nolint:gosec // positive fixture timestamp
-			} else { b.handleMessage(&events.Message{Info:info,Message:payload}) }
-			var count int; var raw any
-			if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`,info.ID).Scan(&count); err != nil || count != 1 { t.Fatal(count,err) }
-			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+				b.handleHistorySync(&events.HistorySync{Data: &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_RECENT.Enum(), Conversations: []*waHistorySync.Conversation{{ID: proto.String(phone.String()), Messages: []*waHistorySync.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: proto.String(info.ID)}, MessageTimestamp: proto.Uint64(uint64(info.Timestamp.Unix())), Message: payload}}}}}}}) //nolint:gosec // positive fixture timestamp
+			} else {
+				b.handleMessage(&events.Message{Info: info, Message: payload})
+			}
+			var count int
+			var raw any
+			if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`, info.ID).Scan(&count); err != nil || count != 1 {
+				t.Fatal(count, err)
+			}
+			if err := b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`, info.ID, phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+				t.Fatal(raw, err)
+			}
 		})
 	}
-	for _, chats := range [][2]string{{phone.String(),lid.String()},{lid.String(),phone.String()}} {
-		b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
-		seedChats(t,b.Store,chats[0],chats[1])
+	for _, chats := range [][2]string{{phone.String(), lid.String()}, {lid.String(), phone.String()}} {
+		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+		seedChats(t, b.Store, chats[0], chats[1])
 		stamp := time.Now().Truncate(time.Second)
-		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[0],MediaType:"undecryptable",Timestamp:stamp}); err != nil { t.Fatal(err) }
-		if err := b.Store.StoreMessage(storedMessage{ID:"twin",ChatJID:chats[1],PendingChatAlias:chats[0],Content:"real",Timestamp:stamp.Add(time.Hour)}); err != nil { t.Fatal(err) }
-		if b.isUndecryptable(chats[0],"twin") { t.Fatal("twin marker remained") }
+		if err := b.Store.StoreMessage(storedMessage{ID: "twin", ChatJID: chats[0], MediaType: "undecryptable", Timestamp: stamp}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Store.StoreMessage(storedMessage{ID: "twin", ChatJID: chats[1], PendingChatAlias: chats[0], Content: "real", Timestamp: stamp.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if b.isUndecryptable(chats[0], "twin") {
+			t.Fatal("twin marker remained")
+		}
 	}
 }
 
 func TestUndecryptableSenderNamespace(t *testing.T) {
-	for _, server := range []string{types.DefaultUserServer,types.HiddenUserServer,"hosted",""} {
-		b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
-		phone := types.NewJID("5511999999999",types.DefaultUserServer)
-		sender := types.NewJID("123456789",server)
-		info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:sender},ID:"namespace",Timestamp:time.Now()}
-		b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-		var gotUser string; var gotServer sql.NullString
-		if err := b.Store.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id=?`,info.ID).Scan(&gotUser,&gotServer); err != nil { t.Fatal(err) }
-		user, namespace := splitSenderJID(storedSender(resolveUserJID(b.currentClient(),sender,senderAltForMessage(b.currentClient(),info))))
-		if gotUser != user || (namespace == nil && gotServer.Valid) || (namespace != nil && gotServer.String != namespace) { t.Fatalf("namespace %q %v",gotUser,gotServer) }
+	for _, server := range []string{types.DefaultUserServer, types.HiddenUserServer, "hosted", ""} {
+		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+		phone := types.NewJID("5511999999999", types.DefaultUserServer)
+		sender := types.NewJID("123456789", server)
+		info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: sender}, ID: "namespace", Timestamp: time.Now()}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		var gotUser string
+		var gotServer sql.NullString
+		if err := b.Store.db.QueryRow(`SELECT sender,sender_server FROM messages WHERE id=?`, info.ID).Scan(&gotUser, &gotServer); err != nil {
+			t.Fatal(err)
+		}
+		user, namespace := splitSenderJID(storedSender(resolveUserJID(b.currentClient(), sender, senderAltForMessage(b.currentClient(), info))))
+		if gotUser != user || (namespace == nil && gotServer.Valid) || (namespace != nil && gotServer.String != namespace) {
+			t.Fatalf("namespace %q %v", gotUser, gotServer)
+		}
 	}
 }
 
 func TestUndecryptableDuplicateDoesNotAdvanceChat(t *testing.T) {
-	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
-	phone := types.NewJID("5511999999999",types.DefaultUserServer)
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	phone := types.NewJID("5511999999999", types.DefaultUserServer)
 	stamp := time.Now().Truncate(time.Second)
-	info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:phone},ID:"duplicate",Timestamp:stamp}
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "duplicate", Timestamp: stamp}
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 	info.Timestamp = stamp.Add(time.Hour)
-	b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
 	var raw any
-	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
+	if err := b.Store.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, phone.String()).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+		t.Fatal(raw, err)
+	}
 }
 
 func TestUndecryptableQueueRetainsRefusedRequests(t *testing.T) {
-	for _, refusal := range []string{"offline","tokens","expired"} {
-		t.Run(refusal,func(t *testing.T) {
-			b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
-			var connected atomic.Bool; connected.Store(refusal != "offline")
+	for _, refusal := range []string{"offline", "tokens", "expired"} {
+		t.Run(refusal, func(t *testing.T) {
+			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+			var connected atomic.Bool
+			connected.Store(refusal != "offline")
 			b.Connected = connected.Load
 			b.UndecryptableDelay = -time.Second
-			waiting := make(chan struct{},1); resume := make(chan struct{})
-			b.undecryptableWait = func(ctx context.Context,_ time.Duration,_ <-chan struct{}) bool { select { case waiting<-struct{}{}: case <-ctx.Done():return false }; select { case <-resume:return true; case <-ctx.Done():return false } }
-			sent := make(chan struct{},1)
-			b.UnavailableRequest = func(context.Context,types.MessageInfo) error { sent<-struct{}{}; return nil }
+			waiting := make(chan struct{}, 1)
+			resume := make(chan struct{})
+			b.undecryptableWait = func(ctx context.Context, _ time.Duration, _ <-chan struct{}) bool {
+				select {
+				case waiting <- struct{}{}:
+				case <-ctx.Done():
+					return false
+				}
+				select {
+				case <-resume:
+					return true
+				case <-ctx.Done():
+					return false
+				}
+			}
+			sent := make(chan struct{}, 1)
+			b.UnavailableRequest = func(context.Context, types.MessageInfo) error { sent <- struct{}{}; return nil }
 			b.undecryptableRequests.refilled = time.Now()
-			phone := types.NewJID("5511999999999",types.DefaultUserServer)
-			info := types.MessageInfo{MessageSource:types.MessageSource{Chat:phone,Sender:phone},ID:"queued",Timestamp:time.Now()}
-			b.handleUndecryptable(&events.UndecryptableMessage{Info:info})
-			select { case <-waiting: case <-time.After(5*time.Second):t.Fatal("worker did not reach wait") }
+			phone := types.NewJID("5511999999999", types.DefaultUserServer)
+			info := types.MessageInfo{MessageSource: types.MessageSource{Chat: phone, Sender: phone}, ID: "queued", Timestamp: time.Now()}
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+			select {
+			case <-waiting:
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not reach wait")
+			}
 			r := &b.undecryptableRequests
 			r.mu.Lock()
-			if len(r.jobs)!=1 { t.Error("refused job lost") }
-			for key,job := range r.jobs { job.ready=time.Now().Add(-time.Second); if refusal=="expired" { job.expires=time.Now().Add(-time.Second) }; r.jobs[key]=job }
-			r.tokens=5; r.refilled=time.Now(); r.mu.Unlock()
+			if len(r.jobs) != 1 {
+				t.Error("refused job lost")
+			}
+			for key, job := range r.jobs {
+				job.ready = time.Now().Add(-time.Second)
+				if refusal == "expired" {
+					job.expires = time.Now().Add(-time.Second)
+				}
+				r.jobs[key] = job
+			}
+			r.tokens = 5
+			r.refilled = time.Now()
+			r.mu.Unlock()
 			connected.Store(true)
-			resume<-struct{}{}
-			select { case <-waiting: case <-time.After(5*time.Second):t.Fatal("worker did not settle") }
-			if refusal=="expired" { select { case <-sent:t.Fatal("expired request sent"); default: } } else { select { case <-sent: default:t.Fatal("refused request never resumed") } }
-			r.mu.Lock(); remaining:=len(r.jobs); r.mu.Unlock()
-			if remaining!=0 { t.Fatal("settled job retained") }
+			resume <- struct{}{}
+			select {
+			case <-waiting:
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker did not settle")
+			}
+			if refusal == "expired" {
+				select {
+				case <-sent:
+					t.Fatal("expired request sent")
+				default:
+				}
+			} else {
+				select {
+				case <-sent:
+				default:
+					t.Fatal("refused request never resumed")
+				}
+			}
+			r.mu.Lock()
+			remaining := len(r.jobs)
+			r.mu.Unlock()
+			if remaining != 0 {
+				t.Fatal("settled job retained")
+			}
 		})
 	}
 }
 
 func TestUndecryptableQueueCapacityDrop(t *testing.T) {
-	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
-	r := &b.undecryptableRequests; r.seen=map[string]time.Time{}
-	for i:= range undecryptableRequestCapacity { r.seen[fmt.Sprint(i)]=time.Now().Add(time.Hour) }
-	b.queueUndecryptableRequest(types.MessageInfo{ID:"overflow"},"5511999999999@s.whatsapp.net")
-	if b.metrics.undecryptableRequests[3].Load()!=1 || len(r.jobs)!=0 || r.running { t.Fatal("capacity drop not bounded and counted") }
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
+	r := &b.undecryptableRequests
+	r.seen = map[string]time.Time{}
+	for i := range undecryptableRequestCapacity {
+		r.seen[fmt.Sprint(i)] = time.Now().Add(time.Hour)
+	}
+	b.queueUndecryptableRequest(types.MessageInfo{ID: "overflow"}, "5511999999999@s.whatsapp.net")
+	if b.metrics.undecryptableRequests[3].Load() != 1 || len(r.jobs) != 0 || r.running {
+		t.Fatal("capacity drop not bounded and counted")
+	}
 }
 
 func TestUndecryptablePeerHistoryGuard(t *testing.T) {
-	for _, marker := range []bool{false,true} {
-		t.Run(fmt.Sprint(marker),func(t *testing.T) {
-			b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	for _, marker := range []bool{false, true} {
+		t.Run(fmt.Sprint(marker), func(t *testing.T) {
+			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			fixture := shareHistoryFixture(1)
-			conv := fixture.Data.Conversations[0]; row:=conv.Messages[0].Message
-			seedChats(t,b.Store,conv.GetID())
-			kind,content := "","authoritative"
-			if marker { kind,content="undecryptable","" }
-			if err:=b.Store.StoreMessage(storedMessage{ID:row.Key.GetID(),ChatJID:conv.GetID(),Content:content,MediaType:kind,Timestamp:time.Now()}); err!=nil { t.Fatal(err) }
-			row.Message=&waE2E.Message{Conversation:proto.String("peer recovered")}
-			b.handleHistorySyncWithSharesContext(b.ctx,fixture,false,true)
-			if err:=b.Store.db.QueryRow(`SELECT content,media_type FROM messages WHERE id=? AND chat_jid=?`,row.Key.GetID(),conv.GetID()).Scan(&content,&kind); err!=nil { t.Fatal(err) }
-			if marker { if content!="peer recovered" || kind!="" { t.Fatal(content,kind) } } else if content!="authoritative" { t.Fatal("peer replaced real row") }
+			conv := fixture.Data.Conversations[0]
+			row := conv.Messages[0].Message
+			seedChats(t, b.Store, conv.GetID())
+			kind, content := "", "authoritative"
+			if marker {
+				kind, content = "undecryptable", ""
+			}
+			if err := b.Store.StoreMessage(storedMessage{ID: row.Key.GetID(), ChatJID: conv.GetID(), Content: content, MediaType: kind, Timestamp: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			row.Message = &waE2E.Message{Conversation: proto.String("peer recovered")}
+			b.handleHistorySyncWithSharesContext(b.ctx, fixture, false, true)
+			if err := b.Store.db.QueryRow(`SELECT content,media_type FROM messages WHERE id=? AND chat_jid=?`, row.Key.GetID(), conv.GetID()).Scan(&content, &kind); err != nil {
+				t.Fatal(err)
+			}
+			if marker {
+				if content != "peer recovered" || kind != "" {
+					t.Fatal(content, kind)
+				}
+			} else if content != "authoritative" {
+				t.Fatal("peer replaced real row")
+			}
 		})
 	}
 }
 
 func TestUndecryptableMetricFamilyOrdering(t *testing.T) {
-	b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 	text := b.renderMetrics()
-	firstEnd:=strings.LastIndex(text,"whatsapp_bridge_undecryptable_total{")
-	secondStart:=strings.Index(text,"# HELP whatsapp_bridge_undecryptable_rerequests_total")
-	if firstEnd<0 || secondStart<firstEnd { t.Fatal("metric families interleaved") }
-	if !strings.Contains(text,`result="dropped"} 0`) { t.Fatal("missing zero drop series") }
+	firstEnd := strings.LastIndex(text, "whatsapp_bridge_undecryptable_total{")
+	secondStart := strings.Index(text, "# HELP whatsapp_bridge_undecryptable_rerequests_total")
+	if firstEnd < 0 || secondStart < firstEnd {
+		t.Fatal("metric families interleaved")
+	}
+	if !strings.Contains(text, `result="dropped"} 0`) {
+		t.Fatal("missing zero drop series")
+	}
 }
 
 func TestUndecryptableChatTimeRetryAndDiagnostic(t *testing.T) {
 	ms, lock := lockedProductionStore(t)
-	rec:=installRecordingLogger(t)
-	b:=testBridge(t,newTestClient(&mockLIDStore{}),ms,rec)
-	chat:="5511999999999@s.whatsapp.net"
-	seedChats(t,ms,chat)
-	release:=lock()
-	attempts:=0
-	b.storeRetryWait=func(time.Duration) bool { attempts++; release(); return true }
-	stamp:=time.Now().Truncate(time.Second)
-	b.storeMarkerChatTime(chat,stamp)
-	if attempts!=1 { t.Fatalf("retry waits=%d",attempts) }
+	rec := installRecordingLogger(t)
+	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, rec)
+	chat := "5511999999999@s.whatsapp.net"
+	seedChats(t, ms, chat)
+	release := lock()
+	attempts := 0
+	b.storeRetryWait = func(time.Duration) bool { attempts++; release(); return true }
+	stamp := time.Now().Truncate(time.Second)
+	b.storeMarkerChatTime(chat, stamp)
+	if attempts != 1 {
+		t.Fatalf("retry waits=%d", attempts)
+	}
 	var raw any
-	if err:=ms.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`,chat).Scan(&raw); err!=nil || !anchorTime(raw).Equal(stamp) { t.Fatal(raw,err) }
-	if _,err:=ms.db.Exec(`CREATE TRIGGER refuse_marker_time BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT,'controlled marker time failure'); END`); err!=nil { t.Fatal(err) }
-	b.storeMarkerChatTime(chat,stamp.Add(time.Hour))
-	if !strings.Contains(rec.String(),"controlled marker time failure") { t.Fatal("chat-time diagnostic omitted error") }
+	if err := ms.db.QueryRow(`SELECT last_message_time FROM chats WHERE jid=?`, chat).Scan(&raw); err != nil || !anchorTime(raw).Equal(stamp) {
+		t.Fatal(raw, err)
+	}
+	if _, err := ms.db.Exec(`CREATE TRIGGER refuse_marker_time BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT,'controlled marker time failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	b.storeMarkerChatTime(chat, stamp.Add(time.Hour))
+	if !strings.Contains(rec.String(), "controlled marker time failure") {
+		t.Fatal("chat-time diagnostic omitted error")
+	}
+}
+
+func TestUndecryptableOutboundEditRefused(t *testing.T) {
+	ms := seedEditStore(t)
+	if _, err := ms.db.Exec(`UPDATE messages SET media_type='undecryptable',content='' WHERE id='MINE'`); err != nil {
+		t.Fatal(err)
+	}
+	h := handleEditMessage(ms, func(context.Context, types.JID, types.MessageID, string) (int64, error) {
+		t.Fatal("marker edited remotely")
+		return 0, nil
+	}, chatPolicy{}, storeWriteOwner(t, ms))
+	code, _ := efPost(t, h, `{"chat_jid":"`+efChat+`","message_id":"MINE","text":"edited"}`)
+	if code != 404 {
+		t.Fatalf("marker edit status=%d", code)
+	}
 }

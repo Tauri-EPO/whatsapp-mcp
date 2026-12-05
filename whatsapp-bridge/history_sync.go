@@ -444,7 +444,9 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 					if preparationErr == nil {
 						alias, chatAlias, pendingPreparation, preparationErr = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, stored, own)
 					}
-					if chatAlias == "" { chatAlias = b.markerAlias(resolved, jid) }
+					if chatAlias == "" {
+						chatAlias = b.markerAlias(resolved, jid, row.Message.GetKey().GetID())
+					}
 					prepared[row] = preparedSender{jid: sender, stored: stored, wire: wireSender, alias: alias, chatAlias: chatAlias, pendingPreparation: pendingPreparation, own: own, err: preparationErr}
 				}
 				if stopping() {
