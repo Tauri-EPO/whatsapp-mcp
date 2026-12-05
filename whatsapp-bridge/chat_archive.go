@@ -300,6 +300,8 @@ func (b *Bridge) sendAppState(ctx context.Context, patch appstate.PatchInfo) err
 
 // Called with the app-state writer held, immediately before the SDK send.
 func (b *Bridge) sendAppStateConnected(ctx context.Context, patch appstate.PatchInfo) error {
-	if !b.Connected() { return appStateNotSentError{whatsmeow.ErrNotConnected} }
+	if !b.Connected() {
+		return appStateNotSentError{whatsmeow.ErrNotConnected}
+	}
 	return b.SendAppState(ctx, patch)
 }

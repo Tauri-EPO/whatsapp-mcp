@@ -445,7 +445,7 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			sender=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender ELSE d.sender END,
 			is_from_me=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.is_from_me ELSE d.is_from_me END,
 			content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.content ELSE d.content END,
-			message_edit_timestamp=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
+			message_edit_timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
 			original_content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.original_content ELSE d.original_content END,
 			mentions=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.mentions ELSE d.mentions END,
 			media_type=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_type ELSE d.media_type END,

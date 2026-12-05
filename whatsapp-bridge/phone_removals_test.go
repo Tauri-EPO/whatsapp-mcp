@@ -19,8 +19,8 @@ func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 	chat := types.NewJID("222", types.DefaultUserServer)
 	before := time.Now()
-	b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error { return whatsmeow.ErrNotConnected }
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error { return whatsmeow.ErrNotConnected }
 	err := b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
 	rec := httptest.NewRecorder()
 	writeAppStateResult(rec, err, map[string]any{}, "Chat delete")
@@ -33,22 +33,30 @@ func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
 }
 
 func TestAppStateDisconnectedBeforeSendIsDefinite(t *testing.T) {
-	for _,endpoint:=range []string{"archive_chat","label_chat","delete_chat","delete_for_me"} {
-		t.Run(endpoint,func(t *testing.T){
-			b:=testBridge(t,newTestClient(nil),newTestMessageStore(t),testLogger())
-			b.Connected=func()bool{return false}
-			b.SendAppState=func(context.Context,appstate.PatchInfo)error{t.Fatal("disconnected SDK send");return nil}
-			patch:=appstate.PatchInfo{}
-			send:=b.sendAppState
-			if endpoint=="delete_chat" || endpoint=="delete_for_me" {
-				index:=[]string{appstate.IndexDeleteChat,"222@s.whatsapp.net","0"}
-				if endpoint=="delete_for_me" {index=[]string{appstate.IndexDeleteMessageForMe,"222@s.whatsapp.net","MSG","0","0"}}
-				patch.Mutations=[]appstate.MutationInfo{{Index:index}};send=b.sendRemovalAppState
+	for _, endpoint := range []string{"archive_chat", "label_chat", "delete_chat", "delete_for_me"} {
+		t.Run(endpoint, func(t *testing.T) {
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+			b.Connected = func() bool { return false }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error { t.Fatal("disconnected SDK send"); return nil }
+			patch := appstate.PatchInfo{}
+			send := b.sendAppState
+			if endpoint == "delete_chat" || endpoint == "delete_for_me" {
+				index := []string{appstate.IndexDeleteChat, "222@s.whatsapp.net", "0"}
+				if endpoint == "delete_for_me" {
+					index = []string{appstate.IndexDeleteMessageForMe, "222@s.whatsapp.net", "MSG", "0", "0"}
+				}
+				patch.Mutations = []appstate.MutationInfo{{Index: index}}
+				send = b.sendRemovalAppState
 			}
-			err:=send(context.Background(),patch)
-			rec:=httptest.NewRecorder();writeAppStateResult(rec,err,map[string]any{},endpoint)
-			if rec.Code!=503 || !strings.Contains(rec.Body.String(),"was not applied; safe to retry") || strings.Contains(rec.Body.String(),"unknown") {t.Fatal(rec.Code,rec.Body.String())}
-			if len(b.ownRemovals)!=0 {t.Fatal("not-sent key retained")}
+			err := send(context.Background(), patch)
+			rec := httptest.NewRecorder()
+			writeAppStateResult(rec, err, map[string]any{}, endpoint)
+			if rec.Code != 503 || !strings.Contains(rec.Body.String(), "was not applied; safe to retry") || strings.Contains(rec.Body.String(), "unknown") {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			if len(b.ownRemovals) != 0 {
+				t.Fatal("not-sent key retained")
+			}
 		})
 	}
 }
@@ -121,8 +129,8 @@ func TestPhoneRemovalOwnPatchEcho(t *testing.T) {
 				id = "ECHO"
 				index = []string{appstate.IndexDeleteMessageForMe, chat.String(), id, "0", "0"}
 			}
-			b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
 				b.recordPhoneRemoval(kind, chat, id, false) // even before SendAppState returns
 				return nil
 			}
@@ -148,8 +156,8 @@ func TestPhoneRemovalRefusedPatchDoesNotSuppress(t *testing.T) {
 	log := &recordingLogger{}
 	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
 	chat := types.NewJID("222", types.DefaultUserServer)
-	b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
 		b.recordPhoneRemoval("delete_chat", chat, "", false)
 		return fmt.Errorf("%w: refused", whatsmeow.ErrAppStateUpdate)
 	}
@@ -168,8 +176,8 @@ func TestPhoneRemovalUnknownOutcomeReconcilesObservation(t *testing.T) {
 			log := &recordingLogger{}
 			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
 			chat := types.NewJID("222", types.DefaultUserServer)
-			b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
 				if early {
 					b.recordPhoneRemoval("delete_chat", chat, "", false)
 				}
@@ -230,8 +238,8 @@ func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
 	for _, sendErr := range []error{nil, fmt.Errorf("failed to fetch app state after sending update: %w", context.DeadlineExceeded)} {
 		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 		chat := types.NewJID("222", types.DefaultUserServer)
-		b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
 		before := time.Now()
 		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
 		_ = b.sendRemovalAppState(context.Background(), patch)
@@ -259,8 +267,8 @@ func TestOwnRemovalPreSendFailuresReleaseKeys(t *testing.T) {
 	} {
 		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
 		chat := types.NewJID("222", types.DefaultUserServer)
-		b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
 		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
 		_ = b.sendRemovalAppState(context.Background(), patch)
 		b.recordPhoneRemoval("delete_chat", chat, "", false)
@@ -281,8 +289,8 @@ func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
 		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
 		chat := types.NewJID("222", types.DefaultUserServer)
 		before := time.Now()
-		b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
 		_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
 		if got := b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(probe.after), false); got != probe.want {
 			t.Fatal("wrong uncertain expiry", probe.after, got)
@@ -326,8 +334,8 @@ func TestOwnRemovalFullSyncReplayConsumesKey(t *testing.T) {
 		b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{types.NewJID("111", types.HiddenUserServer): types.NewJID("222", types.DefaultUserServer)}}), newTestMessageStore(t), &recordingLogger{})
 		chat := types.NewJID("222", types.DefaultUserServer)
 		lid := types.NewJID("111", types.HiddenUserServer)
-		b.Connected = func() bool {return true}
- b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error {
 			if duringSend {
 				b.recordPhoneRemoval("delete_chat", lid, "", true)
 			}

@@ -151,8 +151,10 @@ func (store *MessageStore) MigrateSenderNamespaces(whatsappDBPath string, logger
 	counts := make([]string, 0, len(classes))
 	var classified int64
 	for _, class := range classes {
-		classGuard:=""
-		if class.server==types.DefaultUserServer {classGuard=guard}
+		classGuard := ""
+		if class.server == types.DefaultUserServer {
+			classGuard = guard
+		}
 		// The class SQL is built from constants and the attach alias above,
 		// never from user input.
 		result, err := tx.Exec(fmt.Sprintf(
