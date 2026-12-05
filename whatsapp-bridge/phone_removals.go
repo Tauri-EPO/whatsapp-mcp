@@ -131,7 +131,18 @@ func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bo
 		return false
 	}
 	if replay {
-		delete(b.ownRemovals, key)
+		if entry.sending {
+			// Reconcile settled patches, retaining the current send's reservation.
+			if !entry.observed && len(entry.expected) > 0 {
+				entry.expected = entry.expected[len(entry.expected)-1:]
+			} else {
+				entry.expected = nil
+			}
+			entry.uncertain, entry.uncertainExpiry = 0, time.Time{}
+			b.ownRemovals[key] = entry
+		} else {
+			delete(b.ownRemovals, key)
+		}
 		return true
 	}
 	uncertain := false
