@@ -71,7 +71,7 @@ func TestUndecryptableCanonicalMarkerAndReplacement(t *testing.T) {
 }
 
 func TestUndecryptableRequests(t *testing.T) {
-	for _, mode := range []string{"sent", "unavailable", "hidden", "replaced", "disconnected", "denied", "limited", "failed"} {
+	for _, mode := range []string{"sent", "unavailable", "view_once", "hidden", "replaced", "disconnected", "denied", "limited", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), installRecordingLogger(t))
 			phone := types.NewJID("5511999999999", types.DefaultUserServer)
@@ -90,12 +90,13 @@ func TestUndecryptableRequests(t *testing.T) {
 				return nil
 			}
 			v := &events.UndecryptableMessage{Info: info, IsUnavailable: mode == "unavailable"}
+			if mode == "view_once" { v.UnavailableType = "view_once" }
 			if mode == "hidden" {
 				v.DecryptFailMode = events.DecryptFailHide
 			}
 			b.handleUndecryptable(v)
 			b.handleUndecryptable(v)
-			if mode == "unavailable" || mode == "hidden" {
+			if mode == "view_once" || mode == "hidden" {
 				if len(b.undecryptableRequests.seen) != 0 {
 					t.Fatal("queued excluded request")
 				}
@@ -118,7 +119,7 @@ func TestUndecryptableRequests(t *testing.T) {
 			}
 			b.requestUndecryptable(info, phone.String())
 			want := 0
-			if mode == "sent" || mode == "failed" {
+			if mode == "sent" || mode == "failed" || mode == "unavailable" {
 				want = 1
 			}
 			if calls != want {

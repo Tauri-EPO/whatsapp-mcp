@@ -693,10 +693,11 @@ The content-free WARN line names the canonical chat, ID, sender and failure flag
 `unavailable_view_once`, `decrypt_failed` and `decrypt_failed_hidden`.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent`, `failed`
 and `rate_limited` phone requests. Hidden failures have no marker or request.
-For decryption failures the bridge waits 30 seconds, then asks a connected phone
+For visible failures other than view-once unavailability the bridge waits 30 seconds, then asks a connected phone
 only if the marker remains, within the chat allow-list and a burst of five,
-refilling at twenty requests per hour. Whatsmeow already requests unavailable
-stanzas itself. This session upkeep also runs in read-only mode.
+refilling at twenty requests per hour. An unavailable stanza may already have triggered a whatsmeow phone request;
+the bounded delayed request can ask again if its marker remains. Missing group
+sender keys also set IsUnavailable without that initial phone request. This session upkeep also runs in read-only mode.
 
 In chats with disappearing messages, once the phone timer deletes a message,
 neither a resend request nor `request_history` can recover it. Check the phone

@@ -71,7 +71,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	if err := b.Store.StoreChat(chat.String(), "", v.Info.Timestamp); err != nil {
 		b.Log.Warnf("Failed marker chat time update for %s", chat)
 	}
-	if !v.IsUnavailable {
+	if v.UnavailableType != "view_once" {
 		b.queueUndecryptableRequest(v.Info, chat.String())
 	}
 }
