@@ -73,6 +73,24 @@ func TestLIDCollisionMerge(t *testing.T) {
 	}
 }
 
+func TestLIDSameTypeCredentialsLeavePayloadAlone(t *testing.T) {
+	for _,phoneType:=range []string{"image","video"} {
+		t.Run(phoneType,func(t *testing.T){
+			ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+			if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`);err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content,media_type,filename,timestamp,location,target_message_id,view_once,forwarding_score,message_edit_timestamp,original_content,mentions,quoted_message_id) VALUES ('MEDIA','222@s.whatsapp.net','222','s.whatsapp.net',0,'phone caption',?,'phone.png','2026-03-01 10:00:00+00:00','phone location','PHONE',0,3,40,'phone original','[]','PHONE')`,phoneType);err!=nil {t.Fatal(err)}
+			if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content,media_type,filename,timestamp,url,media_key,file_sha256,file_enc_sha256,file_length,direct_path,media_presentation,media_retry_chat,media_retry_sender) VALUES ('MEDIA','111@lid','111','lid',0,'source caption','image','source.png','2026-03-01 11:00:00+00:00','https://example.com/media',x'01',x'02',x'03',42,'/source','{}','111@lid','111@lid')`);err!=nil {t.Fatal(err)}
+			credentials:=func(chat string)string {var value string;if err:=ms.db.QueryRow(`SELECT json_array(url,hex(media_key),hex(file_sha256),hex(file_enc_sha256),file_length,direct_path,media_presentation,CAST(timestamp AS TEXT),media_retry_chat,media_retry_sender) FROM messages WHERE id='MEDIA' AND chat_jid=?`,chat).Scan(&value);err!=nil {t.Fatal(err)};return value}
+			payload:=func()string {var value string;if err:=ms.db.QueryRow(`SELECT json_array(sender,sender_server,is_from_me,content,media_type,filename,location,target_message_id,view_once,forwarding_score,message_edit_timestamp,original_content,mentions,quoted_message_id) FROM messages WHERE id='MEDIA' AND chat_jid='222@s.whatsapp.net'`).Scan(&value);err!=nil {t.Fatal(err)};return value}
+			beforePayload,beforeCredentials,sourceCredentials:=payload(),credentials("222@s.whatsapp.net"),credentials("111@lid")
+			for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
+			want:=beforeCredentials;if phoneType=="image" {want=sourceCredentials}
+			if got:=credentials("222@s.whatsapp.net");got!=want {t.Fatal("wrong credential snapshot",got,want)}
+			if payload()!=beforePayload {t.Fatal("phone payload changed")}
+		})
+	}
+}
+
 func TestLIDPayloadAdoptionCarriesMissingSenderIdentity(t *testing.T) {
 	for _, emptySender := range []any{nil, ""} {
 		for _, own := range []bool{false, true} {

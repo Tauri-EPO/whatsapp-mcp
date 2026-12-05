@@ -409,7 +409,8 @@ const lidChatMigrationsSchema = `CREATE TABLE IF NOT EXISTS lid_chat_migrations 
 
 // Only an unedited empty stub may adopt a payload. Content, edit provenance,
 // type, pointer/location and presentation flags travel together; existing typed
-// or nonempty destinations keep their payload, even without a media key.
+// or nonempty destinations keep their payload. Same-type rows without a media
+// key may separately recover the credential group, timestamp and retry identity.
 // Process source chats in stable order, draining the small mapping cursor first.
 // Every adopted snapshot includes its timestamp (the local cache filename) and
 // retry identity. Local cache files stay in the legacy directory, as before;
@@ -444,7 +445,7 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			sender=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender ELSE d.sender END,
 			is_from_me=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.is_from_me ELSE d.is_from_me END,
 			content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.content ELSE d.content END,
-			message_edit_timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
+			message_edit_timestamp=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
 			original_content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.original_content ELSE d.original_content END,
 			mentions=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.mentions ELSE d.mentions END,
 			media_type=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_type ELSE d.media_type END,
@@ -453,22 +454,22 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			view_once=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.view_once ELSE d.view_once END,
 			forwarding_score=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.forwarding_score ELSE d.forwarding_score END,
 			filename=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.filename ELSE d.filename END,
-			url=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.url ELSE d.url END,
-			media_key=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_key ELSE d.media_key END,
-			file_sha256=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_sha256 ELSE d.file_sha256 END,
-			file_enc_sha256=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_enc_sha256 ELSE d.file_enc_sha256 END,
-			file_length=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.file_length ELSE d.file_length END,
-			direct_path=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.direct_path ELSE d.direct_path END,
-			media_presentation=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_presentation ELSE d.media_presentation END,
-			timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.timestamp ELSE d.timestamp END,
-			media_retry_chat=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_chat ELSE d.media_retry_chat END,
-			media_retry_sender=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_sender ELSE d.media_retry_sender END,
+			url=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.url ELSE d.url END,
+			media_key=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.media_key ELSE d.media_key END,
+			file_sha256=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.file_sha256 ELSE d.file_sha256 END,
+			file_enc_sha256=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.file_enc_sha256 ELSE d.file_enc_sha256 END,
+			file_length=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.file_length ELSE d.file_length END,
+			direct_path=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.direct_path ELSE d.direct_path END,
+			media_presentation=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.media_presentation ELSE d.media_presentation END,
+			timestamp=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.timestamp ELSE d.timestamp END,
+			media_retry_chat=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.media_retry_chat ELSE d.media_retry_chat END,
+			media_retry_sender=CASE WHEN `+adoptLIDCredentialsSQL+` THEN s.media_retry_sender ELSE d.media_retry_sender END,
 			quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
 			sender_server=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender_server WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
 			deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
 			read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END
 		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
-		AND ((`+adoptLIDPayloadSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
+		AND ((`+adoptLIDPayloadSQL+`) OR (`+adoptLIDCredentialsSQL+`) OR (COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='') OR (COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender) OR (COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='') OR (COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1))`, pair[1], pair[0])
 		if err != nil {
 			return 0, 0, err
 		}
@@ -547,3 +548,6 @@ func commitLIDMigration(tx *sql.Tx) error {
 
 // Adopt a source payload only as a whole, into a credential-free empty stub.
 const adoptLIDPayloadSQL = `COALESCE(d.content,'')='' AND COALESCE(d.media_type,'')='' AND COALESCE(d.message_edit_timestamp,0)=0 AND COALESCE(length(d.media_key),0)=0 AND (COALESCE(s.content,'')!='' OR COALESCE(s.media_type,'')!='' OR COALESCE(length(s.media_key),0)>0)`
+
+// Same-type stubs may recover credentials without grafting content or identity.
+const adoptLIDCredentialsSQL = `(` + adoptLIDPayloadSQL + `) OR (d.media_type=s.media_type AND COALESCE(d.media_type,'')!='' AND COALESCE(length(d.media_key),0)=0 AND COALESCE(length(s.media_key),0)>0)`
