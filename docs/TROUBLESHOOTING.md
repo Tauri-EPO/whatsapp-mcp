@@ -694,6 +694,7 @@ from `list_messages`.
 | --- | --- |
 | `id`, `chat_jid` | Message identity and canonical conversation JID |
 | `sender`, `sender_server`, `is_from_me` | Sender identity and direction |
+| `wire_chat`, `wire_sender` | Original wire JIDs used for live and restored requests |
 | `timestamp` | Original send time, retained on repeated failures |
 | `reason` | The failure category used by the metric below |
 | `rerequest` | Whether phone recovery is eligible (zero for view-once) |
@@ -718,7 +719,11 @@ Only a connected, logged-in session sends requests. A visible unavailable
 stanza may already have triggered a whatsmeow phone request; the delayed
 fallback can ask again if its entry remains. Missing group sender keys also
 set IsUnavailable without that initial request. View-once unavailability is
-excluded. This session upkeep also runs in read-only mode.
+excluded. Read-only deployments record unreadable deliveries without asking
+the phone. Automatic recovery also requires `request_history` to be available
+under both the deployment and runtime tool policies, checked at admission and
+execution. Whatsmeow's own request for an `<unavailable>` stanza is outside
+the bridge's control, including in a read-only deployment.
 
 One worker retries pending jobs oldest first for up to four hours, with a
 20/hour token bucket and burst five. Authenticated startup and reconnect load
@@ -727,11 +732,22 @@ pending slots; overflow stays in the table for a later restore. A successful
 request sets `requested_at`, preventing another request after a restart.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
-`dropped` live queue capacity refusals and `expired` pending jobs.
+`dropped` live queue capacity refusals, `expired` pending jobs and `policy`
+refused admissions or queued jobs (once per job at execution).
 
 A readable redelivery removes its entry and keeps the earlier original send
 time, including after a restart and across known phone/LID chat aliases.
-Decoded control stanzas and revokes also clear their entries. Entries are not
+That time is recovered before the transaction and also drives chat activity
+and webhooks; entry cleanup follows a successful commit, so a cleanup failure
+cannot roll back readable history. The request worker discards stale entries
+whose readable message already exists. Invalid stored wire identities are
+skipped without marking the request sent.
+
+Live decoded control stanzas clear their own entries; a live revoke clears
+its target only when its sender and direction match, including verified
+phone/LID sender aliases. History controls and empty phone placeholders keep
+their evidence. Deleting a chat clears entries under its aliases up to the
+deletion anchor. Entries are not
 automatically pruned: an unrecovered one remains diagnostic evidence even
 after its recovery window closes. To trim old evidence, stop the bridge, back
 up `messages.db`, then run the following against that stopped database:
