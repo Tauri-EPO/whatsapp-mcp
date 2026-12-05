@@ -153,6 +153,44 @@ func TestRelocateLIDMediaOlderArchiveWithoutLedger(t *testing.T) {
 	}
 }
 
+func TestRelocateLIDMediaUsesLedgerAfterSessionReadFailure(t *testing.T) {
+	for _, kind := range []string{"symlink", "invalid_database", "missing_map"} {
+		t.Run(kind, func(t *testing.T) {
+			b, _, _, name := relocationFixture(t)
+			if err := b.StoreRoot.Rename("whatsapp.db", "session-original.db"); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "symlink":
+				if runtime.GOOS == "windows" {
+					t.Skip("symlink fixture requires unprivileged POSIX links")
+				}
+				if err := b.StoreRoot.Symlink("session-original.db", "whatsapp.db"); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid_database":
+				if _, err := writeMediaFile(b.StoreRoot, "whatsapp.db", func(f *os.File) error { _, err := io.WriteString(f, "invalid database"); return err }); err != nil {
+					t.Fatal(err)
+				}
+			case "missing_map":
+				db, err := sql.Open("sqlite", whatsmeowDBPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = db.Exec("CREATE TABLE placeholder(id INTEGER)")
+				_ = db.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			counts := b.relocateLIDMedia(t.Context())
+			if counts.Moved != 1 || counts.Failures != 1 || relocationRead(t, b, path.Join(relocatePhone, name)) != "legacy bytes" {
+				t.Fatal(counts)
+			}
+		})
+	}
+}
+
 func TestRelocateLIDMediaLedgerAndGuard(t *testing.T) {
 	for _, recorded := range []bool{true, false} {
 		t.Run(fmt.Sprint(recorded), func(t *testing.T) {

@@ -62,7 +62,9 @@ func (b *Bridge) relocateLIDMediaUsing(ctx context.Context, rename func(string, 
 	ledger, current, err := b.mediaRelocationMappings(ctx)
 	if err != nil {
 		fail()
-		return
+		if ledger == nil {
+			return
+		}
 	}
 	// This is the migration's reverse guard: an unrecorded LID cannot claim a
 	// phone already accepted for another LID. An own ledger pair takes precedence.
@@ -205,15 +207,15 @@ func (b *Bridge) mediaRelocationMappings(ctx context.Context) (map[string]string
 	}
 	session, err := openArchiveDB(b.StoreRoot, "whatsapp.db", true)
 	if err != nil {
-		return nil, nil, err
+		return ledger, map[string]string{}, err
 	}
 	if session == nil {
 		return ledger, map[string]string{}, nil
 	}
 	defer func() { _ = session.Close() }()
 	current, err := read(session.DB, "SELECT lid||'@lid',pn||'@s.whatsapp.net' FROM whatsmeow_lid_map WHERE lid!='' AND pn!=''")
-	if err != nil && strings.Contains(err.Error(), "no such table: whatsmeow_lid_map") {
-		return ledger, map[string]string{}, nil
+	if err != nil {
+		return ledger, map[string]string{}, err
 	}
 	return ledger, current, err
 }
