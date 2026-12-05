@@ -1089,3 +1089,19 @@ def test_removal_identity_component_work_is_linear(paired_dbs, monkeypatch):
         identities = whatsapp._removal_identities(conn.cursor(), chats)
     assert len(identities.canonical) == size
     assert visits == size  # One singleton candidate, never the shrinking graph.
+
+
+def test_removal_restoration_uses_canonical_temp_index(identity_archive):
+    conn = whatsapp._connect_messages_db()
+    try:
+        whatsapp._coverage_removed(conn.cursor(), "1=1", ())
+        plan = " ".join(
+            row[3]
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT jid FROM temp.coverage_removal_aliases WHERE canonical=?", (ALICE,)
+            )
+        )
+        assert "coverage_removal_aliases_canonical" in plan
+        assert not conn.in_transaction
+    finally:
+        conn.close()

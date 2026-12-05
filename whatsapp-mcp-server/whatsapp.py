@@ -6435,6 +6435,9 @@ def _coverage_removed(
     cur.execute(
         "CREATE TEMP TABLE IF NOT EXISTS coverage_removal_aliases(jid TEXT PRIMARY KEY, canonical TEXT NOT NULL)"
     )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS temp.coverage_removal_aliases_canonical ON coverage_removal_aliases(canonical)"
+    )
     cur.execute("DELETE FROM temp.coverage_removal_aliases")
     cur.executemany("INSERT INTO temp.coverage_removal_aliases VALUES (?, ?)", identities.canonical.items())
     # TEMP rows survive commit; release the implicit write transaction before
