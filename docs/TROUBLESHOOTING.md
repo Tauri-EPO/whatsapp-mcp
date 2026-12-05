@@ -811,6 +811,8 @@ its listed IDs across aliases, so those entries stop advertising recoverable
 history. Counters and audit lines still describe the physical rows removed by
 each operation.
 
+The table is not pruned automatically; single-copy messages are aggregated without
+window ranking, and only duplicate twin copies need de-duplication.
 An operator may trim old audit evidence manually with the bridge stopped,
 after taking a backup. This permanently loses the ability to explain those
 removals; choose the retention date deliberately:

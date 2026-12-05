@@ -6452,6 +6452,10 @@ def _coverage_removed(
     cur.connection.commit()
     cur.execute(
         f"""WITH aliases AS (SELECT jid, canonical FROM temp.coverage_removal_aliases),
+        twin_chats AS (
+          SELECT canonical FROM aliases a
+          WHERE EXISTS (SELECT 1 FROM message_removals r WHERE r.chat_jid=a.jid)
+          GROUP BY canonical HAVING COUNT(*)>1),
         scoped_rows AS (SELECT * FROM
         (SELECT r.*, r.message_timestamp AS timestamp, COALESCE(identity.canonical, r.chat_jid) AS canonical
               FROM message_removals r LEFT JOIN aliases identity ON identity.jid=r.chat_jid
@@ -6460,6 +6464,9 @@ def _coverage_removed(
                   (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
                    WHERE own.jid=r.chat_jid)))) messages
         WHERE {clause}),
+        duplicates AS (SELECT id, canonical FROM scoped_rows
+          WHERE canonical IN (SELECT canonical FROM twin_chats)
+          GROUP BY id, canonical HAVING COUNT(*)>1),
         ranked AS (SELECT *,
             MIN(message_timestamp) OVER (PARTITION BY id, canonical) AS first_copy_message_time,
             MAX(message_timestamp) OVER (PARTITION BY id, canonical) AS last_copy_message_time,
@@ -6469,8 +6476,18 @@ def _coverage_removed(
             PARTITION BY id, canonical ORDER BY
               CASE path WHEN 'chat_delete' THEN 0 WHEN 'delete_for_me' THEN 1
                         WHEN 'orphan' THEN 2 ELSE 3 END,
-              removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows),
-        scoped AS (SELECT * FROM ranked WHERE copy_rank=1 AND {winner_filter})
+              removed_at DESC, chat_jid) AS copy_rank FROM scoped_rows
+            WHERE (id, canonical) IN (SELECT id, canonical FROM duplicates)),
+        combined AS (
+          SELECT path, chat_jid, canonical,
+                 removed_at AS first_copy_removed_at, removed_at AS last_copy_removed_at,
+                 message_timestamp AS first_copy_message_time, message_timestamp AS last_copy_message_time
+          FROM scoped_rows r WHERE NOT EXISTS
+            (SELECT 1 FROM duplicates d WHERE d.id=r.id AND d.canonical=r.canonical)
+          UNION ALL
+          SELECT path, chat_jid, canonical, first_copy_removed_at, last_copy_removed_at,
+                 first_copy_message_time, last_copy_message_time FROM ranked WHERE copy_rank=1),
+        scoped AS (SELECT * FROM combined WHERE {winner_filter})
         SELECT 'path', path, COUNT(*), MIN(first_copy_removed_at), MAX(last_copy_removed_at), MIN(first_copy_message_time), MAX(last_copy_message_time) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL, NULL, NULL FROM
         (SELECT {group_key} AS chat_jid, COUNT(*) n FROM scoped {chat_filter} GROUP BY {group_key} ORDER BY n DESC, chat_jid LIMIT ?)""",  # nosec B608 # coverage supplies internal scope predicates and fixed grouping columns; all values are bound

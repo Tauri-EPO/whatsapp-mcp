@@ -1195,3 +1195,46 @@ def test_removal_restoration_after_ledgered_lid_migration(identity_archive):
     assert sum(removed["by_chat"].values()) == 1
     with identity_archive.messages() as conn:
         assert conn.execute("SELECT COUNT(*) FROM message_removals WHERE chat_jid=?", (lid,)).fetchone()[0] == 2
+
+
+def test_removal_ranking_work_only_visits_duplicate_copies(identity_archive):
+    visits = 0
+
+    class CountedRowNumber:
+        def __init__(self):
+            self.row = 0
+
+        def step(self):
+            nonlocal visits
+            visits += 1
+            self.row += 1
+
+        def value(self):
+            return self.row
+
+        def inverse(self):
+            pass
+
+        def finalize(self):
+            return self.row
+
+    with identity_archive.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES ('duplicate', ?, '2026-09-01', 'chat_delete', '2026-07-25')",
+            [(IDENTITY_SPELLINGS[0],), (IDENTITY_SPELLINGS[2],)],
+        )
+    reader = whatsapp._connect_messages_db()
+    reader.create_window_function("row_number", 0, CountedRowNumber)
+    try:
+        for start, end in [(0, 2000), (2000, 4000)]:
+            with identity_archive.messages() as conn:
+                conn.executemany(
+                    "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'chat_delete', '2026-07-25')",
+                    [(f"single-{i}", ALICE) for i in range(start, end)],
+                )
+            visits = 0
+            removed = whatsapp._coverage_removed(reader.cursor(), "1=1", ())
+            assert removed["messages"] == end + 1
+            assert visits == 2  # SQLite runs ranking only for the two copies.
+    finally:
+        reader.close()
