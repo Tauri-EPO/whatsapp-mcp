@@ -88,14 +88,15 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 			break
 		}
 	}
-	if !b.storeLive("undecryptable entry", v.Info.ID, entry.chat, func() error {
+	if err := b.retryBusy(func() error {
 		_, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String())
 		if err != nil || previous == nil || !v.Info.Timestamp.Before(previous.timestamp) {
 			return err
 		}
 		_, err = b.Store.db.ExecContext(ctx, `UPDATE undecryptable_messages SET timestamp=? WHERE id=? AND chat_jid=? AND timestamp>? AND sender=? AND sender_server IS ? AND is_from_me=?`, dbTime(v.Info.Timestamp), key.id, entry.chat, dbTime(v.Info.Timestamp), previous.sender, previous.server, previous.own)
 		return err
-	}) {
+	}); err != nil {
+		b.Store.undecryptableWarning("entry write", v.Info.ID, entry.chat, err)
 		return
 	}
 	if v.UnavailableType != "view_once" {

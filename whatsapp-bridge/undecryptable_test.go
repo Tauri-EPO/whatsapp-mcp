@@ -536,6 +536,48 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 }
 
+func TestUndecryptableEntryWriteIsNotMessageLoss(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprint(busy), func(t *testing.T) {
+			var b *Bridge
+			var rec *recordingLogger
+			waits := 0
+			if busy {
+				ms, lock := lockedProductionStore(t)
+				rec = installRecordingLogger(t)
+				b = testBridge(t, newTestClient(&mockLIDStore{}), ms, rec)
+				b.UndecryptableDelay = time.Hour
+				release := lock()
+				released := false
+				defer func() {
+					if !released {
+						release()
+					}
+				}()
+				b.StoreRetryDelays = []time.Duration{time.Millisecond}
+				b.storeRetryWait = func(time.Duration) bool { waits++; release(); released = true; return true }
+			} else {
+				b, rec = unreadableBridge(t, &mockLIDStore{})
+				if _, err := b.Store.db.Exec(`CREATE TRIGGER fail_evidence BEFORE INSERT ON undecryptable_messages BEGIN SELECT RAISE(ABORT,'evidence fault'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chat := types.NewJID("5511999999999", types.DefaultUserServer)
+			b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("write-fault", chat, time.Now())})
+			if b.metrics.storeFailures.Load() != 0 || strings.Contains(rec.String(), "[ERROR]") || b.metrics.undecryptable[2].Load() != 1 {
+				t.Fatal(rec.String())
+			}
+			if busy {
+				if waits != 1 || unreadableCount(t, b.Store) != 1 {
+					t.Fatal("entry write was not retried", waits)
+				}
+			} else if !strings.Contains(rec.String(), "Undecryptable entry write failed") || unreadableCount(t, b.Store) != 0 {
+				t.Fatal(rec.String())
+			}
+		})
+	}
+}
+
 func TestUndecryptableNamespaceChangeReusesEntryAndRequest(t *testing.T) {
 	mapping := &mockLIDStore{}
 	b, _ := unreadableBridge(t, mapping)
