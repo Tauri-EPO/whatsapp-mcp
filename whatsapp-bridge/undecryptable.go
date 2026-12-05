@@ -425,6 +425,7 @@ type undecryptableRequests struct {
 	stopped, running, restore bool
 	wait                      sync.WaitGroup
 	jobs                      map[string]undecryptableRequest
+	refused                   map[string]struct{}
 	wake                      chan struct{}
 	tokens                    float64
 	refilled                  time.Time
@@ -434,13 +435,14 @@ type undecryptableRequest struct {
 	info                           types.MessageInfo
 	chat                           string
 	ready, expires, queued, sentAt time.Time
-	limited, policy                bool
+	limited                        bool
 }
 
 const (
 	undecryptableRequestCapacity = 256
 	undecryptableRequestBurst    = 5
 	undecryptableRequestsPerHour = 20
+	undecryptableRequestLifetime = 4 * time.Hour
 )
 
 func (b *Bridge) queueUndecryptableRequest(info types.MessageInfo, chat string) {
@@ -457,11 +459,19 @@ func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat stri
 	if err != nil || !undecryptableConversation(canonical) || !b.webhookIdentityAllowed(b.Policy.effective(b.ctx), canonical, info.Chat) {
 		return
 	}
-	if !b.undecryptablePolicyAllowed() {
-		b.metrics.undecryptableRequests[5].Add(1)
+	r := &b.undecryptableRequests
+	key := chat + "\x00" + info.ID
+	r.mu.Lock()
+	_, pending := r.jobs[key]
+	stopped := r.stopped
+	r.mu.Unlock()
+	if pending || stopped || b.ctx.Err() != nil {
 		return
 	}
-	r := &b.undecryptableRequests
+	if !b.undecryptablePolicyAllowed() {
+		b.noteUndecryptablePolicy(key)
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped || b.ctx.Err() != nil {
@@ -469,7 +479,6 @@ func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat stri
 	}
 	now := time.Now()
 	b.expireUndecryptableLocked(now)
-	key := chat + "\x00" + info.ID
 	if _, exists := r.jobs[key]; exists {
 		return
 	}
@@ -487,11 +496,68 @@ func (b *Bridge) enqueueUndecryptableForClient(info types.MessageInfo, chat stri
 	if b.currentClient() != client || b.operatorLogout.Load() {
 		return
 	}
-	r.jobs[key] = undecryptableRequest{client: client, info: info, chat: chat, ready: now.Add(delay), queued: now, expires: now.Add(4 * time.Hour)}
+	r.jobs[key] = undecryptableRequest{client: client, info: info, chat: chat, ready: now.Add(delay), queued: now, expires: now.Add(undecryptableRequestLifetime)}
 	select {
 	case r.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Only retained entry keys need refusal memory. Prune retired keys only when
+// that bounded set fills, outside the queue lock and before recording a new key.
+func (b *Bridge) noteUndecryptablePolicy(key string) {
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	if _, seen := r.refused[key]; seen {
+		r.mu.Unlock()
+		return
+	}
+	var old []string
+	if len(r.refused) >= undecryptableRowLimit {
+		for k := range r.refused {
+			old = append(old, k)
+		}
+	}
+	r.mu.Unlock()
+	var active map[string]bool
+	if len(old) > 0 {
+		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid FROM undecryptable_messages`)
+		if err != nil {
+			b.Store.undecryptableWarning("policy memory read", "", "", err)
+			return
+		}
+		active = make(map[string]bool)
+		for rows.Next() {
+			var id, chat string
+			if err = rows.Scan(&id, &chat); err != nil {
+				break
+			}
+			active[chat+"\x00"+id] = true
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
+		if err != nil {
+			b.Store.undecryptableWarning("policy memory read", "", "", err)
+			return
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, k := range old {
+		if !active[k] {
+			delete(r.refused, k)
+		}
+	}
+	if _, seen := r.refused[key]; seen {
+		return
+	}
+	if r.refused == nil {
+		r.refused = make(map[string]struct{})
+	}
+	r.refused[key] = struct{}{}
+	b.metrics.undecryptableRequests[5].Add(1)
 }
 func (b *Bridge) expireUndecryptableLocked(now time.Time) {
 	for key, job := range b.undecryptableRequests.jobs {
@@ -597,7 +663,9 @@ func (b *Bridge) undecryptablePolicyAllowed() bool {
 	return snapshot.policy.allowsTool("request_history")
 }
 func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
-	if b.undecryptableBlocked.Load() { return true }
+	if b.undecryptableBlocked.Load() {
+		return true
+	}
 	if job.client == nil {
 		job.client = b.currentClient()
 	}
@@ -607,7 +675,9 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	ready := b.undecryptableReady()
 	b.clientGate.RLock()
 	defer b.clientGate.RUnlock()
-	if b.undecryptableBlocked.Load() { return true }
+	if b.undecryptableBlocked.Load() {
+		return true
+	}
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
 	}
@@ -615,10 +685,7 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 		return b.recordUndecryptableRequest(job)
 	}
 	if !b.undecryptablePolicyAllowed() {
-		if !job.policy {
-			job.policy = true
-			b.metrics.undecryptableRequests[5].Add(1)
-		}
+		b.noteUndecryptablePolicy(job.chat + "\x00" + job.info.ID)
 		return true
 	}
 	chat, err := types.ParseJID(job.chat)
@@ -724,7 +791,9 @@ func (b *Bridge) recordUndecryptableRequest(job *undecryptableRequest) bool {
 	return err == nil
 }
 func (b *Bridge) restoreUndecryptableRequests() {
-	if b.undecryptableBlocked.Load() { return }
+	if b.undecryptableBlocked.Load() {
+		return
+	}
 	r := &b.undecryptableRequests
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -739,11 +808,13 @@ func (b *Bridge) restoreUndecryptableRequests() {
 	}
 }
 func (b *Bridge) loadUndecryptableEntries() {
-	if b.undecryptableBlocked.Load() { return }
+	if b.undecryptableBlocked.Load() {
+		return
+	}
 	client := b.currentClient()
 	const page = 256
 	for offset := 0; b.ctx.Err() == nil; offset += page {
-		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-24*time.Hour)), page, offset)
+		rows, err := b.Store.db.QueryContext(b.ctx, `SELECT id,chat_jid,wire_chat,wire_sender,timestamp,is_from_me FROM undecryptable_messages WHERE rerequest=1 AND requested_at IS NULL AND timestamp>=? ORDER BY timestamp,chat_jid,id LIMIT ? OFFSET ?`, dbTime(time.Now().Add(-undecryptableRequestLifetime)), page, offset)
 		if err != nil {
 			b.Log.Warnf("Undecryptable restore failed: %v", err)
 			return
@@ -823,6 +894,10 @@ func (b *Bridge) clearUndecryptableAccount(ctx context.Context) error {
 		b.undecryptableRows = 0
 		b.undecryptableRowsKnown = true
 		b.undecryptableBlocked.Store(false)
+		r := &b.undecryptableRequests
+		r.mu.Lock()
+		clear(r.refused)
+		r.mu.Unlock()
 	}
 	return err
 }

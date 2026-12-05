@@ -807,7 +807,7 @@ the bridge's control, including in a read-only deployment.
 
 One worker retries pending jobs oldest first for up to four hours, with a
 20/hour token bucket and burst five. Authenticated startup and reconnect load
-eligible, unrequested entries from the last 24 hours, oldest first up to 256
+eligible, unrequested entries from the last four hours, oldest first up to 256
 pending slots; overflow stays in the table for a later restore. A successful
 request sets `requested_at`, preventing another request after a restart.
 Jobs belong to the client/account that received the delivery. Logout clears
@@ -816,7 +816,9 @@ it with a different account also discards the previous account's evidence.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
 `dropped` live queue capacity refusals, `expired` pending jobs and `policy`
-refused admissions or queued jobs (once per job at execution).
+refusals once per retained entry per process, including across restores.
+The restore window matches the four-hour job lifetime, so expired evidence
+is not admitted again by a reconnect.
 
 A readable redelivery removes its entry and keeps the earlier original send
 time, including after a restart and across known phone/LID chat aliases.

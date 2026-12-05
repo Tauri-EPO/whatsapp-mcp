@@ -432,12 +432,15 @@ func TestUndecryptableLimitsExpiryAndRestore(t *testing.T) {
 	if remaining != 0 || b.metrics.undecryptableRequests[4].Load() != 1 {
 		t.Fatal("expiry", remaining)
 	}
+	if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET timestamp=? WHERE requested_at IS NULL`, dbTime(time.Now().Add(-undecryptableRequestLifetime-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
 	b.loadUndecryptableEntries()
 	r.mu.Lock()
 	restored := len(r.jobs)
 	r.mu.Unlock()
-	if restored != 1 {
-		t.Fatal("restore should retain only unsent entry", restored)
+	if restored != 0 {
+		t.Fatal("restore re-admitted expired evidence", restored)
 	}
 }
 
@@ -535,6 +538,26 @@ func TestUndecryptableMetricsFixedLabels(t *testing.T) {
 	}
 	if strings.Index(metrics, `whatsapp_bridge_undecryptable_total{reason="decrypt_failed_hidden"}`) > strings.Index(metrics, "# HELP whatsapp_bridge_undecryptable_rerequests_total") {
 		t.Fatal("interleaved metric families")
+	}
+}
+
+func TestUndecryptablePolicyCountsEntryOnceAcrossRestore(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	b.ReadOnly.enabled = true
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("refused", chat, time.Now())
+	for range 2 {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: info})
+		b.loadUndecryptableEntries()
+	}
+	b.ReadOnly.enabled = false
+	b.enqueueUndecryptable(info, chat.String(), true)
+	b.ReadOnly.enabled = true
+	job := undecryptableRequest{info: info, chat: chat.String()}
+	b.requestUndecryptable(&job)
+	b.requestUndecryptable(&job)
+	if b.metrics.undecryptableRequests[5].Load() != 1 {
+		t.Fatal("entry policy refusal recounted", b.metrics.undecryptableRequests[5].Load())
 	}
 }
 
