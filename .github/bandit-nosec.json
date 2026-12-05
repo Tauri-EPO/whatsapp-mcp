@@ -481,15 +481,21 @@
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
-    "function": "_removal_aliases",
-    "fingerprint": "2930e587f293e54bb8821ebd92a59ea2084b4d98a74226b0c31f6f7018962c64",
+    "function": "_removal_identities",
+    "fingerprint": "94c11b8b23cbd0aead835407bb7162ad9fa76e21ce7f98c0fb36639eb3906e9b",
     "reason": "coverage supplies fixed scope predicates; all scope values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
+    "function": "_removal_identities",
+    "fingerprint": "dd0a7cc94cabc9e1f9b8610c3e0fb71d8e5eea87c39bbcb742fbc91d4b984a8e",
+    "reason": "only fixed placeholders; graph members are bound"
+  },
+  {
+    "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_coverage_removed",
-    "fingerprint": "6e94a00a8b778ed15d83c997d8ab89ce076a4d567675979d0b916bd104fc6cbd",
-    "reason": "coverage supplies internal scope predicates; all values are bound"
+    "fingerprint": "9218b6cd9167c75128c240fa05711b27643f56dba87949d857bb82f884ba580e",
+    "reason": "coverage supplies internal scope predicates and fixed grouping columns; all values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",

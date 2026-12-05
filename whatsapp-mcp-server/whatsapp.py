@@ -6345,10 +6345,14 @@ def _removal_identities(
     policy = CHAT_POLICY.effective()
     stored: set[str] = set()
     for chunk in _in_chunks(sorted(graph)):
-        stored.update(jid for (jid,) in cur.execute(
-            f"SELECT jid FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # only fixed placeholders; graph members are bound
-            chunk,
-        ) if policy.allows(jid))
+        stored.update(
+            jid
+            for (jid,) in cur.execute(
+                f"SELECT jid FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # only fixed placeholders; graph members are bound
+                chunk,
+            )
+            if policy.allows(jid)
+        )
     canonical: dict[str, str] = {}
     # Each connected component builds its listing-row index once below;
     # neither page ownership nor absent aliases rescan the stored-chat set.
@@ -6403,7 +6407,9 @@ def _coverage_removed(
     group_key = "chat_jid" if raw_chat_groups else "canonical"
     # mode=ro protects main; SQLite's connection-local temp database remains
     # writable and avoids both JSON1 and the variable limit of a large VALUES.
-    cur.execute("CREATE TEMP TABLE IF NOT EXISTS coverage_removal_aliases(jid TEXT PRIMARY KEY, canonical TEXT NOT NULL)")
+    cur.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS coverage_removal_aliases(jid TEXT PRIMARY KEY, canonical TEXT NOT NULL)"
+    )
     cur.execute("DELETE FROM temp.coverage_removal_aliases")
     cur.executemany("INSERT INTO temp.coverage_removal_aliases VALUES (?, ?)", identities.canonical.items())
     cur.execute(
@@ -6531,8 +6537,9 @@ def _coverage_by_chat(
             twin = merged[jid]
             page_members.extend(twin.aliases if twin else [jid])
         identities = _removal_identities(cur, page_members, twins=twins)
-        for jid, *_ in rows:
-            aliases_by_jid[jid] = [alias for alias, owner in identities.owners.items() if owner == jid]
+        for alias, owner in identities.owners.items():
+            if owner in merged:
+                aliases_by_jid.setdefault(owner, []).append(alias)
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
         removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])

@@ -638,9 +638,9 @@ def test_removal_breakdown_keeps_emptied_chats_and_policy(removals, monkeypatch)
     with removals.messages() as conn:
         conn.execute("DELETE FROM messages WHERE chat_jid=?", (ALICE,))
         conn.execute("DELETE FROM chats WHERE jid=?", (ALICE,))
-    assert whatsapp.coverage()["removed"]["by_chat"][ALICE] == 2
+    assert whatsapp.coverage()["removed"]["by_chat"][whatsapp.other_phone_spelling(ALICE)] == 2
     monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([BOB]))
-    assert ALICE not in whatsapp.coverage()["removed"]["by_chat"]
+    assert whatsapp.coverage()["removed"]["by_chat"] == {BOB: 1}
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -684,7 +684,9 @@ IDENTITY_SPELLINGS = (ALICE, "551199999999@s.whatsapp.net", "123456789012345@lid
 @pytest.fixture
 def identity_archive(paired_dbs):
     with paired_dbs.messages() as conn:
-        conn.execute("CREATE TABLE message_removals(id TEXT, chat_jid TEXT, removed_at TEXT, path TEXT, message_timestamp TEXT)")
+        conn.execute(
+            "CREATE TABLE message_removals(id TEXT, chat_jid TEXT, removed_at TEXT, path TEXT, message_timestamp TEXT)"
+        )
         conn.executemany("INSERT OR IGNORE INTO chats(jid) VALUES (?)", [(jid,) for jid in IDENTITY_SPELLINGS])
     with paired_dbs.whatsmeow() as conn:
         conn.execute("INSERT INTO whatsmeow_lid_map VALUES ('123456789012345', '5511999999999')")
@@ -695,7 +697,10 @@ def identity_archive(paired_dbs):
 @pytest.mark.parametrize("live_chat", IDENTITY_SPELLINGS)
 def test_removal_identity_restoration_matrix(identity_archive, removed_chat, live_chat):
     with identity_archive.messages() as conn:
-        conn.execute("INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('restored', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (removed_chat,),
+        )
         conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored', ?, '2026-07-25')", (live_chat,))
     assert whatsapp.coverage()["removed"]["messages"] == 0
 
@@ -703,16 +708,43 @@ def test_removal_identity_restoration_matrix(identity_archive, removed_chat, liv
 @pytest.mark.parametrize("removed_chat", IDENTITY_SPELLINGS)
 def test_removal_identity_grouping_matrix(identity_archive, removed_chat):
     with identity_archive.messages() as conn:
-        conn.execute("INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+        conn.execute(
+            "INSERT INTO message_removals VALUES ('gone', ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            (removed_chat,),
+        )
     assert whatsapp.coverage()["removed"]["by_chat"] == {IDENTITY_SPELLINGS[1]: 1}
 
 
 def test_removal_identity_groups_all_spellings_once(identity_archive):
     with identity_archive.messages() as conn:
-        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')", [(f"gone-{i}", jid) for i, jid in enumerate(IDENTITY_SPELLINGS)])
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            [(f"gone-{i}", jid) for i, jid in enumerate(IDENTITY_SPELLINGS)],
+        )
     removed = whatsapp.coverage()["removed"]
     assert removed["by_chat"] == {IDENTITY_SPELLINGS[1]: 3} and not removed["truncated"]
-    assert next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == IDENTITY_SPELLINGS[1])["removed"] == 3
+    assert (
+        next(row for row in whatsapp.coverage(by_chat=True)["items"] if row["chat_jid"] == IDENTITY_SPELLINGS[1])[
+            "removed"
+        ]
+        == 3
+    )
+
+
+@pytest.mark.parametrize("others", [49, 50])
+def test_removal_limit_counts_people_not_spellings(identity_archive, others):
+    with identity_archive.messages() as conn:
+        conn.executemany(
+            "INSERT INTO message_removals VALUES (?, ?, '2026-09-01', 'local_delete', '2026-07-25')",
+            [
+                *[(f"gone-{i}", jid) for i, jid in enumerate(IDENTITY_SPELLINGS)],
+                *[(f"person-{i}", f"person-{i}@example.invalid") for i in range(others)],
+            ],
+        )
+    removed = whatsapp.coverage()["removed"]
+    assert len(removed["by_chat"]) == 50
+    assert removed["truncated"] == (others == 50)
+    assert next(iter(removed["by_chat"].items())) == (IDENTITY_SPELLINGS[1], 3)
 
 
 def test_removal_temp_aliases_on_read_only_connection(identity_archive):
@@ -730,15 +762,19 @@ def test_removal_temp_aliases_on_read_only_connection(identity_archive):
 def test_removal_coverage_needs_no_json_functions(identity_archive, monkeypatch):
     statements = []
     connect = whatsapp._connect_messages_db
+
     def guarded():
         conn = connect()
         conn.set_trace_callback(statements.append)
+
         def authorize(action, first, second, database, source):
             if action == sqlite3.SQLITE_FUNCTION and str(second or first).lower().startswith("json_"):
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
+
         conn.set_authorizer(authorize)
         return conn
+
     monkeypatch.setattr(whatsapp, "_connect_messages_db", guarded)
     assert whatsapp.coverage()["removed"]["messages"] == 0
     whatsapp.coverage(by_chat=True)
@@ -829,10 +865,12 @@ def test_removal_page_uses_one_probe_and_grouped_scan(removals, monkeypatch):
 def test_removal_page_identity_lookup_is_scoped(removals, monkeypatch):
     statements = []
     connect = whatsapp._connect_messages_db
+
     def traced():
         conn = connect()
         conn.set_trace_callback(statements.append)
         return conn
+
     monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
     whatsapp.coverage(by_chat=True, chat_jid=BOB)
     assert not any(sql.strip() == "SELECT jid FROM chats" for sql in statements)
@@ -845,21 +883,26 @@ def test_removal_chat_window_uses_scoped_indexes(removals, monkeypatch):
         conn.execute("CREATE INDEX message_removals_chat_time ON message_removals(chat_jid, message_timestamp)")
         conn.execute("CREATE INDEX message_removals_time_chat ON message_removals(message_timestamp, chat_jid)")
     statements = []
-    connect = whatsapp._connect_messages_db
+    reader = whatsapp._connect_messages_db()
+    reader.set_trace_callback(statements.append)
 
-    def traced():
-        conn = connect()
-        conn.set_trace_callback(statements.append)
-        return conn
+    class KeptReader:
+        def __getattr__(self, name):
+            return getattr(reader, name)
 
-    monkeypatch.setattr(whatsapp, "_connect_messages_db", traced)
-    assert whatsapp.coverage(chat_jid=BOB, after="2026-07-01")["removed"]["messages"] == 1
-    queries = [sql for sql in statements if "FROM message_removals" in sql]
-    assert len(queries) == 2
-    with removals.messages() as conn:
+        def close(self):
+            pass  # Keep the TEMP database alive for EXPLAIN below.
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", KeptReader)
+    try:
+        assert whatsapp.coverage(chat_jid=BOB, after="2026-07-01")["removed"]["messages"] == 1
+        queries = [sql for sql in statements if "FROM message_removals" in sql]
+        assert len(queries) == 2
         for sql in queries:
-            plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+            plan = " ".join(row[3] for row in reader.execute("EXPLAIN QUERY PLAN " + sql))
             assert "message_removals_chat_time" in plan
+    finally:
+        reader.close()
 
 
 def test_removal_breakdown_is_bounded_and_largest_first(removals):

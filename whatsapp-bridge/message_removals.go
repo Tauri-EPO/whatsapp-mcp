@@ -35,17 +35,21 @@ type removalAudit struct{ chats map[string]*removalChatAudit }
 type removalStatementCounterKey struct{}
 
 type removalSQL struct {
-	tx *sql.Tx
+	tx         *sql.Tx
 	statements *atomic.Int64
 }
 
 func (q removalSQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if q.statements != nil { q.statements.Add(1) }
+	if q.statements != nil {
+		q.statements.Add(1)
+	}
 	return q.tx.ExecContext(ctx, query, args...)
 }
 
 func (q removalSQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if q.statements != nil { q.statements.Add(1) }
+	if q.statements != nil {
+		q.statements.Add(1)
+	}
 	return q.tx.QueryContext(ctx, query, args...)
 }
 
@@ -97,23 +101,36 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	if expected == 0 {
 		return 0, nil
 	}
- // The SDK logger has no enabled-level probe. Sample at most 20 IDs per
- // chat over the whole operation, independently of the deleted row count.
- ids := map[string][]string{}
- for chat := range counts {
-  remaining := 20
-  if previous := audit.chats[chat]; previous != nil { remaining -= len(previous.ids) }
-  if remaining == 0 { continue }
-  sampleArgs := append(append([]any(nil), args...), chat, remaining)
-  rows, err = queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
-  if err != nil { return 0, err }
-  for rows.Next() {
-   var id string
-   if err := rows.Scan(&id); err != nil { _ = rows.Close(); return 0, err }
-   ids[chat] = append(ids[chat], id)
-  }
-  err = rows.Err(); _ = rows.Close(); if err != nil { return 0, err }
- }
+	// The SDK logger has no enabled-level probe. Sample at most 20 IDs per
+	// chat over the whole operation, independently of the deleted row count.
+	ids := map[string][]string{}
+	for chat := range counts {
+		remaining := 20
+		if previous := audit.chats[chat]; previous != nil {
+			remaining -= len(previous.ids)
+		}
+		if remaining == 0 {
+			continue
+		}
+		sampleArgs := append(append([]any(nil), args...), chat, remaining)
+		rows, err = queries.QueryContext(ctx, `SELECT id FROM messages WHERE (`+predicate+`) AND chat_jid=? LIMIT ?`, sampleArgs...)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+			ids[chat] = append(ids[chat], id)
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return 0, err
+		}
+	}
 
 	result, err := queries.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...)
 	if err != nil {
