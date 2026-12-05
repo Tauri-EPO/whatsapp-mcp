@@ -2503,8 +2503,8 @@ Returns `total` (`files`, `bytes`, `cached_files`, `cached_bytes`,
 `duplicate_groups`, `duplicate_bytes`: what the copies beyond the first of each
 hash add up to), `by_chat` (with `distinct_files`, `cached_files`,
 `cached_bytes` from the directory on disk) and `by_type`. `bridge_status(detail=true)`
-shows the same cache from the operator's side (`store_bytes`, `media_bytes`,
-`media_files`).
+reports physical store/cache totals (`store_bytes`, `media_bytes`, `media_files`),
+including extra physical copies; inventory and quota prefer one logical copy.
 
 ### `annotate_media` / `get_media_notes` / `search_media_notes`
 

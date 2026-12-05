@@ -66,6 +66,21 @@ func TestMigratedCacheDownloadAndRead(t *testing.T) {
 	if err != nil || string(data) != "legacy bytes" {
 		t.Fatal(string(data), err)
 	}
+	if err := b.StoreRoot.MkdirAll(phoneCacheChat, storeDirMode); err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.mediaStorage().Write(t.Context(), row, func(rel string) (int64, error) {
+		if filepath.Dir(rel) != phoneCacheChat {
+			t.Fatal("new write targeted legacy directory", rel)
+		}
+		return writeMediaFile(b.StoreRoot, rel, func(f *os.File) error { _, err := io.WriteString(f, "new phone bytes"); return err })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original, err := os.ReadFile(file); err != nil || string(original) != "legacy bytes" {
+		t.Fatal("new write changed the legacy file", string(original), err)
+	}
 }
 
 func TestMigratedCachePurgeAndDuplicates(t *testing.T) {
@@ -182,6 +197,103 @@ func TestMigratedCacheRetentionAndEviction(t *testing.T) {
 	}
 }
 
+func TestMigratedCacheRetainedTwinKeepsDirectoryOwnership(t *testing.T) {
+	b, row, file := migratedCacheFixture(t)
+	if err := b.Store.StoreChat(legacyCacheChat, "Alice", row.Timestamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store.StoreMessage(storedMessage{ID: row.ID, ChatJID: legacyCacheChat, MediaType: row.MediaType, Timestamp: row.Timestamp}); err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]int{}
+	if err := b.eachCachedMedia(t.Context(), func(chat string, _ *cachedMedia) { owners[chat]++ }); err != nil || owners[legacyCacheChat] != 1 || owners[phoneCacheChat] != 0 {
+		t.Fatal(owners, err)
+	}
+	code, result := purgeCall(t, b, `{"chat_jid":"222@s.whatsapp.net","dry_run":false}`)
+	if code != 200 || result.PurgedFiles != 0 || !fileExists(file) {
+		t.Fatal("criteria purge crossed into a retained LID twin", code, result)
+	}
+}
+
+func TestMigratedCacheLedgerPhoneAlternate(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		t.Run(map[bool]string{true: "mixed", false: "whole"}[mixed], func(t *testing.T) {
+			b, _, file := migratedCacheFixture(t)
+			const actual = "5511999999999@s.whatsapp.net"
+			if err := b.Store.StoreChat(actual, "Alice", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Store.db.Exec(`UPDATE messages SET chat_jid=? WHERE chat_jid=?`, actual, phoneCacheChat); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Store.db.Exec(`UPDATE lid_chat_migrations SET phone_jid='551199999999@s.whatsapp.net'`); err != nil {
+				t.Fatal(err)
+			}
+			if mixed {
+				if err := b.Store.StoreChat(legacyCacheChat, "Alice", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Store.StoreMessage(storedMessage{ID: "RETAINED", ChatJID: legacyCacheChat, Timestamp: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row, err := b.Store.MediaRow("CACHED", actual)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry, err := b.mediaStorage().Lookup(t.Context(), row); err != nil || entry == nil {
+				t.Fatal(entry, err)
+			}
+			owners := map[string]int{}
+			if err := b.eachCachedMedia(t.Context(), func(chat string, _ *cachedMedia) { owners[chat]++ }); err != nil || owners[actual] != 1 || owners[legacyCacheChat] != 0 {
+				t.Fatal(owners, err)
+			}
+			code, result := purgeCall(t, b, `{"chat_jid":"5511999999999@s.whatsapp.net","dry_run":false}`)
+			if code != 200 || result.PurgedFiles != 1 || fileExists(file) {
+				t.Fatal(code, result)
+			}
+		})
+	}
+}
+
+func TestLegacyCacheOwnershipFastPathAndPlan(t *testing.T) {
+	b, _, _ := migratedCacheFixture(t)
+	// The minimal message fixture omits this production store.go index.
+	if _, err := b.Store.db.Exec(`CREATE INDEX idx_messages_chat_timestamp ON messages(chat_jid,timestamp)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Store.db.Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<250)
+ INSERT INTO messages(id,chat_jid) SELECT 'SIBLING'||x,'222@s.whatsapp.net' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := b.Store.mediaCacheLegacy(t.Context(), true)
+	if err != nil || len(legacy.rows) != 0 {
+		t.Fatal("unambiguous directory loaded per-ID ownership", legacy, err)
+	}
+	rows, err := b.Store.db.Query(`EXPLAIN QUERY PLAN `+mediaCacheOwnershipSQL, `[["111@lid","222@s.whatsapp.net",""]]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "\n")
+	t.Log(joined)
+	if strings.Contains(joined, "SCAN m ") || strings.Contains(joined, "SCAN messages") || !strings.Contains(joined, "SEARCH m USING") {
+		t.Fatal("ownership lookup scans archive rows", joined)
+	}
+}
+
 func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
 	for _, kind := range []string{"unrecorded", "file_link", "directory_link"} {
 		t.Run(kind, func(t *testing.T) {
@@ -189,6 +301,10 @@ func TestMigratedCacheUnrecordedAndSymlinks(t *testing.T) {
 			if kind == "unrecorded" {
 				if _, err := b.Store.db.Exec(`DELETE FROM lid_chat_migrations`); err != nil {
 					t.Fatal(err)
+				}
+				owners := map[string]int{}
+				if err := b.eachCachedMedia(t.Context(), func(chat string, _ *cachedMedia) { owners[chat]++ }); err != nil || owners[phoneCacheChat] != 0 || owners[legacyCacheChat] != 1 {
+					t.Fatal("unrecorded directory was aliased", owners, err)
 				}
 			} else {
 				if runtime.GOOS == "windows" {

@@ -95,7 +95,9 @@ migrated rows. Directory-wide operations assign a legacy file to the recorded
 phone chat only when that chat has its message ID and the LID chat does not;
 otherwise it stays with the LID chat. With no retained LID rows, the whole legacy
 directory belongs to the recorded phone chat. An unrecorded LID directory stays
-with its LID chat. Symlinked directories and files are refused. S3 objects use
+with its LID chat. Equivalent Brazilian phone spellings are matched using the
+same ninth-digit rule as other archive lookups. Symlinked directories and files
+are refused. S3 objects use
 content hashes; their message references already move with the archived rows.
 
 Startup moves poll definitions and votes with migrated messages. It also
