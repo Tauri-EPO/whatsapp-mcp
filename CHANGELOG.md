@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.18.1](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.18.0...v2.18.1) (2026-12-05)
+
+
+### Dependencies
+
+* bump the pip-version-updates group in /whatsapp-mcp-server with 3 updates ([#889](https://github.com/Tauri-EPO/whatsapp-mcp/issues/889)) ([9f2dcd0](https://github.com/Tauri-EPO/whatsapp-mcp/commit/9f2dcd055a1caf32483909f8c48b32acf400ef1c))
+
 ## [2.18.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.17.0...v2.18.0) (2026-12-04)
 
 
