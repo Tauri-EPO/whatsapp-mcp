@@ -208,7 +208,7 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 		return 0, err
 	}
 	if len(chats) > 0 {
-		store.publishRemovals(audit, "chat_delete", chats[0])
+		store.publishRemovals(audit, "chat_delete")
 	}
 	return removed + n, nil
 }

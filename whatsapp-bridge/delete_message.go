@@ -65,7 +65,7 @@ func (store *MessageStore) DeleteMessageRow(messageID, chatJID string) error {
 		return nil
 	})
 	if err == nil {
-		store.publishRemovals(audit, "local_delete", chatJID)
+		store.publishRemovals(audit, "local_delete")
 	}
 	return err
 }

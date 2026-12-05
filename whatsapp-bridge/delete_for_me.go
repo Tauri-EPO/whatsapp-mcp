@@ -247,7 +247,7 @@ func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRo
 		return 0, err
 	}
 	if len(rows) > 0 {
-		store.publishRemovals(audit, "delete_for_me", rows[0].ChatJID)
+		store.publishRemovals(audit, "delete_for_me")
 	}
 	return removed, nil
 }

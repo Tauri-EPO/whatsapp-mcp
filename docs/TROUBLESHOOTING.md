@@ -691,7 +691,7 @@ version and cannot explain earlier removals or a swapped database file.
 
 `whatsapp_bridge_messages_removed_total{path="local_delete"}` counts committed
 removals since process startup. All four path labels appear, including zeroes.
-One INFO line per operation reports `Message removal: path=… chat=… count=… orphan=…`;
+One INFO line per affected chat per operation reports `Message removal: path=… chat=… count=… orphan=…`;
 IDs appear only at DEBUG, capped at the first 20 plus a remaining count.
 
 | Path | Meaning |

@@ -63,6 +63,28 @@ func TestChatRangeRemovalKeepsPointerPath(t *testing.T) {
  if err := store.db.QueryRow(`SELECT path FROM message_removals WHERE id='pointer'`).Scan(&path); err != nil || path != "chat_delete" { t.Fatalf("path=%s err=%v", path, err) }
 }
 
+func TestRemovalSummariesPerChat(t *testing.T) {
+ for _, path := range []string{"chat_delete", "delete_for_me"} {
+  t.Run(path, func(t *testing.T) {
+   store := newTestMessageStore(t)
+   chats := []string{"5511999999999@s.whatsapp.net", "123456789012345@lid"}
+   var keys []mediaRow
+   for i, chat := range chats { for n := 0; n <= i; n++ {
+    id := fmt.Sprintf("id-%d", n); seedMessage(t, store, id, chat, true)
+    keys = append(keys, mediaRow{ID:id, ChatJID:chat})
+   } }
+   rec := installRecordingLogger(t)
+   var err error
+   if path == "chat_delete" { _, err = store.deleteChatRows(context.Background(), chats, time.Now().Add(time.Hour), nil) } else { _, err = store.deleteMessageRows(context.Background(), keys) }
+   if err != nil { t.Fatal(err) }
+   for i, chat := range chats { if !strings.Contains(rec.String(), fmt.Sprintf("chat=%s count=%d", chat, i+1)) { t.Fatal(rec.String()) } }
+   if strings.Count(rec.String(), "[INFO]") != 2 || strings.Contains(rec.String(), "hello") { t.Fatal(rec.String()) }
+   index := 1; if path == "delete_for_me" { index = 2 }
+   if store.removals.counts[index].Load() != 3 { t.Fatal("counter differs from chat totals") }
+  })
+ }
+}
+
 func TestMessageRemovalUnknownTimestamp(t *testing.T) {
  for _, path := range []string{"local_delete", "delete_for_me"} {
   t.Run(path, func(t *testing.T) {

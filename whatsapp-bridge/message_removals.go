@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+ "sort"
 	"sync/atomic"
 	"time"
 )
@@ -21,10 +22,12 @@ func removalPaths() [4]string {
 	return [4]string{"local_delete", "chat_delete", "delete_for_me", "orphan"}
 }
 
-type removalAudit struct {
+type removalChatAudit struct {
 	counts [4]int64
 	ids    []string
 }
+
+type removalAudit struct { chats map[string]*removalChatAudit }
 
 // recordMessageRemoval copies metadata and deletes exactly the same selection.
 // Callers own the transaction and publish the audit only after a successful commit.
@@ -39,54 +42,40 @@ func recordMessageRemoval(ctx context.Context, tx *sql.Tx, audit *removalAudit, 
 	if index < 0 {
 		return 0, fmt.Errorf("unknown removal path %q", path)
 	}
-	if len(audit.ids) < 20 {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages WHERE `+predicate+` LIMIT ?`, append(append([]any(nil), args...), 20-len(audit.ids))...) //nolint:gosec // Internal predicates only; values bound.
-		if err != nil {
-			return 0, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return 0, err
-			}
-			audit.ids = append(audit.ids, id)
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
-			return 0, err
-		}
-	}
+
 	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_removals (id, chat_jid, removed_at, path, message_timestamp) SELECT id, chat_jid, ?, ?, timestamp FROM messages WHERE `+predicate, append([]any{dbTime(time.Now()), path}, args...)...) //nolint:gosec // Same internal predicate as DELETE; values bound.
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE `+predicate, args...) //nolint:gosec // Internal predicates only; values bound.
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	audit.counts[index] += n
-	return n, nil
+ rows, err := tx.QueryContext(ctx, `DELETE FROM messages WHERE `+predicate+` RETURNING chat_jid, id`, args...) //nolint:gosec // Internal predicates only; values bound.
+ if err != nil { return 0, err }
+ defer func() { _ = rows.Close() }()
+ if audit.chats == nil { audit.chats = make(map[string]*removalChatAudit) }
+ var n int64
+ for rows.Next() {
+  var chat, id string
+  if err := rows.Scan(&chat, &id); err != nil { return 0, err }
+  summary := audit.chats[chat]
+  if summary == nil { summary = &removalChatAudit{}; audit.chats[chat] = summary }
+  summary.counts[index]++
+  if len(summary.ids) < 20 { summary.ids = append(summary.ids, id) }
+  n++
+ }
+ return n, rows.Err()
 }
 
-func (store *MessageStore) publishRemovals(audit *removalAudit, path, chat string) {
-	var total int64
-	for i, n := range audit.counts {
-		store.removals.counts[i].Add(n)
-		total += n
-	}
-	if total == 0 {
-		return
-	}
-	bridgeLog.Infof("Message removal: path=%s chat=%s count=%d orphan=%d", path, chat, total, audit.counts[3])
-	more := ""
-	if total > int64(len(audit.ids)) {
-		more = fmt.Sprintf(" +%d more", total-int64(len(audit.ids)))
-	}
-	bridgeLog.Debugf("Message removal IDs: path=%s chat=%s ids=%s%s", path, chat, strings.Join(audit.ids, ","), more)
+func (store *MessageStore) publishRemovals(audit *removalAudit, path string) {
+ chats := make([]string, 0, len(audit.chats))
+ for chat := range audit.chats { chats = append(chats, chat) }
+ sort.Strings(chats)
+ for _, chat := range chats {
+  summary := audit.chats[chat]
+  var total int64
+  for i, n := range summary.counts { store.removals.counts[i].Add(n); total += n }
+  if total == 0 { continue }
+  bridgeLog.Infof("Message removal: path=%s chat=%s count=%d orphan=%d", path, chat, total, summary.counts[3])
+  more := ""
+  if total > int64(len(summary.ids)) { more = fmt.Sprintf(" +%d more", total-int64(len(summary.ids))) }
+  bridgeLog.Debugf("Message removal IDs: path=%s chat=%s ids=%s%s", path, chat, strings.Join(summary.ids, ","), more)
+ }
 }
