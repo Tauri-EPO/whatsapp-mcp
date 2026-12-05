@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -580,11 +579,11 @@ func (b *Bridge) updateCall(meta types.BasicCallMeta, update func(string) error)
 		if twin.Server != types.HiddenUserServer || twin.IsEmpty() {
 			twin, err = lookupAltJID(b.ctx, b.currentClient(), jid)
 		}
-		if err != nil && !errors.Is(err, errLIDStoreUnavailable) {
-			return fmt.Errorf("call alias leg failed (canonical row written): %w", err)
-		}
 		if err == nil && twin.Server == types.HiddenUserServer && twin.String() != raw {
-			return update(twin.String())
+			err = update(twin.String())
+		}
+		if err != nil && !errors.Is(err, errLIDStoreUnavailable) {
+			b.Log.Warnf("Call alias leg failed (canonical row written): id=%s chat=%s: %v", meta.CallID, canonical, err)
 		}
 	}
 	return nil
