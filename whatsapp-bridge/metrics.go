@@ -21,6 +21,9 @@ type metricsRegistry struct {
 	undecryptableRequests [6]atomic.Int64
 
 	messagesStored     atomic.Int64
+	phoneDeleteForMe   atomic.Int64
+	phoneDeleteChat    atomic.Int64
+	phoneClearChat     atomic.Int64
 	sessionKeepalives  atomic.Int64
 	historyMessages    atomic.Int64
 	historyDropped     atomic.Int64
@@ -148,6 +151,10 @@ func (b *Bridge) renderMetrics() string {
 		add("whatsapp_bridge_media_quota_bytes", "Instance media cache ceiling.", "gauge", fmt.Sprint(quota))
 		b.observeMediaQuotaIfKnown(quota, mediaBytes, usageKnown)
 	}
+	out = append(out, "# HELP whatsapp_bridge_phone_removals_total Observed phone removals, excluding full sync replays.", "# TYPE whatsapp_bridge_phone_removals_total counter",
+		fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="delete_for_me"} %d`, m.phoneDeleteForMe.Load()),
+		fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="delete_chat"} %d`, m.phoneDeleteChat.Load()),
+		fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="clear_chat"} %d`, m.phoneClearChat.Load()))
 	add("whatsapp_bridge_messages_stored_total", "Inbound/outbound messages written from live events.", "counter", fmt.Sprint(m.messagesStored.Load()))
 	add("whatsapp_bridge_session_keepalives_total", "Times the device was marked available and unavailable again so WhatsApp counts it as in use.", "counter", fmt.Sprint(m.sessionKeepalives.Load()))
 	add("whatsapp_bridge_history_messages_total", "Messages written from history sync.", "counter", fmt.Sprint(m.historyMessages.Load()))

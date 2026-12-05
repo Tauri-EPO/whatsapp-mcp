@@ -152,6 +152,7 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.b.recipientNumbers.clear()
+	p.b.clearOwnRemovals()
 	p.b.notifyConnection("logged_out", "operator", true, true)
 	p.b.Log.Infof("Operator logout removed session snapshots: count=%d", snapshotsRemoved)
 	response := fmt.Sprintf("{\"server_unlinked\":%t,\"local_session_wiped\":true,\"session_snapshots_removed\":%d}\n", serverUnlinked, snapshotsRemoved)

@@ -180,7 +180,7 @@ func handleDeleteForMe(deps deleteForMeDeps) http.HandlerFunc {
 			writeErrorCode(w, http.StatusNotFound, "not_found", "Not in the local archive for this chat, nothing sent: "+strings.Join(missing, ", "))
 			return
 		}
-		err = deps.send(ctx, buildDeleteMessageForMePatch(target, refs))
+		err = deps.sendDeletePatch(ctx, buildDeleteMessageForMePatch(target, refs))
 		payload := map[string]any{"deleted_for_me": len(refs), "chat_jid": chat.String()}
 		if appStateAccepted(err) {
 			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(r.Context()), chatDeleteCleanupBudget)

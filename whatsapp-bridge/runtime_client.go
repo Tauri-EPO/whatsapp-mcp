@@ -75,6 +75,7 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 			b.Store.undecryptableWarning("account cleanup", "", "", err)
 		}
 	}
+	b.clearOwnRemovals()
 	client.EnableAutoReconnect = false
 	client.DisableLoginAutoReconnect = true
 	client.EmitAppStateEventsOnFullSync = true

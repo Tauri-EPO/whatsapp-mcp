@@ -286,9 +286,14 @@ func TestOperatorLogoutOfflineWipesRealSessionAndIdleSurvivesRestart(t *testing.
 	p := newOperatorPairing(b.ctx, b, client, func() (operatorPairingClient, error) { return newFakeOperatorClient(), nil }, b.isPaired, b.Connected, io.Discard, make(chan bool, 1))
 	b.operatorPairing = p
 	w := httptest.NewRecorder()
+	key := phoneRemovalKey{"delete_chat", "222@s.whatsapp.net", ""}
+	b.rememberOwnRemoval(key, time.Now(), false)
 	p.logout(w, httptest.NewRequest("POST", "/operator/v1/logout", strings.NewReader(`{"after":"idle"}`)))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"server_unlinked":false`) {
 		t.Fatalf("offline=%d %s", w.Code, w.Body.String())
+	}
+	if b.removalEcho(key, time.Now(), false) {
+		t.Fatal("operator logout retained an own-deletion key")
 	}
 	devices, err := container.GetAllDevices(context.Background())
 	if err != nil || len(devices) != 0 || device.ID != nil {

@@ -172,6 +172,9 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 	if err != nil {
 		t.Fatalf("failed to create tables: %v", err)
 	}
+	if _, err := db.Exec(lidChatMigrationsSchema); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(pendingEditsSchema); err != nil {
 		t.Fatal(err)
 	}

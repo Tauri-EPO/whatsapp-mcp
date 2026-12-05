@@ -1,0 +1,402 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+func TestAppStateDisconnectedSendIsUncertain(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	chat := types.NewJID("222", types.DefaultUserServer)
+	before := time.Now()
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error { return whatsmeow.ErrNotConnected }
+	err := b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
+	rec := httptest.NewRecorder()
+	writeAppStateResult(rec, err, map[string]any{}, "Chat delete")
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), "outcome is unknown") || strings.Contains(rec.Body.String(), "safe to retry") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if !b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(30*time.Minute), false) {
+		t.Fatal("uncertain disconnect discarded echo key")
+	}
+}
+
+func TestOwnRemovalKeysClearedAcrossSessions(t *testing.T) {
+	for _, transition := range []string{"logged_out", "client_replacement"} {
+		t.Run(transition, func(t *testing.T) {
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+			chat := types.NewJID("222", types.DefaultUserServer)
+			key := phoneRemovalKey{"delete_chat", chat.String(), ""}
+			b.rememberOwnRemoval(key, time.Now(), false)
+			if transition == "logged_out" {
+				b.handleEvent(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut}, nil)
+			} else {
+				b.installClient(newTestClient(nil), true, make(chan bool, 1))
+			}
+			b.recordPhoneRemoval(key.kind, chat, key.id, false)
+			if b.metrics.phoneDeleteChat.Load() != 1 {
+				t.Fatal("previous session swallowed a phone removal")
+			}
+		})
+	}
+}
+
+func TestAppStateDisconnectedBeforeSendIsDefinite(t *testing.T) {
+	for _, endpoint := range []string{"archive_chat", "label_chat", "delete_chat", "delete_for_me"} {
+		t.Run(endpoint, func(t *testing.T) {
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+			b.Connected = func() bool { return false }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error { t.Fatal("disconnected SDK send"); return nil }
+			patch := appstate.PatchInfo{}
+			send := b.sendAppState
+			if endpoint == "delete_chat" || endpoint == "delete_for_me" {
+				index := []string{appstate.IndexDeleteChat, "222@s.whatsapp.net", "0"}
+				if endpoint == "delete_for_me" {
+					index = []string{appstate.IndexDeleteMessageForMe, "222@s.whatsapp.net", "MSG", "0", "0"}
+				}
+				patch.Mutations = []appstate.MutationInfo{{Index: index}}
+				send = b.sendRemovalAppState
+			}
+			err := send(context.Background(), patch)
+			rec := httptest.NewRecorder()
+			writeAppStateResult(rec, err, map[string]any{}, endpoint)
+			if rec.Code != 503 || !strings.Contains(rec.Body.String(), "was not applied; safe to retry") || strings.Contains(rec.Body.String(), "unknown") {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			if len(b.ownRemovals) != 0 {
+				t.Fatal("not-sent key retained")
+			}
+		})
+	}
+}
+
+func TestPhoneRemovalsObserveOnly(t *testing.T) {
+	for _, kind := range []string{"delete_for_me", "delete_chat", "clear_chat"} {
+		t.Run(kind, func(t *testing.T) {
+			ms := newTestMessageStore(t)
+			log := &recordingLogger{}
+			chat := types.NewJID("222", types.DefaultUserServer)
+			lid := types.NewJID("111", types.HiddenUserServer)
+			b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: chat}}), ms, log)
+			if _, err := ms.db.Exec(`INSERT INTO chats(jid) VALUES (?)`, chat.String()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,content) VALUES ('PRIVATEID',?,'private text')`, chat.String()); err != nil {
+				t.Fatal(err)
+			}
+			for _, replay := range []bool{false, true} {
+				switch kind {
+				case "delete_for_me":
+					b.handleEvent(&events.DeleteForMe{ChatJID: lid, MessageID: "PRIVATEID", FromFullSync: replay}, nil)
+				case "delete_chat":
+					b.handleEvent(&events.DeleteChat{JID: lid, FromFullSync: replay}, nil)
+				case "clear_chat":
+					b.handleEvent(&events.ClearChat{JID: lid, FromFullSync: replay}, nil)
+				}
+			}
+			text := log.String()
+			wantInfo := 1
+			if kind == "delete_for_me" {
+				wantInfo = 0
+			}
+			if strings.Count(text, "[INFO]") != wantInfo || !strings.Contains(text, "kind="+kind+" chat="+chat.String()) || strings.Contains(text, "private text") {
+				t.Fatal(text)
+			}
+			for _, line := range strings.Split(text, "\n") {
+				if strings.Contains(line, "[INFO]") && strings.Contains(line, "PRIVATEID") {
+					t.Fatal(line)
+				}
+			}
+			var content string
+			var deleted any
+			if err := ms.db.QueryRow(`SELECT content,deleted_at FROM messages WHERE id='PRIVATEID'`).Scan(&content, &deleted); err != nil || content != "private text" || deleted != nil {
+				t.Fatalf("archive changed: %q %v %v", content, deleted, err)
+			}
+			metrics := b.renderMetrics()
+			for _, label := range []string{"delete_for_me", "delete_chat", "clear_chat"} {
+				want := 0
+				if label == kind {
+					want = 1
+				}
+				if !strings.Contains(metrics, fmt.Sprintf(`whatsapp_bridge_phone_removals_total{kind="%s"} %d`, label, want)) {
+					t.Fatal(metrics)
+				}
+			}
+		})
+	}
+}
+
+func TestPhoneRemovalOwnPatchEcho(t *testing.T) {
+	for _, kind := range []string{"delete_chat", "delete_for_me"} {
+		t.Run(kind, func(t *testing.T) {
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+			chat := types.NewJID("222", types.DefaultUserServer)
+			id := ""
+			index := []string{appstate.IndexDeleteChat, chat.String(), "0"}
+			if kind == "delete_for_me" {
+				id = "ECHO"
+				index = []string{appstate.IndexDeleteMessageForMe, chat.String(), id, "0", "0"}
+			}
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				b.recordPhoneRemoval(kind, chat, id, false) // even before SendAppState returns
+				return nil
+			}
+			if err := b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: index}}}); err != nil {
+				t.Fatal(err)
+			}
+			if log.String() != "" || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 0 {
+				t.Fatal(log.String())
+			}
+			b.recordPhoneRemoval(kind, chat, id, false)
+			wantInfo := 1
+			if kind == "delete_for_me" {
+				wantInfo = 0
+			}
+			if strings.Count(log.String(), "[INFO]") != wantInfo || b.metrics.phoneDeleteChat.Load()+b.metrics.phoneDeleteForMe.Load() != 1 {
+				t.Fatal(log.String())
+			}
+		})
+	}
+}
+
+func TestPhoneRemovalRefusedPatchDoesNotSuppress(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		b.recordPhoneRemoval("delete_chat", chat, "", false)
+		return fmt.Errorf("%w: refused", whatsmeow.ErrAppStateUpdate)
+	}
+	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+	if b.sendRemovalAppState(context.Background(), patch) == nil {
+		t.Fatal("expected refusal")
+	}
+	if b.metrics.phoneDeleteChat.Load() != 1 || strings.Count(log.String(), "[INFO]") != 1 {
+		t.Fatal("refused send suppressed a phone event", log.String())
+	}
+}
+
+func TestPhoneRemovalUnknownOutcomeReconcilesObservation(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprint(early), func(t *testing.T) {
+			log := &recordingLogger{}
+			b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+			chat := types.NewJID("222", types.DefaultUserServer)
+			b.Connected = func() bool { return true }
+			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+				if early {
+					b.recordPhoneRemoval("delete_chat", chat, "", false)
+				}
+				return context.DeadlineExceeded
+			}
+			patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+			if err := b.sendRemovalAppState(context.Background(), patch); err != context.DeadlineExceeded {
+				t.Fatal(err)
+			}
+			if !early {
+				b.recordPhoneRemoval("delete_chat", chat, "", false)
+			}
+			want := int64(0)
+			if early {
+				want = 1
+			}
+			if b.metrics.phoneDeleteChat.Load() != want || int64(strings.Count(log.String(), "[INFO]")) != want {
+				t.Fatal("deferred observation lost or counted twice", log.String())
+			}
+			if early && b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, time.Now(), false) {
+				t.Fatal("observed uncertain key retained")
+			}
+		})
+	}
+}
+
+func TestAppStateDefiniteRejections(t *testing.T) {
+	for _, err := range []error{whatsmeow.ErrAppStateUpdate, whatsmeow.ErrClientIsNil, appStateNotSentError{context.Canceled}, fmt.Errorf("no app state keys found, creating app state keys is not yet supported")} {
+		if !appStateDefinitelyNotApplied(err) {
+			t.Fatal("rejection not recognized", err)
+		}
+	}
+	for _, err := range []error{nil, context.DeadlineExceeded, whatsmeow.ErrNotConnected, fmt.Errorf("failed to fetch app state after sending update: %w", whatsmeow.ErrNotConnected)} {
+		if appStateDefinitelyNotApplied(err) {
+			t.Fatal("possible application treated as rejection", err)
+		}
+	}
+}
+
+func TestPhoneRemovalEchoBoundAndExpiry(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	now := time.Now()
+	for i := 0; i < ownRemovalCap+1; i++ {
+		b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}, now.Add(time.Duration(i)*time.Nanosecond), false)
+	}
+	if b.removalEcho(phoneRemovalKey{"delete_chat", "0", ""}, now.Add(time.Hour), false) {
+		t.Fatal("oldest key was not evicted")
+	}
+	if len(b.ownRemovals) != ownRemovalCap {
+		t.Fatal(len(b.ownRemovals))
+	}
+	if b.removalEcho(phoneRemovalKey{"delete_chat", "1", ""}, now.Add(ownRemovalTTL+time.Second), false) || len(b.ownRemovals) != 0 {
+		t.Fatal("expired echo retained")
+	}
+}
+
+func TestOwnRemovalEchoSurvivesDelayedFetch(t *testing.T) {
+	for _, sendErr := range []error{nil, fmt.Errorf("failed to fetch app state after sending update: %w", context.DeadlineExceeded)} {
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+		chat := types.NewJID("222", types.DefaultUserServer)
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		before := time.Now()
+		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+		_ = b.sendRemovalAppState(context.Background(), patch)
+		key := phoneRemovalKey{"delete_chat", chat.String(), ""}
+		if !b.removalEcho(key, before.Add(3*time.Hour), false) {
+			t.Fatal("delayed own echo expired", sendErr)
+		}
+		if b.removalEcho(key, before.Add(4*time.Hour), false) {
+			t.Fatal("echo was not consumed")
+		}
+	}
+}
+
+func TestOwnRemovalPreSendFailuresReleaseKeys(t *testing.T) {
+	for _, sendErr := range []error{
+		sqlstore.ErrInvalidLength,
+		fmt.Errorf("invalid saved app state version 0 for name fake (hash 00)"),
+		fmt.Errorf("failed to get latest app state key ID: fake"),
+		fmt.Errorf("failed to get app state key details with key ID 00: fake"),
+		fmt.Errorf("failed to marshal mutation index: fake"),
+		fmt.Errorf("failed to marshal mutation: fake"),
+		fmt.Errorf("failed to encrypt mutation: fake"),
+		fmt.Errorf("failed to update state hash: fake"),
+		fmt.Errorf("failed to marshal compiled patch: fake"),
+	} {
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
+		chat := types.NewJID("222", types.DefaultUserServer)
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return sendErr }
+		patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+		_ = b.sendRemovalAppState(context.Background(), patch)
+		b.recordPhoneRemoval("delete_chat", chat, "", false)
+		if b.metrics.phoneDeleteChat.Load() != 1 {
+			t.Fatal("pre-send error swallowed a phone event", sendErr)
+		}
+		if appStateDefinitelyNotApplied(fmt.Errorf("failed to fetch app state after sending update: %w", sendErr)) {
+			t.Fatal("confirmation failure misclassified", sendErr)
+		}
+	}
+}
+
+func TestOwnRemovalUncertainOutcomeExpiresAfterOneHour(t *testing.T) {
+	for _, probe := range []struct {
+		after time.Duration
+		want  bool
+	}{{30 * time.Minute, true}, {2 * time.Hour, false}} {
+		b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+		chat := types.NewJID("222", types.DefaultUserServer)
+		before := time.Now()
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error { return context.DeadlineExceeded }
+		_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
+		if got := b.removalEcho(phoneRemovalKey{"delete_chat", chat.String(), ""}, before.Add(probe.after), false); got != probe.want {
+			t.Fatal("wrong uncertain expiry", probe.after, got)
+		}
+	}
+}
+
+func TestOwnRemovalMixedExpiryEvictsOldestInsertion(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	now := time.Now()
+	first := phoneRemovalKey{"delete_chat", "first", ""}
+	b.rememberOwnRemoval(first, now, false) // accepted: expires later than uncertain keys
+	for i := 1; i < ownRemovalCap; i++ {
+		key := phoneRemovalKey{"delete_chat", fmt.Sprint(i), ""}
+		b.rememberOwnRemoval(key, now.Add(time.Duration(i)*time.Nanosecond), true)
+		b.finishOwnRemoval(key, context.DeadlineExceeded)
+	}
+	b.rememberOwnRemoval(phoneRemovalKey{"delete_chat", "newest", ""}, now.Add(time.Second), false)
+	if b.removalEcho(first, now.Add(time.Minute), false) {
+		t.Fatal("shorter expiries displaced newer keys instead of the oldest insertion")
+	}
+}
+
+func TestPhoneRemovalReplayIsDebugOnly(t *testing.T) {
+	global := installRecordingLogger(t)
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	lid := types.NewJID("111", types.HiddenUserServer)
+	b.recordPhoneRemoval("delete_chat", lid, "", true)
+	if global.String() != "" || strings.Contains(log.String(), "[INFO]") || !strings.Contains(log.String(), "[DEBUG]") {
+		t.Fatal(global.String(), log.String())
+	}
+	b.recordPhoneRemoval("delete_chat", lid, "", false)
+	if global.String() != "" || !strings.Contains(log.String(), "[INFO]") {
+		t.Fatal("unmapped live lookup warned", global.String(), log.String())
+	}
+}
+
+func TestOwnRemovalFullSyncReplayConsumesKey(t *testing.T) {
+	for _, duringSend := range []bool{false, true} {
+		b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{types.NewJID("111", types.HiddenUserServer): types.NewJID("222", types.DefaultUserServer)}}), newTestMessageStore(t), &recordingLogger{})
+		chat := types.NewJID("222", types.DefaultUserServer)
+		lid := types.NewJID("111", types.HiddenUserServer)
+		b.Connected = func() bool { return true }
+		b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+			if duringSend {
+				b.recordPhoneRemoval("delete_chat", lid, "", true)
+			}
+			return nil
+		}
+		_ = b.sendRemovalAppState(context.Background(), appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}})
+		if !duringSend {
+			b.recordPhoneRemoval("delete_chat", lid, "", true)
+		}
+		if b.metrics.phoneDeleteChat.Load() != 0 {
+			t.Fatal("replay counted")
+		}
+		b.recordPhoneRemoval("delete_chat", lid, "", false)
+		if b.metrics.phoneDeleteChat.Load() != 1 {
+			t.Fatal("replay left a key that swallowed the phone event", duringSend)
+		}
+	}
+}
+
+func TestPhoneRemovalEmptyChatIgnored(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	for _, event := range []any{&events.ClearChat{}, &events.DeleteChat{}, &events.DeleteForMe{}} {
+		b.handleEvent(event, nil)
+	}
+	if log.String() != "" || b.metrics.phoneDeleteForMe.Load()+b.metrics.phoneDeleteChat.Load()+b.metrics.phoneClearChat.Load() != 0 {
+		t.Fatal("empty chat produced an observation", log.String())
+	}
+}
+
+func TestBulkPhoneDeleteForMeUsesDebugOnly(t *testing.T) {
+	log := &recordingLogger{}
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), log)
+	chat := types.NewJID("222", types.DefaultUserServer)
+	for i := range 300 {
+		b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: fmt.Sprintf("DELETE-%d", i)}, nil)
+	}
+	if strings.Contains(log.String(), "[INFO]") || strings.Count(log.String(), "[DEBUG]") != 300 || b.metrics.phoneDeleteForMe.Load() != 300 {
+		t.Fatal("bulk removal log/counter mismatch")
+	}
+	if !strings.Contains(log.String(), "message_id=DELETE-299") {
+		t.Fatal("debug line missing message ID")
+	}
+}

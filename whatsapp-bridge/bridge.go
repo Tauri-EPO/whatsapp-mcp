@@ -195,6 +195,8 @@ type Bridge struct {
 	labelSyncWait      sync.WaitGroup
 	// SendAppState is the raw client call; sendAppState serializes writers.
 	SendAppState appStateSendFunc
+	ownRemovalMu sync.Mutex
+	ownRemovals  map[phoneRemovalKey]ownRemovalEntry
 	appStateGate chan struct{}
 	// IsOnWhatsApp asks WhatsApp which number a recipient is registered under
 	// (defaults to Client.IsOnWhatsApp); /api/send and /api/forward ask it for a number the LID
