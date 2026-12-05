@@ -115,7 +115,7 @@ func migrateMedia(ctx context.Context, store *MessageStore, root *os.Root, s3 *s
 	if err != nil {
 		return result, err
 	}
-	local := localMediaStorage{root: root, legacy: legacy}
+	local := localMediaStorage{root: root, store: store, legacy: legacy}
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	mapped := map[string]bool{}

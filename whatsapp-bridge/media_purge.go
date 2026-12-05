@@ -374,7 +374,7 @@ func (b *Bridge) handleMediaPurge() http.HandlerFunc {
 		}
 
 		var rows []mediaRow
-		legacy, err := b.Store.mediaCacheLegacy(r.Context(), len(req.Items) == 0)
+		legacy, err := b.Store.mediaCacheLegacy(r.Context(), true)
 		if err != nil {
 			writeError(w, 503, "Media ownership unavailable")
 			return

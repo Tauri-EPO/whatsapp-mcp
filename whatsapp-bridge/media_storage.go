@@ -118,7 +118,7 @@ type localMediaStorage struct {
 }
 
 func (s localMediaStorage) cacheLegacy(ctx context.Context, wide bool) (*mediaCacheLegacy, error) {
-	if s.legacy != nil {
+	if s.legacy != nil && (!wide || s.legacy.wide) {
 		return s.legacy, nil
 	}
 	return s.store.mediaCacheLegacy(ctx, wide)
@@ -193,7 +193,7 @@ func (s localMediaStorage) Write(ctx context.Context, row mediaRow, fill func(st
 func (s localMediaStorage) Delete(ctx context.Context, rows []mediaRow, dry bool) ([]PurgeResult, error) {
 	finder := s.finder
 	if finder == nil {
-		legacy, err := s.cacheLegacy(ctx, false)
+		legacy, err := s.cacheLegacy(ctx, true)
 		if err != nil {
 			return nil, err
 		}

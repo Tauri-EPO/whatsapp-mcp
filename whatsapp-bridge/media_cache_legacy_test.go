@@ -249,7 +249,25 @@ func TestMigratedCacheRetainedTwinKeepsDirectoryOwnership(t *testing.T) {
 	if code != 200 || result.PurgedFiles != 0 || !fileExists(file) {
 		t.Fatal("criteria purge crossed into a retained LID twin", code, result)
 	}
-
+	code, result = purgeCall(t, b, `{"items":[{"message_id":"CACHED","chat_jid":"222@s.whatsapp.net"}],"dry_run":false}`)
+	if code != 200 || result.PurgedFiles != 0 || !fileExists(file) {
+		t.Fatal("by-ID purge crossed into a retained LID twin", code, result)
+	}
+	// The offline migration preloads a read snapshot but deletion must resolve
+	// ownership too, preserving a retained LID row's readable cache.
+	readSnapshot, err := b.Store.mediaCacheLegacy(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := localMediaStorage{root: b.StoreRoot, store: b.Store, legacy: readSnapshot}
+	results, err := storage.Delete(t.Context(), []mediaRow{row}, false)
+	if err != nil || len(results) != 1 || results[0].Purged || !fileExists(file) {
+		t.Fatal(results, err)
+	}
+	row.ChatJID = legacyCacheChat
+	if entry, err := storage.Lookup(t.Context(), row); err != nil || entry == nil {
+		t.Fatal("retained LID row lost its cached bytes", entry, err)
+	}
 }
 
 func TestMigratedCacheLedgerPhoneAlternate(t *testing.T) {
