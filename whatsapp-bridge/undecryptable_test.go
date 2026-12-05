@@ -322,3 +322,21 @@ func TestUndecryptableQueueCapacityDrop(t *testing.T) {
 	b.queueUndecryptableRequest(types.MessageInfo{ID:"overflow"},"5511999999999@s.whatsapp.net")
 	if b.metrics.undecryptableRequests[3].Load()!=1 || len(r.jobs)!=0 || r.running { t.Fatal("capacity drop not bounded and counted") }
 }
+
+func TestUndecryptablePeerHistoryGuard(t *testing.T) {
+	for _, marker := range []bool{false,true} {
+		t.Run(fmt.Sprint(marker),func(t *testing.T) {
+			b := testBridge(t,newTestClient(&mockLIDStore{}),newTestMessageStore(t),installRecordingLogger(t))
+			fixture := shareHistoryFixture(1)
+			conv := fixture.Data.Conversations[0]; row:=conv.Messages[0].Message
+			seedChats(t,b.Store,conv.GetID())
+			kind,content := "","authoritative"
+			if marker { kind,content="undecryptable","" }
+			if err:=b.Store.StoreMessage(storedMessage{ID:row.Key.GetID(),ChatJID:conv.GetID(),Content:content,MediaType:kind,Timestamp:time.Now()}); err!=nil { t.Fatal(err) }
+			row.Message=&waE2E.Message{Conversation:proto.String("peer recovered")}
+			b.handleHistorySyncWithSharesContext(b.ctx,fixture,false,true)
+			if err:=b.Store.db.QueryRow(`SELECT content,media_type FROM messages WHERE id=? AND chat_jid=?`,row.Key.GetID(),conv.GetID()).Scan(&content,&kind); err!=nil { t.Fatal(err) }
+			if marker { if content!="peer recovered" || kind!="" { t.Fatal(content,kind) } } else if content!="authoritative" { t.Fatal("peer replaced real row") }
+		})
+	}
+}

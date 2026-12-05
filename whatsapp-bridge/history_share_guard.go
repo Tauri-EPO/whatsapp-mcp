@@ -12,7 +12,7 @@ import (
 func (b *messageBatch) historyRowExists(id, chat string) (exists bool, err error) {
 	err = b.write(func() error {
 		var present int
-		queryErr := b.tx.QueryRow(`SELECT 1 FROM messages WHERE id=? AND chat_jid=?
+		queryErr := b.tx.QueryRow(`SELECT 1 FROM messages WHERE id=? AND chat_jid=? AND COALESCE(media_type,'') <> 'undecryptable'
 			UNION ALL SELECT 1 FROM polls WHERE message_id=? AND chat_jid=? LIMIT 1`, id, chat, id, chat).Scan(&present)
 		if errors.Is(queryErr, sql.ErrNoRows) {
 			return nil
