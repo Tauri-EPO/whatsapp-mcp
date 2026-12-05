@@ -6456,11 +6456,20 @@ def _coverage_by_chat(
     aliases_by_jid: dict[str, list[str]] = {}
     if rows and cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
         identities = _removal_aliases(cur, [jid for jid, *_ in rows])
+        stored = {row[0] for row in cur.execute("SELECT jid FROM chats")}
+        owners = {member: twins.listing_jid(member) for member in stored}
+        for alias, canonical in identities.items():
+            if alias not in owners:
+                candidates = sorted({twins.listing_jid(member) for member in stored if identities.get(member, member) == canonical})
+                if canonical in stored:
+                    owners[alias] = twins.listing_jid(canonical)
+                elif candidates:
+                    owners[alias] = candidates[0]
         for jid, *_ in rows:
             twin = merged[jid]
             members = twin.aliases if twin else [jid]
             canonical = {identities.get(member, member) for member in members}
-            aliases_by_jid[jid] = [alias for alias, owner in identities.items() if owner in canonical]
+            aliases_by_jid[jid] = [alias for alias, owner in identities.items() if owner in canonical and owners.get(alias) == jid]
         page_aliases = sorted({alias for members in aliases_by_jid.values() for alias in members})
         policy_clause, policy_params = CHAT_POLICY.sql_clause("messages.chat_jid")
         removal_where = " AND ".join([*window, _chat_jid_clause("messages.chat_jid", page_aliases), policy_clause])

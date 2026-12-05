@@ -681,6 +681,25 @@ def test_removal_item_phone_only_policy_matches_message_scope(removals, monkeypa
     assert rows[0]["removed"] == aggregate["removed"]["messages"] == 1
 
 
+@pytest.mark.parametrize("capped", [False, True])
+def test_removal_page_does_not_duplicate_split_twins(removals, monkeypatch, capped):
+    from tests.conftest import BOB_LID, BOB_PN
+    lids = [f"{BOB_LID}@lid", "123456789012345@lid"]
+    with removals.whatsmeow() as conn:
+        conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", ("123456789012345", BOB_PN))
+    with removals.messages() as conn:
+        for lid in lids:
+            conn.execute("INSERT INTO chats(jid) VALUES (?)", (lid,))
+            conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('lid-live', ?, '2026-09-01')", (lid,))
+        conn.executemany("INSERT INTO message_removals VALUES (?, ?, '2026-09-02', 'local_delete', '2026-07-25')", [(f"gone-{n}", BOB) for n in range(10)])
+    if capped:
+        monkeypatch.setattr(whatsapp, "_chat_twin_cap", lambda cur: 0)
+    rows = whatsapp.coverage(by_chat=True)["items"]
+    assert sum(row["removed"] for row in rows) == whatsapp.coverage()["removed"]["messages"]
+    assert next(row for row in rows if row["chat_jid"] == BOB)["removed"] == 11
+    assert all(row["removed"] == 0 for row in rows if row["chat_jid"] in lids)
+
+
 def test_removal_unknown_message_time(removals):
     with removals.messages() as conn:
         conn.execute(
