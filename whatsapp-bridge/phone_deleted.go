@@ -209,19 +209,25 @@ func (b *Bridge) phoneRemovalTime() time.Time {
 // A busy writer/pool may refuse admission; the caller logs that one loss. Once
 // admitted, work lives in SQLite independently of the current SDK client.
 func (b *Bridge) enqueuePhoneRemoval(observations ...phoneRemovalObservation) error {
-	b.phoneRemovalAccountMu.RLock()
+	if !b.phoneRemovalAccountMu.TryRLock() {
+		return errPhoneRemovalAccountChanged
+	}
 	defer b.phoneRemovalAccountMu.RUnlock()
 	if b.phoneRemovalBlocked {
 		return errPhoneRemovalAccountChanged
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, phoneRemovalAdmission)
+	budget := b.phoneRemovalAdmissionTimeout
+	if budget <= 0 {
+		budget = phoneRemovalAdmission
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, budget)
 	defer cancel()
 	conn, err := b.Store.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout=1000"); err != nil {
+	if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", max(budget.Milliseconds(), 1))); err != nil {
 		return err
 	}
 	defer func() {
@@ -295,6 +301,8 @@ func (b *Bridge) clearPhoneRemovals(ctx context.Context) error {
 	if b.Store == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, phoneRemovalAdmission)
+	defer cancel()
 	return b.retryBusy(func() error {
 		_, err := b.Store.db.ExecContext(ctx, "DELETE FROM pending_phone_removals")
 		return err

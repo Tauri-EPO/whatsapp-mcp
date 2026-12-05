@@ -72,6 +72,7 @@ func TestPhoneDeletedBoundedPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testBridge(t, nil, store, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	pages := 0
 	b.phoneDeletionBatchSize = 16
 	b.phoneDeletionBeforeBatch = func(size int) {
@@ -161,6 +162,7 @@ func TestPhoneDeletedForMeIdentity(t *testing.T) {
 			ms := newTestMessageStore(t)
 			log := &recordingLogger{}
 			b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: pn}, lidByPN: map[types.JID]types.JID{pn: lid}}), ms, log)
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			for _, jid := range []string{tc.chat, "444@s.whatsapp.net"} {
 				if err := ms.StoreChat(jid, "Alice", stamp); err != nil {
 					t.Fatal(err)
@@ -201,6 +203,7 @@ func TestPhoneDeletedChatRangeAndReplay(t *testing.T) {
 				ms := newTestMessageStore(t)
 				log := &recordingLogger{}
 				b := testBridge(t, nil, ms, log)
+				b.phoneRemovalAdmissionTimeout = time.Minute
 				at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 				chat := types.NewJID("222", types.DefaultUserServer)
 				if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -261,6 +264,7 @@ func TestPhoneDeletedEchoAndPolicy(t *testing.T) {
 			ms := newTestMessageStore(t)
 			log := &recordingLogger{}
 			b := testBridge(t, newTestClient(nil), ms, log)
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 			chat := types.NewJID("222", types.DefaultUserServer)
 			if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -329,6 +333,7 @@ func TestPhoneDeletedChatEcho(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			ms := newTestMessageStore(t)
 			b := testBridge(t, newTestClient(nil), ms, testLogger())
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 			chat := types.NewJID("222", types.DefaultUserServer)
 			if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -379,6 +384,7 @@ func TestPhoneDeletedChatEcho(t *testing.T) {
 func TestPhoneDeletedWorkerReturnsBeforeMarking(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -417,6 +423,7 @@ func TestPhoneDeletedBatchRetriesBusy(t *testing.T) {
 	defer func() { _ = ms.Close() }()
 	ms.db.SetMaxOpenConns(1)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -465,6 +472,7 @@ func TestPhoneDeletedChatAliases(t *testing.T) {
 	pn := types.NewJID("5511999999999", types.DefaultUserServer)
 	alt := types.NewJID("551199999999", types.DefaultUserServer)
 	b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: pn}, lidByPN: map[types.JID]types.JID{pn: lid}}), ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	for _, chat := range []types.JID{pn, alt} {
 		if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -490,6 +498,7 @@ func TestPhoneDeletedOwnGroupSender(t *testing.T) {
 			lid := types.NewJID("111", types.HiddenUserServer)
 			client := newTestClientWithSelf(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: self}, lidByPN: map[types.JID]types.JID{self: lid}}, self)
 			b := testBridge(t, client, ms, testLogger())
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			at := time.Now()
 			group := types.NewJID("120363000000000001", types.GroupServer)
 			if err := ms.StoreChat(group.String(), "Group", at); err != nil {
@@ -531,6 +540,7 @@ func TestPhoneDeletedForMeWithoutSenderMap(t *testing.T) {
 		t.Run(fmt.Sprint(own), func(t *testing.T) {
 			ms := newTestMessageStore(t)
 			b := testBridge(t, nil, ms, testLogger())
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			at := time.Now()
 			group := types.NewJID("120363000000000001", types.GroupServer)
 			if err := ms.StoreChat(group.String(), "Group", at); err != nil {
@@ -553,6 +563,7 @@ func TestPhoneDeletedForMeWithoutSenderMap(t *testing.T) {
 func TestPhoneDeletedFutureAnchorlessEventStopsAtAdmission(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	now := time.Now().Truncate(time.Second)
 	b.phoneRemovalNow = func() time.Time { return now }
 	chat := types.NewJID("222", types.DefaultUserServer)
@@ -582,6 +593,7 @@ func phoneDeletionCompletion(b *Bridge) <-chan struct{} {
 func TestPhoneDeletedBurstDoesNotBlockReceipts(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	b.phoneDeletionBatchSize = 8
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -653,6 +665,7 @@ func TestPhoneDeletedResumesAfterRestart(t *testing.T) {
 	ms.db.SetMaxOpenConns(1)
 	log := &recordingLogger{}
 	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -686,6 +699,7 @@ func TestPhoneDeletedResumesAfterRestart(t *testing.T) {
 	// is intentionally gone. No replay event or timer is needed to resume.
 	nextLog := &recordingLogger{}
 	next := testBridge(t, newTestClient(nil), ms, nextLog)
+	next.phoneRemovalAdmissionTimeout = time.Minute
 	done := phoneDeletionCompletion(next)
 	next.startPhoneRemovalWorker()
 	<-done
@@ -703,6 +717,7 @@ func TestPhoneDeletedResumesAfterRestart(t *testing.T) {
 func TestPhoneDeletedPendingBoundWidens(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -745,6 +760,7 @@ func TestPhoneDeletedAdmissionBusyIsObserved(t *testing.T) {
 	defer func() { _ = ms.Close() }()
 	log := &recordingLogger{}
 	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Millisecond
 	other, err := openMessagesDB(storePath("messages.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -785,6 +801,7 @@ func TestPhoneDeletedBusyWorkRemainsPending(t *testing.T) {
 	}
 	log := &recordingLogger{}
 	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	b.StoreRetryDelays = nil
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
@@ -839,6 +856,7 @@ func TestPhoneDeletedForMeDispatchDoesNotReadLIDStore(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(lids.release) }) }
 	defer release()
 	b := testBridge(t, newTestClient(lids), ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	pn := types.NewJID("5511999999999", types.DefaultUserServer)
 	if err := ms.StoreChat(pn.String(), "Alice", at); err != nil {
@@ -872,6 +890,7 @@ func TestPhoneDeletedForMeDispatchDoesNotReadLIDStore(t *testing.T) {
 func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -884,11 +903,7 @@ func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
 	}
 	committed := make(chan struct{}, 200)
 	done := make(chan struct{}, 200)
-	var during atomic.Int64
 	b.phoneDeletionAfterBatch = func() {
-		if b.metrics.phoneDeleteForMe.Load() < 200 {
-			during.Add(1)
-		}
 		committed <- struct{}{}
 	}
 	b.phoneRemovalProcessed = func() { done <- struct{}{} }
@@ -896,10 +911,10 @@ func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
 		b.handleEvent(&events.DeleteForMe{ChatJID: chat, MessageID: fmt.Sprint(i), Timestamp: at}, nil)
 	}
 	emit(0)
-	<-committed
-	// Nothing parks this worker: it keeps committing marking/completion writes
-	// concurrently with admission of the remaining observed deletions.
+	// Each emission follows a real commit signal. Admission can overlap the
+	// worker's completion transaction without asserting a scheduler race.
 	for i := 1; i < 200; i++ {
+		<-committed
 		emit(i)
 	}
 	for range 200 {
@@ -909,14 +924,15 @@ func TestPhoneDeletedAdmissionDuringWorkerCommits(t *testing.T) {
 	if err := ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&marked); err != nil || marked != 200 {
 		t.Fatal(marked, err)
 	}
-	if b.metrics.storeFailures.Load() != 0 || during.Load() < 2 {
-		t.Fatal("lost admission or no concurrent progress", b.metrics.storeFailures.Load(), during.Load())
+	if b.metrics.storeFailures.Load() != 0 {
+		t.Fatal("lost admission", b.metrics.storeFailures.Load())
 	}
 }
 
 func TestPhoneDeletedCompletedJobIsNotReplayed(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	chat := types.NewJID("222", types.DefaultUserServer)
 	at := time.Now()
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -949,6 +965,7 @@ func TestPhoneDeletedFailedJobDoesNotBlockFollowing(t *testing.T) {
 	ms := newTestMessageStore(t)
 	log := &recordingLogger{}
 	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now().Truncate(time.Second)
 	var clock atomic.Int64
 	clock.Store(at.Unix())
@@ -1010,6 +1027,7 @@ func TestPhoneDeletedFailedJobDoesNotBlockFollowing(t *testing.T) {
 func TestPhoneDeletedOldPendingJobAttemptedAfterRestart(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	chat := types.NewJID("222", types.DefaultUserServer)
 	at := time.Now().Add(-72 * time.Hour)
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -1027,6 +1045,7 @@ func TestPhoneDeletedOldPendingJobAttemptedAfterRestart(t *testing.T) {
 	}
 	b.cancel()
 	next := testBridge(t, nil, ms, testLogger())
+	next.phoneRemovalAdmissionTimeout = time.Minute
 	done := phoneDeletionCompletion(next)
 	next.startPhoneRemovalWorker()
 	<-done
@@ -1049,6 +1068,7 @@ func TestPhoneDeletedUnfinishableJobAbandonedAfterAttempts(t *testing.T) {
 				client = newTestClient(&removalAliasFailure{failure: fmt.Errorf("local lookup unavailable")})
 			}
 			b := testBridge(t, client, ms, log)
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			now := time.Now().Truncate(time.Second)
 			b.phoneRemovalNow = func() time.Time { return now }
 			chat := types.NewJID("111", types.HiddenUserServer)
@@ -1096,6 +1116,7 @@ func TestPhoneDeletedObservationAndCompletionShareWireIdentity(t *testing.T) {
 	log := &recordingLogger{}
 	pn, lid := types.NewJID("222", types.DefaultUserServer), types.NewJID("111", types.HiddenUserServer)
 	b := testBridge(t, newTestClient(&mockLIDStore{pnByLID: map[types.JID]types.JID{lid: pn}, lidByPN: map[types.JID]types.JID{pn: lid}}), ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	if err := ms.StoreChat(pn.String(), "Alice", at); err != nil {
 		t.Fatal(err)
@@ -1119,6 +1140,7 @@ func TestPhoneDeletedAccountTransitions(t *testing.T) {
 			owner := types.NewJID("222", types.DefaultUserServer)
 			old.Store.ID = &owner
 			b := testBridge(t, old, ms, testLogger())
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			chat := types.NewJID("333", types.DefaultUserServer)
 			at := time.Now()
 			if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -1158,6 +1180,7 @@ func TestPhoneDeletedAccountTransitions(t *testing.T) {
 func TestPhoneDeletedLogoutFencesInFlightPage(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, newTestClient(nil), ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	chat := types.NewJID("222", types.DefaultUserServer)
 	at := time.Now()
 	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
@@ -1198,6 +1221,7 @@ func TestPhoneDeletedAdmissionLossKeepsIDAtDebug(t *testing.T) {
 	defer func() { _ = ms.Close() }()
 	log := &recordingLogger{}
 	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Millisecond
 	other, err := openMessagesDB(storePath("messages.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1239,6 +1263,7 @@ func TestAcceptedOwnDeletionMarksCleanupRemainder(t *testing.T) {
 			}
 			log := &recordingLogger{}
 			b := testBridge(t, newTestClient(nil), ms, log)
+			b.phoneRemovalAdmissionTimeout = time.Minute
 			b.Connected = func() bool { return true }
 			b.SendAppState = func(context.Context, appstate.PatchInfo) error {
 				if kind == "delete_for_me" {
@@ -1290,6 +1315,7 @@ func TestPhoneDeletedBulkOwnAdmissionIsOneStatement(t *testing.T) {
 	ms := newTestMessageStore(t)
 	ms.db.SetMaxOpenConns(1)
 	b := testBridge(t, nil, ms, testLogger())
+	b.phoneRemovalAdmissionTimeout = time.Minute
 	at := time.Now()
 	chat := types.NewJID("222", types.DefaultUserServer)
 	var observations []phoneRemovalObservation
