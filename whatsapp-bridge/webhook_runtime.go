@@ -199,6 +199,7 @@ type runtimeWebhook struct {
 	dial                          func(context.Context, string, string) (net.Conn, error)
 	backoff                       time.Duration
 	maxAge                        time.Duration
+	headerTimeout, requestTimeout time.Duration
 	tlsConfig                     *tls.Config
 	log                           waLog.Logger
 	lastDropLog                   time.Time
@@ -213,7 +214,7 @@ type runtimeWebhook struct {
 
 func newRuntimeWebhook(ctx context.Context, options runtimeWebhookOptions) *runtimeWebhook {
 	d := &net.Dialer{Timeout: 3 * time.Second}
-	return &runtimeWebhook{ctx: ctx, options: options, lookup: net.DefaultResolver.LookupIPAddr, dial: d.DialContext, backoff: time.Second, maxAge: 5 * time.Minute, log: bridgeLog}
+	return &runtimeWebhook{ctx: ctx, options: options, lookup: net.DefaultResolver.LookupIPAddr, dial: d.DialContext, backoff: time.Second, maxAge: 5 * time.Minute, headerTimeout: 5 * time.Second, requestTimeout: 10 * time.Second, log: bridgeLog}
 }
 
 func (w *runtimeWebhook) snapshot() runtimeWebhookState {
@@ -591,13 +592,16 @@ func (w *runtimeWebhook) enqueueLocked(g *runtimeWebhookGeneration, event runtim
 
 type runtimeWebhookAddresses struct{}
 
+// The client's own limits on one request (headerTimeout, requestTimeout) are
+// fields, like backoff and maxAge, so a test of cancellation can put them out
+// of reach and prove the cause; production keeps the constructor's values.
 func (w *runtimeWebhook) client(g *runtimeWebhookGeneration, u *url.URL) *http.Client {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if w.tlsConfig != nil {
 		tlsConfig = w.tlsConfig.Clone()
 	}
 	tlsConfig.ServerName = u.Hostname()
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: w.headerTimeout,
 		MaxIdleConns: 1, MaxIdleConnsPerHost: 1, IdleConnTimeout: 90 * time.Second,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			// Transport preserves request context values even when it detaches
@@ -633,7 +637,7 @@ func (w *runtimeWebhook) client(g *runtimeWebhookGeneration, u *url.URL) *http.C
 			return nil, lastErr
 		}}
 	context.AfterFunc(g.ctx, transport.CloseIdleConnections)
-	return &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: transport, Timeout: w.requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneration, d runtimeWebhookDelivery) (bool, string) {

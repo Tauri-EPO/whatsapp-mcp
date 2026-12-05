@@ -37,17 +37,29 @@ const fakeWebhookSecret = "0123456789abcdef-Fake-Webhook-Secret"
 // broken; one second was reached under the race detector on a loaded runner
 // (#909). Durations in this file that mean something else keep their own
 // values: absence windows, simulated delays, the production deadlines a test
-// sets (maxAge, context timeouts), elapsed-time budgets, and the two
-// cancellation tests, which use webhookAbortWindow.
+// sets (maxAge, context timeouts) and elapsed-time budgets (#912).
 const webhookSettle = 30 * time.Second
 
-// webhookAbortWindow is the client's own ResponseHeaderTimeout. A test that
-// must prove an in-flight delivery was cancelled takes a time stamp before
-// the request can have been written and requires the delivery to be over
-// within this window of it: the client's timeout cannot have fired yet, so
-// only the cancellation explains it. A longer wait would also accept a
-// request that timed out by itself.
-const webhookAbortWindow = 5 * time.Second
+// withoutClientTimeouts puts the delivery client's own request limits out of
+// reach, before the receiver is configured. A test that must prove an
+// in-flight delivery was cancelled can then wait on webhookSettle: nothing
+// but the cancellation can end the request first.
+func withoutClientTimeouts(rw *runtimeWebhook) {
+	rw.headerTimeout, rw.requestTimeout = time.Hour, time.Hour
+}
+
+func TestRuntimeWebhookClientTimeoutDefaults(t *testing.T) {
+	rw := newRuntimeWebhook(context.Background(), runtimeWebhookOptions{})
+	g := &runtimeWebhookGeneration{ctx: context.Background()}
+	client := rw.client(g, &url.URL{Scheme: "https", Host: "receiver.example"})
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport=%T", client.Transport)
+	}
+	if transport.ResponseHeaderTimeout != 5*time.Second || client.Timeout != 10*time.Second {
+		t.Fatalf("header=%s request=%s", transport.ResponseHeaderTimeout, client.Timeout)
+	}
+}
 
 func TestRuntimeWebhookConfigurationLog(t *testing.T) {
 	b, server, destination, _, logger := runtimeWebhookFixture(t, nil)
@@ -1174,6 +1186,7 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 	for _, deadline := range []bool{false, true} {
 		t.Run(strconv.FormatBool(deadline), func(t *testing.T) {
 			b, server, destination, receipts, _ := runtimeWebhookFixture(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+			withoutClientTimeouts(b.RuntimeWebhook)
 			configureWebhookHTTP(t, server, destination)
 			rw := b.RuntimeWebhook
 			g := rw.generation
@@ -1188,7 +1201,6 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 			}
 			defer cancel()
 			done := make(chan struct{})
-			unsent := time.Now()
 			go func() { defer close(done); _, _ = rw.attempt(ctx, g, d) }()
 			_ = receiveWebhook(t, receipts)
 			if !deadline {
@@ -1196,7 +1208,7 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(time.Until(unsent.Add(webhookAbortWindow))):
+			case <-time.After(webhookSettle):
 				t.Fatal("attempt did not cancel")
 			}
 			if s := rw.snapshot(); s.Failures != 0 || !s.Enabled || s.Reason != "" {
@@ -1752,9 +1764,9 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 	for _, method := range []string{"PUT", "DELETE"} {
 		t.Run(method, func(t *testing.T) {
 			b, server, destination, receipts, logger := runtimeWebhookFixture(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+			withoutClientTimeouts(b.RuntimeWebhook)
 			configureWebhookHTTP(t, server, destination)
 			rw := b.RuntimeWebhook
-			unsent := time.Now()
 			rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 			_ = receiveWebhook(t, receipts)
 			for range 10 {
@@ -1767,10 +1779,9 @@ func TestRuntimeWebhookRound2ConfigurationCountsAbandoned(t *testing.T) {
 					t.Fatalf("delete=%d", code)
 				}
 			}
-			// The eleventh loss is the in-flight delivery. It has to be
-			// counted because the reconfiguration cancelled it, not because
-			// the client's own timeout ended it seconds later.
-			deadline := unsent.Add(webhookAbortWindow)
+			// The eleventh loss is the in-flight delivery. With the client's
+			// own timeouts out of reach, only the reconfiguration ends it.
+			deadline := time.Now().Add(webhookSettle)
 			for rw.dropped.Load() < 11 && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
 			}
