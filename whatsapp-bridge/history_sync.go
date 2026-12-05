@@ -378,6 +378,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 								}
 								if ready.err == nil {
 									ready.alias, ready.chatAlias, ready.pendingPreparation, ready.err = b.preparePendingMetadata(ctx, row.Message.GetKey().GetID(), chatJID, ready.stored, ready.own)
+ if ready.err==nil && ready.chatAlias=="" {ready.chatAlias,ready.err=b.markerAlias(context.WithoutCancel(ctx),resolved,jid,row.Message.GetKey().GetID())}
 								}
 								prepared[row] = ready
 							}

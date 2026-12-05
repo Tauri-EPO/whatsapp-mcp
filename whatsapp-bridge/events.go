@@ -237,7 +237,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 		if voteContent != "" {
 			storeRow("poll vote", func() error {
 				var err error
-				rowConsumed, err = messageStore.storePollVoteMessageResult(msg.Info.ID, chatJID, storedSenderJID, voteContent, msgTimestamp, msg.Info.IsFromMe, pollID, logger)
+				rowConsumed, err = messageStore.storePollVoteMessageResult(msg.Info.ID, chatJID, storedSenderJID, voteContent, msgTimestamp, msg.Info.IsFromMe, pollID, logger,markerAlias)
 				return err
 			})
 		}
@@ -266,7 +266,7 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 			emoji := reaction.GetText()
 			stored := storeRow("reaction", func() error {
 				return messageStore.Batch(func(batch *messageBatch) error {
-					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true}
+					ex := extractedMessage{content: emoji, mediaType: "reaction", filename: reactedToID, hasLength: true, pendingChatAlias:markerAlias}
 					var err error
 					rowConsumed, err = persistMessageResult(batch, msg.Info.ID, chatJID, storedSenderJID, msgTimestamp, msg.Info.IsFromMe, ex, false, logger)
 					if err != nil || rowConsumed {

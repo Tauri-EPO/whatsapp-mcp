@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"google.golang.org/protobuf/proto"
 	"testing"
 	"time"
@@ -173,5 +176,22 @@ func TestUndecryptableMarkerOnlyChatLifecycle(t *testing.T) {
 		if preserve{if err:=b.Store.EnsureChat(chat.String(),"Alice");err!=nil{t.Fatal(err)}}
 		b.handleMessage(&events.Message{Info:info,Message:&waE2E.Message{}})
 		var count int;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid=?`,chat.String()).Scan(&count);err!=nil || (count==1)!=preserve{t.Fatal(count,err)}
+	}
+}
+
+func TestUndecryptableReactionAndHistoryRetryTwins(t *testing.T) {
+	for _,history:=range []bool{false,true}{
+		phone:=types.NewJID("5511999999999",types.DefaultUserServer);lid:=types.NewJID("123456789",types.HiddenUserServer);mapping:=&mockLIDStore{}
+		b:=testBridge(t,newTestClient(mapping),newTestMessageStore(t),installRecordingLogger(t));stamp:=time.Now().Truncate(time.Second)
+		info:=types.MessageInfo{MessageSource:types.MessageSource{Chat:lid,Sender:lid},ID:"pointer",Timestamp:stamp}
+		b.handleUndecryptable(&events.UndecryptableMessage{Info:info});mapping.pnByLID=map[types.JID]types.JID{lid:phone};mapping.lidByPN=map[types.JID]types.JID{phone:lid}
+		info.Chat=phone;info.Sender=phone;info.Timestamp=stamp.Add(time.Hour)
+		if history{
+			attempts:=0;b.StoreRetryDelays=[]time.Duration{0};b.historyBatchWriter=func(fn func(*messageBatch)error)error{attempts++;if attempts==1{return codedError(5)};return b.Store.Batch(fn)}
+			b.handleHistorySync(&events.HistorySync{Data:&waHistorySync.HistorySync{SyncType:waHistorySync.HistorySync_RECENT.Enum(),Conversations:[]*waHistorySync.Conversation{{ID:proto.String(phone.String()),Messages:[]*waHistorySync.HistorySyncMsg{{Message:&waWeb.WebMessageInfo{Key:&waCommon.MessageKey{ID:proto.String(info.ID)},MessageTimestamp:proto.Uint64(uint64(info.Timestamp.Unix())),Message:&waE2E.Message{Conversation:proto.String("replayed")}}}}}}}}) //nolint:gosec // positive fixture timestamp
+			if attempts<2{t.Fatal("history did not retry")}
+		}else{b.handleMessage(&events.Message{Info:info,Message:&waE2E.Message{ReactionMessage:&waE2E.ReactionMessage{Key:&waCommon.MessageKey{ID:proto.String("original")},Text:proto.String("👍")}}})}
+		var count int;var raw any;if err:=b.Store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE id=?`,info.ID).Scan(&count);err!=nil || count!=1{t.Fatal(count,err)}
+		if err:=b.Store.db.QueryRow(`SELECT timestamp FROM messages WHERE id=? AND chat_jid=?`,info.ID,phone.String()).Scan(&raw);err!=nil || !anchorTime(raw).Equal(stamp){t.Fatal(raw,err)}
 	}
 }
