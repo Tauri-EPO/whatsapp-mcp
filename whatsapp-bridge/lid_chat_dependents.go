@@ -53,9 +53,9 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) error {
  SELECT 1 FROM poll_votes v WHERE v.rowid=source_rowid AND v.chat_jid=tmp_lid_votes.chat_jid AND v.voter IS tmp_lid_votes.voter);
  DELETE FROM poll_votes WHERE rowid IN (SELECT source_rowid FROM tmp_lid_votes);
  INSERT INTO poll_votes(poll_message_id,chat_jid,voter,selected_json,voted_at)
- SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,source_rowid
+ SELECT poll_message_id,chat_jid,voter,selected_json,voted_at FROM tmp_lid_votes WHERE true ORDER BY voted_at,selected_json IS NOT NULL,source_rowid
  ON CONFLICT(poll_message_id,chat_jid,voter) DO UPDATE SET selected_json=excluded.selected_json,voted_at=excluded.voted_at
- WHERE excluded.voted_at>=poll_votes.voted_at;
+ WHERE ` + pollVoteWinsSQL + `;
  DROP TABLE tmp_lid_votes;`); err != nil {
 		return err
 	}
