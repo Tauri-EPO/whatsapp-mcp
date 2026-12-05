@@ -73,8 +73,8 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		FROM %s.whatsmeow_lid_map lm
 		WHERE lm.lid != '' AND lm.pn != ''
 		  AND (
-		  	EXISTS (SELECT 1 FROM chats c WHERE c.jid = lm.lid || '@lid')
-		  	OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid = lm.lid || '@lid')
+		    EXISTS (SELECT 1 FROM chats c WHERE c.jid = lm.lid || '@lid')
+		    OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid = lm.lid || '@lid')
 		  );
 	`, alias)); err != nil {
 		return fmt.Errorf("failed to build temporary LID mapping table: %w", err)
