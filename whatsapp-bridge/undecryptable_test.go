@@ -519,6 +519,65 @@ func TestUndecryptableLimitsExpiryAndRestore(t *testing.T) {
 	}
 }
 
+func TestUndecryptableRateLimitWaitsBeforeStorageReads(t *testing.T) {
+	b := newSettingsBridge(t)
+	b.UndecryptableDelay = time.Hour
+	recorder := installRecordingLogger(t)
+	b.Log = recorder
+	var inspect atomic.Bool
+	idle := make(chan struct{}, 1)
+	b.undecryptableWait = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) bool {
+		if inspect.Load() && b.metrics.undecryptableRequests[2].Load() > 0 {
+			select {
+			case idle <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+			return true
+		}
+	}
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	for _, id := range []string{"waiting-first", "waiting-second", "expired"} {
+		b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo(id, chat, time.Now())})
+	}
+	if _, err := b.Store.db.Exec(`ALTER TABLE runtime_settings RENAME TO unavailable_settings`); err != nil {
+		t.Fatal(err)
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	r.tokens, r.refilled = 0, time.Now()
+	for key, job := range r.jobs {
+		job.ready = time.Now().Add(-time.Second)
+		if job.info.ID == "expired" {
+			job.expires = time.Now().Add(-time.Second)
+		}
+		r.jobs[key] = job
+	}
+	r.mu.Unlock()
+	inspect.Store(true)
+	r.wake <- struct{}{}
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rate-limited worker did not stop walking the queue")
+	}
+	r.mu.Lock()
+	remaining, limited := len(r.jobs), 0
+	for _, job := range r.jobs {
+		if job.limited {
+			limited++
+		}
+	}
+	r.mu.Unlock()
+	if remaining != 2 || limited != 1 || b.metrics.undecryptableRequests[4].Load() != 1 || strings.Contains(recorder.String(), "recovery policy lookup failed") {
+		t.Fatal("limited tick read settings, walked other jobs or missed expiry", remaining, limited, recorder.String())
+	}
+}
+
 func TestUndecryptableAuthenticatedRestoreWorker(t *testing.T) {
 	ms := newTestMessageStore(t)
 	chat := types.NewJID("5511999999999", types.DefaultUserServer)

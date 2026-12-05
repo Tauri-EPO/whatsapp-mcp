@@ -670,7 +670,10 @@ func (b *Bridge) undecryptableRequestLoop() {
 				}
 			}
 			r.mu.Unlock()
-			continue
+			if done || !job.limited || b.undecryptableTokenAvailable() {
+				continue
+			}
+			delay = 30 * time.Second
 		}
 		wait := b.undecryptableWait
 		if wait == nil {
@@ -745,6 +748,10 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	if b.operatorLogout.Load() || b.currentClient() != job.client || b.operatorRetiredClient.Load() == job.client {
 		return true
 	}
+	if job.sentAt.IsZero() && !b.undecryptableTokenAvailable() {
+		b.limitUndecryptable(job)
+		return false
+	}
 	ready := b.undecryptableReady()
 	b.clientGate.RLock()
 	defer b.clientGate.RUnlock()
@@ -806,23 +813,13 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	}
 	r := &b.undecryptableRequests
 	r.mu.Lock()
-	now := time.Now()
-	if r.refilled.IsZero() {
-		r.tokens = undecryptableRequestBurst
-	} else {
-		r.tokens = min(undecryptableRequestBurst, r.tokens+now.Sub(r.refilled).Hours()*undecryptableRequestsPerHour)
-	}
-	r.refilled = now
 	allowed := r.tokens >= 1
 	if allowed {
 		r.tokens--
 	}
 	r.mu.Unlock()
 	if !allowed {
-		if !job.limited {
-			job.limited = true
-			b.metrics.undecryptableRequests[2].Add(1)
-		}
+		b.limitUndecryptable(job)
 		return false
 	}
 	ctx, cancel := context.WithTimeout(b.ctx, undecryptableRequestTimeout)
@@ -850,6 +847,27 @@ func (b *Bridge) requestUndecryptable(job *undecryptableRequest) bool {
 	b.metrics.undecryptableRequests[0].Add(1)
 	job.sentAt = time.Now()
 	return b.recordUndecryptableRequest(job)
+}
+
+func (b *Bridge) undecryptableTokenAvailable() bool {
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if r.refilled.IsZero() {
+		r.tokens = undecryptableRequestBurst
+	} else {
+		r.tokens = min(undecryptableRequestBurst, r.tokens+now.Sub(r.refilled).Hours()*undecryptableRequestsPerHour)
+	}
+	r.refilled = now
+	return r.tokens >= 1
+}
+
+func (b *Bridge) limitUndecryptable(job *undecryptableRequest) {
+	if !job.limited {
+		job.limited = true
+		b.metrics.undecryptableRequests[2].Add(1)
+	}
 }
 
 // Both fresh and restored jobs use the persisted wire key, never a reconstructed
