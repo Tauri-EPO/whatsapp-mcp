@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go.mau.fi/whatsmeow/appstate"
@@ -13,6 +14,8 @@ type ownRemovalEntry struct {
 	created             time.Time
 	expected, uncertain removalDeadlines
 	sending, observed   bool
+	observation         *phoneRemovalObservation
+	aliases             []string
 }
 
 type removalDeadlines []time.Time
@@ -51,32 +54,65 @@ func (d archiveDeps) sendDeletePatch(ctx context.Context, patch appstate.PatchIn
 // goroutine is needed: every access expires entries and insertion enforces a cap.
 func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchInfo) error {
 	return b.withAppStateWriter(ctx, func(ctx context.Context) error {
+		// Resolve once per distinct wire chat, before reserving or sending any
+		// patch. A lookup failure is a definite local refusal, never a send
+		// whose echo could later be mistaken for a phone mutation.
+		aliasesByChat := map[string][]types.JID{}
 		var keys []phoneRemovalKey
+		var aliasesForKeys [][]types.JID
 		for _, mutation := range patch.Mutations {
 			if len(mutation.Index) < 2 {
+				continue
+			}
+			kind, id := "", ""
+			switch mutation.Index[0] {
+			case appstate.IndexDeleteChat:
+				kind = "delete_chat"
+			case appstate.IndexDeleteMessageForMe:
+				if len(mutation.Index) < 3 {
+					continue
+				}
+				kind, id = "delete_for_me", mutation.Index[2]
+			default:
 				continue
 			}
 			chat, err := types.ParseJID(mutation.Index[1])
 			if err != nil || chat.IsEmpty() {
 				continue
 			}
-			chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-			key := phoneRemovalKey{chat: chat.String()}
-			switch mutation.Index[0] {
-			case appstate.IndexDeleteChat:
-				key.kind = "delete_chat"
-			case appstate.IndexDeleteMessageForMe:
-				if len(mutation.Index) < 3 {
-					continue
+			chat = chat.ToNonAD()
+			aliases, found := aliasesByChat[chat.String()]
+			if !found {
+				aliases, err = phoneRemovalIdentities(ctx, b.currentClient(), chat)
+				if err != nil {
+					b.Log.Warnf("Own removal patch not sent: local alias lookup failed: %v", err)
+					return appStateNotSentError{fmt.Errorf("resolve removal aliases: %w", err)}
 				}
-				key.kind = "delete_for_me"
-				key.id = mutation.Index[2]
-			default:
-				continue
+				aliasesByChat[chat.String()] = aliases
 			}
-			b.rememberOwnRemoval(key, time.Now(), true)
-			keys = append(keys, key)
+			canonical := chat
+			for _, alias := range aliases {
+				if alias.Server == types.DefaultUserServer {
+					canonical = alias
+					break
+				}
+			}
+			keys = append(keys, phoneRemovalKey{kind, canonical.String(), id})
+			aliasesForKeys = append(aliasesForKeys, aliases)
 		}
+		for i, key := range keys {
+			b.rememberOwnRemoval(key, time.Now(), true)
+			b.ownRemovalMu.Lock()
+			if entry, ok := b.ownRemovals[key]; ok {
+				entry.aliases = nil
+				for _, alias := range aliasesForKeys[i] {
+					entry.aliases = append(entry.aliases, alias.String())
+				}
+				b.ownRemovals[key] = entry
+			}
+			b.ownRemovalMu.Unlock()
+		}
+
 		err := b.sendAppStateConnected(ctx, patch)
 		for _, key := range keys {
 			b.finishOwnRemoval(key, err)
@@ -126,55 +162,84 @@ func (b *Bridge) rememberOwnRemoval(key phoneRemovalKey, now time.Time, sending 
 	}
 	entry.expected = entry.expected.add(now.Add(ownRemovalTTL))
 	entry.sending, entry.observed = sending, false
+	entry.observation = nil
 	b.ownRemovals[key] = entry
 }
 
-func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool) bool {
-	b.ownRemovalMu.Lock()
-	defer b.ownRemovalMu.Unlock()
-	b.pruneOwnRemovals(now)
-	entry, found := b.ownRemovals[key]
-	if !found {
-		return false
-	}
-	if replay {
-		if entry.sending {
-			// Reconcile settled patches, retaining the current send's reservation.
-			if !entry.observed && len(entry.expected) > 0 {
-				entry.expected = entry.expected[len(entry.expected)-1:]
-			} else {
-				entry.expected = nil
-			}
-			entry.uncertain = nil
-			b.ownRemovals[key] = entry
-		} else {
-			delete(b.ownRemovals, key)
-		}
-		return true
+func (b *Bridge) removalEcho(key phoneRemovalKey, now time.Time, replay bool, observations ...phoneRemovalObservation) bool {
+	v := phoneRemovalObservation{}
+	if len(observations) > 0 {
+		v = observations[0]
 	}
 	uncertain := false
-	switch {
-	case len(entry.expected) > 0:
-		entry.expected = entry.expected[1:]
-		if entry.sending && len(entry.expected) == 0 {
-			entry.observed = true
+	suppress := func() bool {
+		b.ownRemovalMu.Lock()
+		defer b.ownRemovalMu.Unlock()
+		b.pruneOwnRemovals(now)
+		entry, found := b.ownRemovals[key]
+		if !found {
+			for candidate, e := range b.ownRemovals {
+				if candidate.kind != key.kind || candidate.id != key.id {
+					continue
+				}
+				for _, alias := range e.aliases {
+					if alias == key.chat {
+						key, entry, found = candidate, e, true
+						break
+					}
+				}
+				if found {
+					break
+				}
+			}
 		}
-	case len(entry.uncertain) > 0:
-		entry.uncertain = entry.uncertain[1:]
-		uncertain = true
-	default:
-		return false
-	}
-	if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
-		delete(b.ownRemovals, key)
-	} else {
-		b.ownRemovals[key] = entry
-	}
+		if !found {
+			return false
+		}
+		if replay {
+			accepted := len(entry.expected) > 0 || entry.observed
+			if entry.sending {
+				if !entry.observed {
+					entry.observation = &v
+				}
+				// Reconcile settled patches, retaining the current send's reservation.
+				if !entry.observed && len(entry.expected) > 0 {
+					entry.expected = entry.expected[len(entry.expected)-1:]
+				} else {
+					entry.expected = nil
+				}
+				entry.uncertain = nil
+				b.ownRemovals[key] = entry
+			} else {
+				delete(b.ownRemovals, key)
+			}
+			return accepted
+		}
+		switch {
+		case len(entry.expected) > 0:
+			entry.expected = entry.expected[1:]
+			if entry.sending && len(entry.expected) == 0 {
+				entry.observed = true
+				entry.observation = &v
+			}
+		case len(entry.uncertain) > 0:
+			entry.uncertain = entry.uncertain[1:]
+			uncertain = true
+		default:
+			return false
+		}
+		if len(entry.expected) == 0 && len(entry.uncertain) == 0 && !entry.sending {
+			delete(b.ownRemovals, key)
+		} else {
+			b.ownRemovals[key] = entry
+		}
+		return true
+	}()
 	if uncertain {
 		chat, _ := types.ParseJID(key.chat)
-		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain")
+		b.logPhoneRemoval(key.kind, chat, key.id, "uncertain", v)
 	}
-	return true // accepted echoes are suppressed; uncertain observations are published above
+	return suppress
 }
 
 func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
@@ -186,6 +251,8 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 		return
 	}
 	observed := entry.observed
+	observation := entry.observation
+	entry.observation = nil
 	if appStateAccepted(sendErr) {
 		// An accepted idempotent retry supersedes the earlier unknown attempt.
 		entry.uncertain = nil
@@ -207,46 +274,70 @@ func (b *Bridge) finishOwnRemoval(key phoneRemovalKey, sendErr error) {
 	// A conflicting phone mutation can arrive while a refused patch is sending.
 	// Without confirmed acceptance, publish the deferred observation once: a
 	// removal was observed even though its origin cannot be proved.
-	if !appStateAccepted(sendErr) && observed {
+	if !appStateAccepted(sendErr) && (observed || (observation != nil && observation.fullSync)) {
 		chat, _ := types.ParseJID(key.chat)
 		origin := "phone"
 		if !appStateDefinitelyNotApplied(sendErr) {
 			origin = "uncertain"
 		}
-		b.logPhoneRemoval(key.kind, chat, key.id, origin)
+		if observation != nil {
+			b.logPhoneRemoval(key.kind, chat, key.id, origin, *observation)
+		} else {
+			b.logPhoneRemoval(key.kind, chat, key.id, origin)
+		}
 	}
 }
 
-// Phone removals are observations only: retaining archive rows is intentional.
-func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, fullSync bool) {
+// Phone removals retain content and record the owner's observation separately
+// from a peer revoke. Existing callers without event metadata still only log.
+func (b *Bridge) recordPhoneRemoval(kind string, chat types.JID, id string, fullSync bool, details ...phoneRemovalObservation) {
 	if chat.IsEmpty() {
 		return
 	}
-	if fullSync {
-		canonical := resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-		b.removalEcho(phoneRemovalKey{kind, canonical.String(), id}, time.Now(), true)
-		if kind == "delete_for_me" {
-			b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", kind, chat, id)
-		} else {
-			b.Log.Debugf("Phone removal replay: kind=%s chat=%s", kind, chat)
+	v := phoneRemovalObservation{}
+	if len(details) > 0 {
+		v = details[0]
+	}
+	v.kind, v.id, v.fullSync, v.wireChat = kind, id, fullSync, chat
+	v.chat = chat.ToNonAD()
+	// Metadata-free synthetic observations retain their historical log-only
+	// behavior; real events resolve aliases only on the durable worker.
+	if v.at.IsZero() {
+		v.chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
+	}
+	if b.removalEcho(phoneRemovalKey{kind, v.chat.String(), id}, time.Now(), fullSync, v) {
+		if fullSync {
+			if kind == "delete_for_me" {
+				b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", kind, chat, id)
+			} else {
+				b.Log.Debugf("Phone removal replay: kind=%s chat=%s", kind, chat)
+			}
 		}
 		return
 	}
-	chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-	if b.removalEcho(phoneRemovalKey{kind, chat.String(), id}, time.Now(), false) {
-		return
-	}
-	b.logPhoneRemoval(kind, chat, id, "phone")
+	b.logPhoneRemoval(kind, v.chat, id, "phone", v)
 }
 
-func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string) {
-	if kind == "delete_for_me" {
+func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string, details ...phoneRemovalObservation) {
+	v := phoneRemovalObservation{}
+	if len(details) > 0 {
+		v = details[0]
+	}
+	v.kind, v.chat, v.id, v.origin = kind, chat, id, origin
+	if v.fullSync {
+		if v.kind == "delete_for_me" {
+			b.Log.Debugf("Phone removal replay: kind=%s chat=%s message_id=%s", v.kind, v.chat, v.id)
+		} else {
+			b.Log.Debugf("Phone removal replay: kind=%s chat=%s", v.kind, v.chat)
+		}
+	} else if kind == "delete_for_me" {
 		b.Log.Debugf("Phone removal: kind=%s chat=%s message_id=%s origin=%s", kind, chat, id, origin)
 	} else {
 		b.Log.Infof("Phone removal: kind=%s chat=%s origin=%s", kind, chat, origin)
 	}
-	if b.metrics != nil {
-		switch kind {
+
+	if b.metrics != nil && !v.fullSync {
+		switch v.kind {
 		case "delete_for_me":
 			b.metrics.phoneDeleteForMe.Add(1)
 		case "delete_chat":
@@ -255,4 +346,19 @@ func (b *Bridge) logPhoneRemoval(kind string, chat types.JID, id, origin string)
 			b.metrics.phoneClearChat.Add(1)
 		}
 	}
+
+	if b.Store == nil || v.at.IsZero() || (kind != "delete_for_me" && v.bound.IsZero()) {
+		return
+	}
+	if v.wireChat.IsEmpty() {
+		v.wireChat = v.chat
+	}
+	if err := b.enqueuePhoneRemoval(v); err != nil {
+		if b.metrics != nil {
+			b.metrics.storeFailures.Add(1)
+		}
+		b.Log.Warnf("Phone removal mark was not queued: kind=%s chat=%s: %v", kind, chat, err)
+		return
+	}
+	b.startPhoneRemovalWorker()
 }
