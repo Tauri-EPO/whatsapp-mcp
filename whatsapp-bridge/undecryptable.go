@@ -52,6 +52,10 @@ const (
 	undecryptableRequestsPerHour = 20
 )
 
+func undecryptableConversation(chat types.JID) bool {
+	return chat.User != "" && (chat.Server == types.DefaultUserServer || chat.Server == types.HiddenUserServer || chat.Server == types.GroupServer)
+}
+
 func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	b.origTimes.remember(v.Info.ID, v.Info.Timestamp)
 	client := b.currentClient()
@@ -73,7 +77,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		logSender += "@" + namespace
 	}
 	b.Log.Warnf("Undecryptable delivery chat=%s id=%s sender=%s unavailable=%t unavailable_type=%s decrypt_fail_mode=%s", chat, v.Info.ID, logSender, v.IsUnavailable, v.UnavailableType, v.DecryptFailMode)
-	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || chat.User == "" || chat.Server == "" || v.Info.ID == "" || b.Store == nil {
+	if v.Info.Category == "peer" || v.DecryptFailMode == events.DecryptFailHide || !undecryptableConversation(chat) || v.Info.ID == "" || b.Store == nil {
 		return
 	}
 	name := GetChatName(client, b.Store, chat, chat.String(), nil, sender.User, false, b.Log)
