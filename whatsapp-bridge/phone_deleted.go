@@ -82,37 +82,11 @@ func (b *Bridge) markPhoneRemoval(v phoneRemovalObservation, client *whatsmeow.C
 		if v.id == "" {
 			return 0, nil
 		}
-		// Direction must match. In groups a missing stored sender falls back to
-		// ID/chat without inventing a namespace for a legacy row.
-		predicate := "id=? AND chat_jid IN " + placeholders(len(names)) + " AND is_from_me=? AND phone_deleted_at IS NULL"
-		args := []any{dbTime(v.at), v.id}
-		args = append(args, stringArgs(names, v.own)...)
-		if v.chat.Server == types.GroupServer {
-			starts := []types.JID{v.sender}
-			if v.own && v.sender.IsEmpty() {
-				phone, lid := clientIdentity(client)(ctx)
-				starts = append(starts, phone, lid)
-			}
-			senders := phoneRemovalIdentities(ctx, client, starts...)
-			type identity struct {
-				User   string `json:"user"`
-				Server string `json:"server"`
-			}
-			ids := make([]identity, 0, len(senders))
-			for _, sender := range senders {
-				if sender.Server == types.DefaultUserServer || sender.Server == types.HiddenUserServer {
-					ids = append(ids, identity{sender.User, sender.Server})
-				}
-			}
-			encoded, err := json.Marshal(ids)
-			if err != nil {
-				return 0, err
-			}
-			predicate += ` AND (COALESCE(sender,'')='' OR EXISTS(SELECT 1 FROM json_each(?) peer
-    WHERE json_extract(peer.value,'$.user')=messages.sender
-    AND (messages.sender_server IS NULL OR messages.sender_server='' OR messages.sender_server=json_extract(peer.value,'$.server'))))`
-			args = append(args, string(encoded))
-		}
+        // Owner app-state identifies the archived primary key. Sender metadata
+        // may be absent or in an unresolved namespace; it cannot veto this key.
+        predicate:="id=? AND chat_jid IN "+placeholders(len(names))+" AND is_from_me=? AND phone_deleted_at IS NULL"
+        args:=[]any{dbTime(v.at),v.id}
+        args=append(args,stringArgs(names,v.own)...)
 		var marked int64
 		err := b.retryBusy(func() error {
 			result, err := b.Store.db.ExecContext(ctx, "UPDATE messages SET phone_deleted_at=? WHERE "+predicate, args...) //nolint:gosec // Fixed internal predicates and generated placeholders; all event values are bound.

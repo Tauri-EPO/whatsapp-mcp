@@ -147,8 +147,8 @@ func TestPhoneDeletedForMeIdentity(t *testing.T) {
 		{"lid to phone", pn.String(), pn.User, pn.Server, false, lid, lid, false, true},
 		{"ninth digit", alt.String(), pn.User, pn.Server, false, lid, lid, false, true},
 		{"group sender twin", group.String(), alt.User, alt.Server, false, group, lid, false, true},
-		{"group namespace mismatch", group.String(), pn.User, "lid", false, group, pn, false, false},
-		{"group wrong sender", group.String(), "333", "s.whatsapp.net", false, group, pn, false, false},
+		{"group namespace mismatch", group.String(), pn.User, "lid", false, group, pn, false, true},
+		{"group different sender metadata", group.String(), "333", "s.whatsapp.net", false, group, pn, false, true},
 		{"wrong direction", pn.String(), pn.User, pn.Server, true, pn, pn, false, false},
 		{"unknown sender", group.String(), "", "", false, group, pn, false, true},
 		{"unknown direction", pn.String(), "", "", nil, pn, pn, false, false},
@@ -494,9 +494,6 @@ func TestPhoneDeletedOwnGroupSender(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 1
-			if strings.HasPrefix(sender, "333@") {
-				want = 0
-			}
 			if count != want {
 				t.Fatal(count, want)
 			}
@@ -511,4 +508,15 @@ func TestPhoneDeletedZeroAnchor(t *testing.T) {
  if got:=phoneRemovalBound(r,at,false);!got.Equal(at) {t.Fatal(got)}
  if got:=phoneRemovalBound(r,at,true);!got.IsZero() {t.Fatal(got)}
  }
+}
+
+func TestPhoneDeletedForMeWithoutSenderMap(t *testing.T) {
+ for _,own:=range []bool{false,true} {t.Run(fmt.Sprint(own),func(t *testing.T){
+ ms:=newTestMessageStore(t);b:=testBridge(t,nil,ms,testLogger());at:=time.Now()
+ group:=types.NewJID("120363000000000001",types.GroupServer)
+ if err:=ms.StoreChat(group.String(),"Group",at);err!=nil {t.Fatal(err)}
+ if err:=ms.StoreMessage(storedMessage{ID:"MARK",ChatJID:group.String(),Sender:"111@lid",IsFromMe:own,Timestamp:at,Content:"keep"});err!=nil {t.Fatal(err)}
+ b.handleEvent(&events.DeleteForMe{ChatJID:group,MessageID:"MARK",SenderJID:types.NewJID("222",types.DefaultUserServer),IsFromMe:own,Timestamp:at},nil)
+ var count int;if err:=ms.db.QueryRow("SELECT count(*) FROM messages WHERE phone_deleted_at IS NOT NULL").Scan(&count);err!=nil||count!=1 {t.Fatal(count,err)}
+ })}
 }
