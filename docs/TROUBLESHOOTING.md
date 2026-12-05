@@ -730,6 +730,9 @@ One worker retries pending jobs oldest first for up to four hours, with a
 eligible, unrequested entries from the last 24 hours, oldest first up to 256
 pending slots; overflow stays in the table for a later restore. A successful
 request sets `requested_at`, preventing another request after a restart.
+Jobs belong to the client/account that received the delivery. Logout clears
+the queue and its durable entries; starting an unpaired client or replacing
+it with a different account also discards the previous account's evidence.
 `whatsapp_bridge_undecryptable_rerequests_total{result}` counts `sent` requests,
 `failed` attempts (which spend their token), `rate_limited` once per waiting job,
 `dropped` live queue capacity refusals, `expired` pending jobs and `policy`
@@ -737,11 +740,18 @@ refused admissions or queued jobs (once per job at execution).
 
 A readable redelivery removes its entry and keeps the earlier original send
 time, including after a restart and across known phone/LID chat aliases.
+The sender namespace and direction must match too: a different group member
+reusing an ID cannot consume that evidence or inherit its timestamp. Repeated
+failures under the other namespace reuse the existing entry and request.
 That time is recovered before the transaction and also drives chat activity
 and webhooks; entry cleanup follows a successful commit, so a cleanup failure
 cannot roll back readable history. The request worker discards stale entries
 whose readable message already exists. Invalid stored wire identities are
 skipped without marking the request sent.
+Cleanup retries a busy database even during shutdown. Startup also sweeps
+healed entries, including requested ones, by exact chat and sender namespace;
+verified phone/LID alternatives are reconciled on normal message writes.
+An evidence-write failure is a WARN, separate from the archive-row loss metric.
 
 Live decoded control stanzas clear their own entries; a live revoke clears
 its target only when its sender and direction match, including verified
