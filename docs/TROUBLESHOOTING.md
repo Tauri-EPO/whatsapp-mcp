@@ -778,7 +778,7 @@ per-chat queue item also carries an `undecryptable` count. A gap containing such
 deliveries is not silence. Phone/LID twins and ninth-digit spellings count once;
 recovered entries or keys already stored under an alias do not count. The same
 time bounds and chat policy apply. Older bridges without this table report zeros.
-These counts describe only retained evidence (90 days / newest 10,000 entries),
+These counts describe only retained evidence (90 days / at most 10,000 entries),
 not every historical decryption failure; the counters below track events separately.
 
 | Entry field | Meaning |
@@ -861,10 +861,12 @@ Live decoded control stanzas clear their own entries; a live revoke clears
 its target only when its sender and direction match, including verified
 phone/LID sender aliases. History controls and empty phone placeholders keep
 their evidence. Deleting a chat clears entries under its aliases up to the
-deletion anchor. Startup removes evidence older than 90 days and keeps at most
-the newest 10,000 entries; inserts also trim the oldest entries at that bound.
+deletion anchor. Startup and the existing worker (at most once daily) remove
+evidence older than 90 days and keep at most 10,000 entries. At the cap,
+recovered entries are evicted first, oldest recovery first, then the oldest
+unresolved deliveries; insert-time trimming follows the same order.
 Recovered entries keep the original send time for later retries, but are excluded
-from unreadable counts and requests; startup deletes them after seven days.
+from unreadable counts and requests; retention deletes them after seven days.
 A message recovered from the phone and later resent by its sender can be
 announced twice, with the same ID and the same original timestamp.
 Unrecovered entries otherwise remain diagnostic evidence after the recovery

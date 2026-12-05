@@ -1025,6 +1025,49 @@ func TestUndecryptableRetentionAndInsertLimit(t *testing.T) {
 	}
 }
 
+func TestUndecryptableTrimPrefersRecoveredRows(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	stamp := time.Now().Truncate(time.Second)
+	seedUndecryptableLimit(t, b, undecryptableRowLimit, stamp.Add(-time.Hour))
+	for i := range 2 {
+		if _, err := b.Store.db.Exec(`UPDATE undecryptable_messages SET timestamp=?,recovered_at=? WHERE id=?`, dbTime(stamp), dbTime(stamp.Add(-time.Duration(i+1)*time.Minute)), fmt.Sprintf("keep-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	b.handleUndecryptable(&events.UndecryptableMessage{Info: unreadableInfo("new-failure", chat, stamp.Add(-24*time.Hour))})
+	var total, unresolved, oldRecovered, newRecovered, oldUnresolved int
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*),SUM(recovered_at IS NULL),SUM(id='keep-1'),SUM(id='keep-0'),SUM(id LIKE 'keep-%' AND recovered_at IS NULL) FROM undecryptable_messages`).Scan(&total, &unresolved, &oldRecovered, &newRecovered, &oldUnresolved); err != nil {
+		t.Fatal(err)
+	}
+	if total != undecryptableRowLimit || unresolved != undecryptableRowLimit-1 || oldRecovered != 0 || newRecovered != 1 || oldUnresolved != undecryptableRowLimit-2 {
+		t.Fatal("trim lost unresolved evidence", total, unresolved, oldRecovered, newRecovered, oldUnresolved)
+	}
+}
+
+func TestUndecryptableDailyRetention(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	now := time.Now().Truncate(time.Second)
+	seedUndecryptableLimit(t, b, 1, now.Add(-undecryptableRetention-time.Hour))
+	if _, err := b.Store.db.Exec(`INSERT INTO undecryptable_messages(id,chat_jid,sender,is_from_me,timestamp,observed_at,reason,rerequest,recovered_at) VALUES('old-recovery','5511999999999@s.whatsapp.net','5511999999999',0,?,?,'decrypt_failed',0,?)`, dbTime(now), dbTime(now), dbTime(now.Add(-undecryptableRecoveredRetention-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	b.sweepUndecryptable(now)
+	var retained int
+	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM undecryptable_messages`).Scan(&retained); err != nil || retained != 0 {
+		t.Fatal("daily retention kept old evidence", retained, err)
+	}
+	seedUndecryptableLimit(t, b, 1, now.Add(-undecryptableRetention-time.Hour))
+	b.sweepUndecryptable(now.Add(23 * time.Hour))
+	if unreadableCount(t, b.Store) != 1 {
+		t.Fatal("swept more than once a day")
+	}
+	b.sweepUndecryptable(now.Add(24 * time.Hour))
+	if unreadableCount(t, b.Store) != 0 {
+		t.Fatal("next daily sweep did not run")
+	}
+}
+
 func TestUndecryptablePhoneStubRetainsEvidence(t *testing.T) {
 	for _, resend := range []bool{false, true} {
 		for _, kind := range []string{"nil", "empty", "control", "real"} {

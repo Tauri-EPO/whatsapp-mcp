@@ -116,7 +116,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		}
 		b.undecryptableRows += added
 		if b.undecryptableRows > undecryptableRowLimit {
-			trim, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE rowid IN (SELECT rowid FROM undecryptable_messages ORDER BY timestamp DESC,rowid DESC LIMIT -1 OFFSET ?)`, undecryptableRowLimit)
+			trim, err := b.Store.db.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE rowid IN (SELECT rowid FROM undecryptable_messages ORDER BY (recovered_at IS NULL) DESC,CASE WHEN recovered_at IS NULL THEN timestamp ELSE recovered_at END DESC,rowid DESC LIMIT -1 OFFSET ?)`, undecryptableRowLimit)
 			if err != nil {
 				return err
 			}
@@ -394,7 +394,7 @@ func (b *Bridge) retryUndecryptableCleanup(write func() error) error {
 	return retryBusyWithWait(write, b.StoreRetryDelays, wait)
 }
 
-// Startup reconciles exact identities and retains bounded evidence and recent
+// Reconciliation retains bounded evidence and recent
 // recovery timestamps, without SDK lookups.
 func (s *MessageStore) reconcileUndecryptable(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `UPDATE undecryptable_messages AS u SET recovered_at=? WHERE recovered_at IS NULL AND EXISTS (
@@ -404,7 +404,7 @@ func (s *MessageStore) reconcileUndecryptable(ctx context.Context) error {
 	}
 	_, err := s.db.ExecContext(ctx, `WITH retained AS MATERIALIZED (
  SELECT u.rowid FROM undecryptable_messages u WHERE u.timestamp>=? AND (u.recovered_at IS NULL OR u.recovered_at>=?)
- ORDER BY u.timestamp DESC,u.rowid DESC LIMIT ?)
+ ORDER BY (u.recovered_at IS NULL) DESC,CASE WHEN u.recovered_at IS NULL THEN u.timestamp ELSE u.recovered_at END DESC,u.rowid DESC LIMIT ?)
  DELETE FROM undecryptable_messages WHERE rowid NOT IN (SELECT rowid FROM retained)`, dbTime(time.Now().Add(-undecryptableRetention)), dbTime(time.Now().Add(-undecryptableRecoveredRetention)), undecryptableRowLimit)
 	return err
 }
@@ -474,6 +474,7 @@ type undecryptableRequests struct {
 	wake                      chan struct{}
 	tokens                    float64
 	refilled                  time.Time
+	swept                     time.Time
 }
 type undecryptableRequest struct {
 	client                         *whatsmeow.Client
@@ -622,6 +623,9 @@ func (b *Bridge) startUndecryptableWorkerLocked() {
 		r.wake = make(chan struct{}, 1)
 	}
 	if !r.running {
+		if r.swept.IsZero() {
+			r.swept = time.Now() // startup already reconciled the store
+		}
 		r.running = true
 		r.wait.Add(1)
 		go b.undecryptableRequestLoop()
@@ -631,6 +635,7 @@ func (b *Bridge) undecryptableRequestLoop() {
 	r := &b.undecryptableRequests
 	defer r.wait.Done()
 	for b.ctx.Err() == nil {
+		b.sweepUndecryptable(time.Now())
 		if b.undecryptableBlocked.Load() {
 			b.clientGate.RLock()
 			b.retryBlockedUndecryptableAccount()
@@ -683,6 +688,27 @@ func (b *Bridge) undecryptableRequestLoop() {
 		if !wait(b.ctx, delay, r.wake) {
 			return
 		}
+	}
+}
+
+func (b *Bridge) sweepUndecryptable(now time.Time) {
+	if b.Store == nil {
+		return
+	}
+	r := &b.undecryptableRequests
+	r.mu.Lock()
+	if now.Sub(r.swept) < 24*time.Hour {
+		r.mu.Unlock()
+		return
+	}
+	r.swept = now
+	r.mu.Unlock()
+	b.undecryptableMu.Lock()
+	defer b.undecryptableMu.Unlock()
+	if err := b.retryBusy(func() error { return b.Store.reconcileUndecryptable(b.ctx) }); err != nil {
+		b.Store.undecryptableWarning("retention sweep", "", "", err)
+	} else {
+		b.undecryptableRowsKnown = false
 	}
 }
 func waitUndecryptableQueue(ctx context.Context, delay time.Duration, wake <-chan struct{}) bool {

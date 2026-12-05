@@ -489,7 +489,7 @@ def coverage(
     Each gap and each by_chat item has an undecryptable count. A gap with such
     deliveries is not silence: the phone may still have them, but request_history
     is not guaranteed to recover them. A later readable copy is stored at its
-    original time. Counts cover retained evidence only (90 days / newest 10,000),
+    original time. Counts cover retained evidence only (90 days / at most 10,000),
     and are zero on an older bridge without the table. All scope and chat policy
     rules apply; a conversation with only evidence appears in the by_chat queue.
 
