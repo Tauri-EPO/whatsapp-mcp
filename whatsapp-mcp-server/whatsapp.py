@@ -6289,6 +6289,25 @@ def _coverage_scope(
     return scope, window, params
 
 
+def _removal_aliases(cur: sqlite3.Cursor, extra: Sequence[str] = ()) -> dict[str, str]:
+    """Confirmed identity pairs, including chats that no longer have a row."""
+    chats = {row[0] for row in cur.execute("SELECT DISTINCT chat_jid FROM message_removals")}
+    chats.update(extra)
+    users = [jid.split("@", 1)[0] for jid in chats if jid.endswith(("@lid", "@s.whatsapp.net"))]
+    counterparts = _cached_lid_counterparts(users)
+    phone_pairs = _paired_phone_chats(cur)
+    aliases = {}
+    for jid in chats:
+        user, _, server = jid.partition("@")
+        phone = f"{counterparts[user]}@s.whatsapp.net" if server == "lid" and user in counterparts else jid
+        canonical = phone_pairs.get(phone, phone)
+        aliases[jid] = canonical
+        aliases[phone] = canonical
+        if server == "s.whatsapp.net" and user in counterparts:
+            aliases[f"{counterparts[user]}@lid"] = canonical
+    return aliases
+
+
 def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -> dict[str, Any]:
     """Metadata only, excluding any key history has stored again."""
     result: dict[str, Any] = {
@@ -6301,15 +6320,20 @@ def _coverage_removed(cur: sqlite3.Cursor, clause: str, params: Sequence[Any]) -
     }
     if not cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_removals'").fetchone():
         return result
+    aliases = _removal_aliases(cur)
     cur.execute(
-        f"""WITH scoped AS (SELECT * FROM
+        f"""WITH aliases AS (SELECT key AS jid, value AS canonical FROM json_each(?)),
+        scoped AS (SELECT * FROM
         (SELECT r.*, r.message_timestamp AS timestamp FROM message_removals r
-              WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND live.chat_jid=r.chat_jid)) messages
+              WHERE NOT EXISTS (SELECT 1 FROM messages live WHERE live.id=r.id AND
+                (live.chat_jid=r.chat_jid OR live.chat_jid IN
+                  (SELECT other.jid FROM aliases own JOIN aliases other ON own.canonical=other.canonical
+                   WHERE own.jid=r.chat_jid)))) messages
         WHERE {clause})
         SELECT 'path', path, COUNT(*), MIN(removed_at), MAX(removed_at) FROM scoped GROUP BY path
         UNION ALL SELECT 'chat', chat_jid, n, NULL, NULL FROM
         (SELECT chat_jid, COUNT(*) n FROM scoped GROUP BY chat_jid ORDER BY n DESC, chat_jid LIMIT 51)""",  # nosec B608 # coverage supplies internal scope predicates; all values are bound
-        tuple(params),
+        (json.dumps(aliases), *params),
     )
     for kind, path, count, first, last in cur.fetchall():
         if kind == "chat":

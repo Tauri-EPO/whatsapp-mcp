@@ -642,6 +642,19 @@ def test_removal_breakdown_keeps_emptied_chats_and_policy(removals, monkeypatch)
     assert ALICE not in whatsapp.coverage()["removed"]["by_chat"]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_removal_restored_under_twin_without_chat_row(removals, reverse):
+    from tests.conftest import BOB_LID
+
+    lid = f"{BOB_LID}@lid"
+    removed_chat, live_chat = (BOB, lid) if reverse else (lid, BOB)
+    with removals.messages() as conn:
+        conn.execute("INSERT OR IGNORE INTO chats(jid) VALUES (?)", (live_chat,))
+        conn.execute("INSERT INTO message_removals VALUES ('restored-twin', ?, '2026-09-01', 'local_delete', '2026-07-25')", (removed_chat,))
+        conn.execute("INSERT INTO messages(id,chat_jid,timestamp) VALUES ('restored-twin', ?, '2026-07-25')", (live_chat,))
+    assert whatsapp.coverage()["removed"]["messages"] == 2
+
+
 def test_coverage_removals_twins_and_runtime(removals, monkeypatch):
     import chat_policy
     from tests.conftest import BOB_LID
