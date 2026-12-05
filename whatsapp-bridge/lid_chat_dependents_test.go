@@ -202,6 +202,9 @@ func TestLIDReverseGuard(t *testing.T) {
 			if strings.Count(log.String(), "[WARN]") != 1 || strings.Contains(log.String(), phone) {
 				t.Fatal(log.String())
 			}
+			if !strings.Contains(log.String(), "phone number recorded for another LID") || strings.Contains(log.String(), "mapping changed") {
+				t.Fatal("wrong reverse guard reason", log.String())
+			}
 			var pending int
 			if err := ms.db.QueryRow(`SELECT COUNT(*) FROM pending_edits WHERE chat_jid='333@lid'`).Scan(&pending); err != nil || pending != 1 {
 				t.Fatal("reverse guard moved pending edit", pending, err)

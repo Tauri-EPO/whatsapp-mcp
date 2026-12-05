@@ -87,9 +87,9 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	// The chat pass runs first at startup. Warn once here for either retained
 	// chat rows or guarded sender rows in any chat, including sender-only LIDs.
 	// Drain the warning cursor before further writes on this connection.
-	rows, err := tx.Query(`SELECT guarded.lid_jid,
+	rows, err := tx.Query(`SELECT guarded.lid_jid,guarded.reason,
  EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
- FROM (` + guardedLIDChatsSQL + `) guarded
+ FROM tmp_lid_migration_guard guarded
  WHERE EXISTS(SELECT 1 FROM tmp_lid_to_phone candidate WHERE candidate.lid_jid=guarded.lid_jid)
  OR EXISTS(SELECT 1 FROM messages m WHERE m.sender=substr(guarded.lid_jid,1,length(guarded.lid_jid)-4)
  AND (m.sender_server IS NULL OR m.sender_server='lid'))`)
@@ -97,13 +97,14 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 	type guardedWarning struct {
-		lid  string
-		chat bool
+		lid    string
+		reason string
+		chat   bool
 	}
 	var changed []guardedWarning
 	for rows.Next() {
 		var warning guardedWarning
-		if err := rows.Scan(&warning.lid, &warning.chat); err != nil {
+		if err := rows.Scan(&warning.lid, &warning.reason, &warning.chat); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -115,11 +116,15 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 		return err
 	}
 	for _, warning := range changed {
-		if warning.chat {
-			logger.Warnf("Skipping LID chat %s: mapping changed; archive rows remain under the LID chat", warning.lid)
-		} else {
-			logger.Warnf("Skipping LID sender %s: mapping changed; archived sender identity remains unchanged", warning.lid)
+		kind, detail := "chat", "archive rows remain under the LID chat"
+		if !warning.chat {
+			kind, detail = "sender", "archived sender identity remains unchanged"
 		}
+		reason := "mapping changed"
+		if warning.reason == "phone_reassigned" {
+			reason = "phone number recorded for another LID"
+		}
+		logger.Warnf("Skipping LID %s %s: %s; %s", kind, warning.lid, reason, detail)
 	}
 	if _, err := tx.Exec("DELETE FROM tmp_lid_to_phone WHERE lid_jid IN (" + guardedLIDChatsSQL + ")"); err != nil {
 		return err
@@ -531,7 +536,7 @@ func reverseLIDMigrationGuard(ex locationWriter, lid, phone string) (bool, error
 }
 
 func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
-	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY)`); err != nil {
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_migration_guard(lid_jid TEXT PRIMARY KEY,reason TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	// Only recorded pairs drive current-map lookups; drain before writes.
@@ -565,7 +570,7 @@ func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
 				return err
 			}
 			if guarded {
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO tmp_lid_migration_guard VALUES (?)`, pair[0]); err != nil {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO tmp_lid_migration_guard VALUES (?,'mapping_changed')`, pair[0]); err != nil {
 					return err
 				}
 			}
@@ -583,7 +588,7 @@ func prepareLIDMigrationGuard(tx *sql.Tx, alias string) error {
 		}
 		args = append(args, pair[0])
 		if _, err := tx.Exec(fmt.Sprintf(`INSERT OR IGNORE INTO tmp_lid_migration_guard
- SELECT lm.lid||'@lid' FROM %s.whatsmeow_lid_map lm WHERE %s AND lm.lid||'@lid'!=?
+ SELECT lm.lid||'@lid','phone_reassigned' FROM %s.whatsmeow_lid_map lm WHERE %s AND lm.lid||'@lid'!=?
  AND NOT EXISTS(SELECT 1 FROM lid_chat_migrations own WHERE own.lid_jid=lm.lid||'@lid' AND own.phone_jid=lm.pn||'@s.whatsapp.net')`, alias, match), args...); err != nil {
 			return err
 		}
