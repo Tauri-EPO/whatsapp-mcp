@@ -185,12 +185,14 @@ message ID, so a bulk deletion does not flood INFO. Every observed event
 increments `whatsapp_bridge_phone_removals_total` with `kind="delete_for_me"`,
 `"delete_chat"` or `"clear_chat"`. Message IDs appear only at DEBUG. Full-sync
 replays appear only at DEBUG and do not increment the counter. Empty chat JIDs
-are ignored. Matching own-deletion keys are consumed by full-sync replays too,
+are ignored. Full-sync replays clear the whole matching own-deletion key,
 using a silent local identity lookup, so they cannot suppress a later phone
 action. Echoes of accepted bridge deletions are suppressed one per accepted
 patch, including repeated deletions with the same key. The cache holds at most
 512 canonical chat/kind/message keys, evicting the oldest when full. Accepted
-patches have a 24-hour safety expiry; unknown outcomes expire after one hour.
+expectations each have their own 24-hour deadline, with at most eight per key;
+later sends never extend earlier deadlines. A live echo consumes the oldest
+unexpired expectation. Unknown outcomes expire after one hour.
 A matching event after an unknown outcome is logged and counted as a removal,
 with a DEBUG note that it may be the bridge's own: its origin cannot be proved.
 An SDK

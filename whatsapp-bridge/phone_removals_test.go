@@ -147,6 +147,9 @@ func TestOwnRemovalMixedOutcomesAndReplayCounts(t *testing.T) {
 			}
 			b.recordPhoneRemoval("delete_chat", chat, "", false)
 			want := int64(0)
+			if second == "replay" {
+				want = 1
+			} // a full snapshot reconciles the whole key
 			if second == "uncertain" {
 				want = 1
 				b.recordPhoneRemoval("delete_chat", chat, "", false)
@@ -159,6 +162,51 @@ func TestOwnRemovalMixedOutcomesAndReplayCounts(t *testing.T) {
 				t.Fatal("consumed key suppressed another event")
 			}
 		})
+	}
+}
+
+func TestOwnRemovalFullSyncReconcilesPendingEchoes(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), &recordingLogger{})
+	chat := types.NewJID("222", types.DefaultUserServer)
+	b.Connected = func() bool { return true }
+	b.SendAppState = func(context.Context, appstate.PatchInfo) error {
+		return fmt.Errorf("failed to fetch app state after sending update: test confirmation failure")
+	}
+	patch := appstate.PatchInfo{Mutations: []appstate.MutationInfo{{Index: []string{appstate.IndexDeleteChat, chat.String(), "0"}}}}
+	for range 2 {
+		_ = b.sendRemovalAppState(context.Background(), patch)
+	}
+	b.recordPhoneRemoval("delete_chat", chat, "", true)
+	b.recordPhoneRemoval("delete_chat", chat, "", false)
+	if b.metrics.phoneDeleteChat.Load() != 1 {
+		t.Fatal("snapshot left stale expectations")
+	}
+}
+
+func TestOwnRemovalDeadlinesAreIndependentAndBounded(t *testing.T) {
+	b := testBridge(t, newTestClient(nil), newTestMessageStore(t), testLogger())
+	key := phoneRemovalKey{"delete_chat", "222@s.whatsapp.net", ""}
+	now := time.Now()
+	b.rememberOwnRemoval(key, now, false)
+	b.rememberOwnRemoval(key, now.Add(23*time.Hour), false)
+	probe := now.Add(25 * time.Hour)
+	if !b.removalEcho(key, probe, false) || b.removalEcho(key, probe, false) {
+		t.Fatal("later send renewed an old deadline")
+	}
+	for i := range ownRemovalEchoCap + 2 {
+		b.rememberOwnRemoval(key, probe.Add(time.Duration(i)*time.Nanosecond), false)
+	}
+	entry := b.ownRemovals[key]
+	if len(entry.expected) != ownRemovalEchoCap || !entry.expected[0].Equal(probe.Add(2*time.Nanosecond+ownRemovalTTL)) {
+		t.Fatal("expectations not capped in order", entry.expected)
+	}
+	for range ownRemovalEchoCap {
+		if !b.removalEcho(key, probe.Add(time.Second), false) {
+			t.Fatal("live echo not suppressed")
+		}
+	}
+	if b.removalEcho(key, probe.Add(time.Second), false) {
+		t.Fatal("extra expectation retained")
 	}
 }
 
