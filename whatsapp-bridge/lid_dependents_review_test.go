@@ -298,8 +298,8 @@ func TestLIDVoteEqualTimeRetainsDecodedSelection(t *testing.T) {
 }
 
 func TestLIDCallCollisionRetainsProgressedOutcome(t *testing.T) {
-	for _, phoneComplete := range []bool{false, true} {
-		t.Run(fmt.Sprint(phoneComplete), func(t *testing.T) {
+	for _, phoneResult := range []string{"in_progress", "missed", "ended"} {
+		t.Run(phoneResult, func(t *testing.T) {
 			ms := newTestMessageStore(t)
 			path := lidCollisionMapping(t)
 			now := time.Now().Truncate(time.Second)
@@ -317,9 +317,11 @@ func TestLIDCallCollisionRetainsProgressedOutcome(t *testing.T) {
 			if err := ms.MarkCallTerminated("CALL", "111@lid", "source end", now.Add(90*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if phoneComplete {
-				if err := ms.MarkCallAnswered("CALL", "222@s.whatsapp.net"); err != nil {
-					t.Fatal(err)
+			if phoneResult != "in_progress" {
+				if phoneResult == "ended" {
+					if err := ms.MarkCallAnswered("CALL", "222@s.whatsapp.net"); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := ms.MarkCallTerminated("CALL", "222@s.whatsapp.net", "phone end", now.Add(120*time.Second)); err != nil {
 					t.Fatal(err)
@@ -340,7 +342,7 @@ func TestLIDCallCollisionRetainsProgressedOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantDuration, wantReason := 90, "source end"
-			if phoneComplete {
+			if phoneResult == "ended" {
 				wantDuration, wantReason = 120, "phone end"
 			}
 			if result != "ended" || duration != wantDuration || reason != wantReason || ended != dbTime(now.Add(time.Duration(wantDuration)*time.Second)) {

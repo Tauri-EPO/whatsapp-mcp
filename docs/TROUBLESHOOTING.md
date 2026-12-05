@@ -92,8 +92,9 @@ a newer undecodable event. No auxiliary
 row creates a conversation. Calls use the resolved
 phone chat for new offers; lifecycle updates also find an old LID-keyed offer
 after a restart. Old call rows move only when a destination chat already exists.
-On a collision, a progressed source call advances an `in_progress` destination
-with its recorded outcome, end time, duration and reason; other destinations keep their state.
+On a collision, call outcomes rank `in_progress` below inferred `missed`, then
+observed `rejected` / `answered` / `ended`. The better-known outcome carries its
+end time, duration and reason; equal-rank destinations keep their state.
 Re-delivered offers reuse a row under the raw or verified twin chat rather
 than creating another row under the resolved phone chat.
 Canonical and raw call writes precede the optional twin lookup. If that lookup
