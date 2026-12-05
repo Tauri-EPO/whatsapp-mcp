@@ -73,6 +73,22 @@ func TestLIDCollisionMerge(t *testing.T) {
 	}
 }
 
+func TestLIDPayloadAdoptionCarriesMissingSenderIdentity(t *testing.T) {
+	for _,emptySender:=range []any{nil,""} {
+		for _,own:=range []bool{false,true} {
+			t.Run(fmt.Sprintf("sender=%v/own=%v",emptySender,own),func(t *testing.T){
+				ms:=newTestMessageStore(t);path:=lidCollisionMapping(t)
+				if _,err:=ms.db.Exec(`INSERT INTO chats(jid) VALUES ('111@lid'),('222@s.whatsapp.net')`);err!=nil {t.Fatal(err)}
+				if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content) VALUES ('IDENTITY','111@lid','5511999999999','s.whatsapp.net',?,'payload')`,own);err!=nil {t.Fatal(err)}
+				if _,err:=ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,is_from_me,content) VALUES ('IDENTITY','222@s.whatsapp.net',?,NULL,'')`,emptySender);err!=nil {t.Fatal(err)}
+				for range 2 {if err:=ms.MigrateLegacyLIDChatsToPhoneJIDs(path,testLogger());err!=nil {t.Fatal(err)}}
+				var sender,server,content string;var fromMe bool
+				if err:=ms.db.QueryRow(`SELECT sender,sender_server,is_from_me,content FROM messages WHERE id='IDENTITY'`).Scan(&sender,&server,&fromMe,&content);err!=nil || sender!="5511999999999" || server!="s.whatsapp.net" || fromMe!=own || content!="payload" {t.Fatal("adopted payload lost identity",sender,server,fromMe,content,err)}
+			})
+		}
+	}
+}
+
 func TestGuardedLIDStartupPreservesAllIdentities(t *testing.T) {
 	ms := newTestMessageStore(t)
 	path := lidCollisionMapping(t)

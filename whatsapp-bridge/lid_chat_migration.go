@@ -410,6 +410,8 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 		}
 		collisions += n
 		result, err := tx.Exec(`UPDATE messages AS d SET
+			sender=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender ELSE d.sender END,
+			is_from_me=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.is_from_me ELSE d.is_from_me END,
 			content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.content ELSE d.content END,
 			message_edit_timestamp=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
 			original_content=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.original_content ELSE d.original_content END,
@@ -431,7 +433,7 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			media_retry_chat=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_chat ELSE d.media_retry_chat END,
 			media_retry_sender=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_retry_sender ELSE d.media_retry_sender END,
 			quoted_message_id=CASE WHEN COALESCE(d.quoted_message_id,'')='' AND COALESCE(s.quoted_message_id,'')!='' THEN s.quoted_message_id ELSE d.quoted_message_id END,
-			sender_server=CASE WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
+			sender_server=CASE WHEN (`+adoptLIDPayloadSQL+`) AND COALESCE(d.sender,'')='' THEN s.sender_server WHEN COALESCE(d.sender_server,'')='' AND COALESCE(s.sender_server,'')!='' AND d.sender=s.sender THEN s.sender_server ELSE d.sender_server END,
 			deleted_at=CASE WHEN COALESCE(d.deleted_at,'')='' AND COALESCE(s.deleted_at,'')!='' THEN s.deleted_at ELSE d.deleted_at END,
 			read_receipt_sent=CASE WHEN COALESCE(d.read_receipt_sent,0)=0 AND s.read_receipt_sent=1 THEN s.read_receipt_sent ELSE d.read_receipt_sent END
 		FROM messages s WHERE d.id=s.id AND d.chat_jid=? AND s.chat_jid=?
