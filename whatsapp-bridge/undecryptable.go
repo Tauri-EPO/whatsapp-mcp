@@ -106,7 +106,7 @@ func (s *MessageStore) undecryptableContext(ctx context.Context) (context.Contex
 	if reader, ok := ctx.Value(undecryptableReaderKey{}).(*undecryptableReader); ok && reader.store == s {
 		return ctx, reader
 	}
-	reader := &undecryptableReader{store: s, ctx: context.WithoutCancel(ctx), aliases: make(map[string]string)}
+	reader := &undecryptableReader{store: s, ctx: ctx, aliases: make(map[string]string)}
 	if err := s.db.QueryRowContext(reader.ctx, `SELECT EXISTS(SELECT 1 FROM undecryptable_messages)`).Scan(&reader.active); err != nil {
 		s.undecryptableWarning("presence read", "", "", err)
 	}

@@ -174,6 +174,32 @@ func TestUndecryptableEmptyControlNeedsNoWriteLock(t *testing.T) {
 	}
 }
 
+func TestUndecryptablePreparationHonorsBatchCancellation(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	b.Store.db.SetMaxOpenConns(1)
+	conn, err := b.Store.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Store.BatchContext(ctx, func(*messageBatch) error { t.Error("canceled batch ran"); return nil })
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = conn.Close()
+		<-done
+		t.Fatal("entry preparation ignored caller cancellation while the pool was occupied")
+	}
+}
+
 func TestUndecryptableHistoryStubsRetainEvidence(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		for _, revoke := range []bool{false, true} {
