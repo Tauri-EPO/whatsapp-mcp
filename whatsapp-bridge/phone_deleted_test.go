@@ -751,6 +751,61 @@ func TestPhoneDeletedPendingBoundWidens(t *testing.T) {
 	}
 }
 
+func TestPhoneDeletedCompletionReadsUnderWriterLock(t *testing.T) {
+	t.Setenv(storeDirEnv, t.TempDir())
+	ms, err := NewMessageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ms.Close() }()
+	if err := ms.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Even a deferred connection must acquire its writer before reading the
+	// completion count; the normal production opener already uses immediate.
+	ms.db, err = openMessagesDBWithOptions(messagesDBPath(), sqliteWriterOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := openMessagesDBWithOptions(messagesDBPath(), sqliteWriterOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	other.SetMaxOpenConns(1)
+	if _, err := other.Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	log := &recordingLogger{}
+	b := testBridge(t, nil, ms, log)
+	b.phoneRemovalAdmissionTimeout = time.Minute
+	chat := types.NewJID("222", types.DefaultUserServer)
+	at := time.Now()
+	if err := ms.StoreChat(chat.String(), "Alice", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "MARK", ChatJID: chat.String(), Timestamp: at, Content: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.enqueuePhoneRemoval(phoneRemovalObservation{kind: "clear_chat", wireChat: chat, at: at, bound: at}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	b.phoneRemovalCompletionRead = func() {
+		reads++
+		_, err := other.Exec("INSERT INTO chats(jid) VALUES ('333@s.whatsapp.net')")
+		if !isBusyError(err) {
+			t.Errorf("another writer committed between completion read and commit: %v", err)
+		}
+	}
+	if worked, err := b.drainPhoneRemoval(); err != nil || !worked || reads != 1 {
+		t.Fatal(worked, reads, err)
+	}
+	if b.metrics.storeFailures.Load() != 0 || !strings.Contains(log.String(), "marked=1") {
+		t.Fatal(log.String())
+	}
+}
+
 func TestPhoneDeletedAdmissionBusyIsObserved(t *testing.T) {
 	t.Setenv(storeDirEnv, t.TempDir())
 	ms, err := NewMessageStore()

@@ -41,6 +41,7 @@ type Bridge struct {
 	phoneRemovalWait             sync.WaitGroup
 	phoneRemovalStopped          bool
 	phoneRemovalProcessed        func()    // Tests observe durable job completion.
+	phoneRemovalCompletionRead   func()    // Tests inspect completion's writer lock after draining its cursor.
 	phoneDeletionAfterBatch      func()    // Tests interrupt only after a committed batch.
 	phoneDeletionBatchSize       int       // Zero uses the production limit of 256.
 	phoneDeletionBeforeBatch     func(int) // Tests observe a drained page before writing.

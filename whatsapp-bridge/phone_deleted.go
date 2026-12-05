@@ -475,21 +475,34 @@ func (b *Bridge) drainPhoneRemoval() (worked bool, resultErr error) {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		if err = tx.QueryRowContext(b.ctx, "SELECT marked FROM pending_phone_removals WHERE rowid=?", v.pendingRow).Scan(&marked); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(b.ctx, `DELETE FROM pending_phone_removals WHERE rowid=? AND version=?`, v.pendingRow, version)
+		rows, err := tx.QueryContext(b.ctx, `DELETE FROM pending_phone_removals WHERE rowid=? AND version=? RETURNING marked`, v.pendingRow, version)
 		if err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
+		deleted := false
+		for rows.Next() {
+			if err = rows.Scan(&marked); err != nil {
+				break
+			}
+			deleted = true
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
 		if err != nil {
 			return err
+		}
+		if !deleted {
+			return nil // A widened request still needs another pass.
+		}
+		if b.phoneRemovalCompletionRead != nil {
+			b.phoneRemovalCompletionRead()
 		}
 		if err = tx.Commit(); err != nil {
 			return err
 		}
-		completed = count == 1
+		completed = true
 		return nil
 	})
 	if err != nil {
