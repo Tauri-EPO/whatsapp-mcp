@@ -721,6 +721,11 @@ An operator may trim old audit evidence manually with the bridge stopped,
 after taking a backup. This permanently loses the ability to explain those
 removals; choose the retention date deliberately:
 
+Intentionally, `chat_delete` and `delete_for_me` tombstones retain the chat JID
+and message times of erased messages, and `coverage().removed.by_chat` can name
+the chat after its `chats` row is gone. This is the requested audit evidence;
+whether erasure paths should be exempt remains an owner decision.
+
 ```sh
 sqlite3 store/messages.db "DELETE FROM message_removals WHERE removed_at < '2026-01-01 00:00:00+00:00';"
 ```
@@ -732,6 +737,11 @@ Read absent keys without modifying the database:
 ```sh
 sqlite3 -readonly store/messages.db "SELECT r.id, r.chat_jid, r.message_timestamp, r.removed_at, r.path FROM message_removals r WHERE r.chat_jid='5511999999999@s.whatsapp.net' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=r.id AND m.chat_jid=r.chat_jid) ORDER BY r.removed_at;"
 ```
+
+This query checks one stored spelling only. Repeat it for the confirmed `@lid`
+and the other Brazilian ninth-digit spelling when present;
+`coverage(chat_jid=...)` resolves those spellings for you and recognizes a live
+row restored under an alias.
 
 Revoke keeps the live row with `deleted_at`; disappearing-message settings do
 not run a row-deletion timer. Legacy LID migration moves rows to the phone chat
