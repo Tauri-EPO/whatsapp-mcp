@@ -414,6 +414,14 @@ func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	pattern := regexp.MustCompile(`(?i)DELETE\s+FROM\s+messages\b`)
+	dynamic := regexp.MustCompile("(?i)DELETE\\s+FROM\\s*[`\"]\\s*\\+\\s*([a-zA-Z_][a-zA-Z_0-9]*)")
+	reviewedDynamic := map[string]struct {
+		tables string
+		reason string
+	}{
+		"delete_message.go": {`[]string{"pending_receipts", "receipt_nonoriginals"}`, "single-row pending receipt bookkeeping; neither table contains message rows"},
+		"chat_delete.go":    {`[]string{"pending_receipts", "receipt_nonoriginals"}`, "orphan pending receipt bookkeeping; neither table contains message rows"},
+	}
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
@@ -421,6 +429,15 @@ func TestEveryMessageDeleteRecordsRemoval(t *testing.T) {
 		source, err := os.ReadFile(file) //nolint:gosec // Only Go sources from the fixed current-directory glob are read.
 		if err != nil {
 			t.Fatal(err)
+		}
+		dynamicSites := dynamic.FindAllSubmatch(source, -1)
+		review, reviewed := reviewedDynamic[file]
+		if len(dynamicSites) != 0 || reviewed {
+			if !reviewed || len(dynamicSites) != 1 || string(dynamicSites[0][1]) != "table" || !strings.Contains(string(source), review.tables) {
+				t.Errorf("%s: concatenated DELETE table: record the removal with recordMessageRemoval or add the site here with a reason and its fixed tables", file)
+			} else {
+				t.Logf("%s: reviewed dynamic tables %s: %s", file, review.tables, review.reason)
+			}
 		}
 		matches := pattern.FindAllIndex(source, -1)
 		allowed := 0
