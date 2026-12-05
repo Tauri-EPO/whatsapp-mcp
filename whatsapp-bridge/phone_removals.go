@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go.mau.fi/whatsmeow/appstate"
@@ -53,44 +54,65 @@ func (d archiveDeps) sendDeletePatch(ctx context.Context, patch appstate.PatchIn
 // goroutine is needed: every access expires entries and insertion enforces a cap.
 func (b *Bridge) sendRemovalAppState(ctx context.Context, patch appstate.PatchInfo) error {
 	return b.withAppStateWriter(ctx, func(ctx context.Context) error {
+		// Resolve once per distinct wire chat, before reserving or sending any
+		// patch. A lookup failure is a definite local refusal, never a send
+		// whose echo could later be mistaken for a phone mutation.
+		aliasesByChat := map[string][]types.JID{}
 		var keys []phoneRemovalKey
+		var aliasesForKeys [][]types.JID
 		for _, mutation := range patch.Mutations {
 			if len(mutation.Index) < 2 {
+				continue
+			}
+			kind, id := "", ""
+			switch mutation.Index[0] {
+			case appstate.IndexDeleteChat:
+				kind = "delete_chat"
+			case appstate.IndexDeleteMessageForMe:
+				if len(mutation.Index) < 3 {
+					continue
+				}
+				kind, id = "delete_for_me", mutation.Index[2]
+			default:
 				continue
 			}
 			chat, err := types.ParseJID(mutation.Index[1])
 			if err != nil || chat.IsEmpty() {
 				continue
 			}
-			chat = resolveUserJID(b.currentClient(), chat, types.EmptyJID)
-			key := phoneRemovalKey{chat: chat.String()}
-			switch mutation.Index[0] {
-			case appstate.IndexDeleteChat:
-				key.kind = "delete_chat"
-			case appstate.IndexDeleteMessageForMe:
-				if len(mutation.Index) < 3 {
-					continue
+			chat = chat.ToNonAD()
+			aliases, found := aliasesByChat[chat.String()]
+			if !found {
+				aliases, err = phoneRemovalIdentities(ctx, b.currentClient(), chat)
+				if err != nil {
+					b.Log.Warnf("Own removal patch not sent: local alias lookup failed: %v", err)
+					return appStateNotSentError{fmt.Errorf("resolve removal aliases: %w", err)}
 				}
-				key.kind = "delete_for_me"
-				key.id = mutation.Index[2]
-			default:
-				continue
+				aliasesByChat[chat.String()] = aliases
 			}
+			canonical := chat
+			for _, alias := range aliases {
+				if alias.Server == types.DefaultUserServer {
+					canonical = alias
+					break
+				}
+			}
+			keys = append(keys, phoneRemovalKey{kind, canonical.String(), id})
+			aliasesForKeys = append(aliasesForKeys, aliases)
+		}
+		for i, key := range keys {
 			b.rememberOwnRemoval(key, time.Now(), true)
-			// Resolve suppression aliases on the outbound request, never on
-			// the SDK event goroutine. Keep one expectation per sent patch.
-			aliases, _ := phoneRemovalIdentities(ctx, b.currentClient(), chat)
 			b.ownRemovalMu.Lock()
 			if entry, ok := b.ownRemovals[key]; ok {
 				entry.aliases = nil
-				for _, alias := range aliases {
+				for _, alias := range aliasesForKeys[i] {
 					entry.aliases = append(entry.aliases, alias.String())
 				}
 				b.ownRemovals[key] = entry
 			}
 			b.ownRemovalMu.Unlock()
-			keys = append(keys, key)
 		}
+
 		err := b.sendAppStateConnected(ctx, patch)
 		for _, key := range keys {
 			b.finishOwnRemoval(key, err)
