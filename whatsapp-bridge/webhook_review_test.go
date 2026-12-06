@@ -80,9 +80,13 @@ func TestWebhookReadWorksWhileClientGateHeldAndIdle(t *testing.T) {
 		select {
 		case rec = <-done:
 			b.clientGate.Unlock()
-		case <-time.After(time.Second):
+		case <-time.After(webhookSettle):
 			b.clientGate.Unlock()
-			<-done
+			select {
+			case <-done:
+			case <-time.After(webhookSettle):
+				t.Fatal("webhook handler did not finish after releasing the SDK client gate")
+			}
 			t.Fatal("webhook read waited for the SDK client gate")
 		}
 		want := 200
@@ -104,13 +108,14 @@ func TestSlowWebhookTestDoesNotHoldClientGate(t *testing.T) {
 		<-release
 		w.WriteHeader(204)
 	})
+	withoutClientTimeouts(t, b.RuntimeWebhook)
 	configureWebhookHTTP(t, operator, destination)
 	h := b.runtimeRESTHandler(8080, readOnlyTestToken)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- webhookReviewRequest(h, "POST", "/api/webhook/test") }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(webhookSettle):
 		t.Fatal("synthetic test did not reach the receiver")
 	}
 	if !b.clientGate.TryLock() {
@@ -118,8 +123,13 @@ func TestSlowWebhookTestDoesNotHoldClientGate(t *testing.T) {
 	}
 	b.clientGate.Unlock()
 	once.Do(func() { close(release) })
-	if rec := <-done; rec.Code != 200 {
-		t.Fatal("synthetic test failed after receiver release")
+	select {
+	case rec := <-done:
+		if rec.Code != 200 {
+			t.Fatal("synthetic test failed after receiver release")
+		}
+	case <-time.After(webhookSettle):
+		t.Fatal("synthetic test did not finish after receiver release")
 	}
 }
 

@@ -128,7 +128,7 @@ func TestHealthWebhookViewLifecycleAndAuth(t *testing.T) {
 	}
 	runtime.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	_ = receiveWebhook(t, receipts)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(webhookSettle)
 	for runtime.snapshot().LastSuccess == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -138,7 +138,7 @@ func TestHealthWebhookViewLifecycleAndAuth(t *testing.T) {
 	status.Store(http.StatusForbidden)
 	runtime.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	_ = receiveWebhook(t, receipts)
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(webhookSettle)
 	for runtime.snapshot().Enabled && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}

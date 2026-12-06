@@ -200,6 +200,9 @@ type runtimeWebhook struct {
 	backoff                       time.Duration
 	maxAge                        time.Duration
 	headerTimeout, requestTimeout time.Duration
+	dialTimeout, handshakeTimeout time.Duration
+	testTimeout                   time.Duration
+	deliveryContext               func(context.Context, time.Time) (context.Context, context.CancelFunc)
 	tlsConfig                     *tls.Config
 	log                           waLog.Logger
 	lastDropLog                   time.Time
@@ -214,7 +217,10 @@ type runtimeWebhook struct {
 
 func newRuntimeWebhook(ctx context.Context, options runtimeWebhookOptions) *runtimeWebhook {
 	d := &net.Dialer{Timeout: 3 * time.Second}
-	return &runtimeWebhook{ctx: ctx, options: options, lookup: net.DefaultResolver.LookupIPAddr, dial: d.DialContext, backoff: time.Second, maxAge: 5 * time.Minute, headerTimeout: 5 * time.Second, requestTimeout: 10 * time.Second, log: bridgeLog}
+	return &runtimeWebhook{ctx: ctx, options: options, lookup: net.DefaultResolver.LookupIPAddr, dial: d.DialContext,
+		backoff: time.Second, maxAge: 5 * time.Minute, headerTimeout: 5 * time.Second, requestTimeout: 10 * time.Second,
+		dialTimeout: 3 * time.Second, handshakeTimeout: 3 * time.Second, testTimeout: 12 * time.Second,
+		deliveryContext: context.WithDeadline, log: bridgeLog}
 }
 
 func (w *runtimeWebhook) snapshot() runtimeWebhookState {
@@ -592,23 +598,23 @@ func (w *runtimeWebhook) enqueueLocked(g *runtimeWebhookGeneration, event runtim
 
 type runtimeWebhookAddresses struct{}
 
-// The client's own limits on one request (headerTimeout, requestTimeout) are
-// fields, like backoff and maxAge, so a test of cancellation can put them out
-// of reach and prove the cause; production keeps the constructor's values.
+// Request, dial and TLS limits are fields, like backoff and maxAge, so a test
+// of cancellation can put them out of reach and prove the cause; production
+// keeps the constructor's values.
 func (w *runtimeWebhook) client(g *runtimeWebhookGeneration, u *url.URL) *http.Client {
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if w.tlsConfig != nil {
 		tlsConfig = w.tlsConfig.Clone()
 	}
 	tlsConfig.ServerName = u.Hostname()
-	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: w.headerTimeout,
+	transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: w.handshakeTimeout, ResponseHeaderTimeout: w.headerTimeout,
 		MaxIdleConns: 1, MaxIdleConnsPerHost: 1, IdleConnTimeout: 90 * time.Second,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			// Transport preserves request context values even when it detaches
 			// cancellation for pooled dialing. This immutable list belongs to
 			// the attempt whose complete DNS answer was validated below.
 			pinned, _ := ctx.Value(runtimeWebhookAddresses{}).([]string)
-			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, w.dialTimeout)
 			defer cancel()
 			lastErr := errors.New("no validated receiver addresses")
 			for i, address := range pinned {
@@ -728,7 +734,7 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 		case <-g.ctx.Done():
 			return
 		case d := <-g.queue:
-			ctx, cancel := context.WithDeadline(g.ctx, d.at.Add(w.maxAge))
+			ctx, cancel := w.deliveryContext(g.ctx, d.at.Add(w.maxAge))
 			delivered := false
 			reason := "expired"
 			destinationFailure := ""
@@ -843,7 +849,7 @@ func (b *Bridge) handleRuntimeWebhookTest(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "Could not create test event")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), rw.testTimeout)
 	defer cancel()
 	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()

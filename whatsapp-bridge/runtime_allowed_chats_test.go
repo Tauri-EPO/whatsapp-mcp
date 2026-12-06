@@ -185,7 +185,7 @@ func TestRuntimeChatsNextMessageBothWebhookSenders(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.ChatJID != chat {
 				t.Fatal("wrong legacy source forwarded")
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(webhookSettle):
 			t.Fatal("legacy sender did not deliver")
 		}
 	}
@@ -198,6 +198,7 @@ func TestRuntimeChatsNextMessageBothWebhookSenders(t *testing.T) {
 	group := types.NewJID("120363000000000001", types.GroupServer)
 	send(group)
 	delivered(group.String())
+	// An absence check after the admitted delivery barrier; not a settle wait.
 	select {
 	case <-legacy:
 		t.Fatal("denied legacy delivery")
