@@ -151,6 +151,10 @@ func (b *Bridge) handleClientEvent(client *whatsmeow.Client, evt interface{}, re
 		}
 		b.runtimePaired.Store(true)
 	case *events.Connected:
+		if !b.socketConnected() {
+			b.handleStaleConnected(reconnect)
+			return
+		}
 		b.runtimePaired.Store(true)
 	case *events.LoggedOut:
 		b.runtimePaired.Store(false)

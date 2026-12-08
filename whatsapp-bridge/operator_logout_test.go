@@ -545,6 +545,7 @@ func TestOperatorLogoutRejectsInvalidAndUnpairedBeforeSDKAndReportsRemoteSuccess
 
 func TestOperatorLogoutReassertsIdleAfterAdmittedConnectionCallback(t *testing.T) {
 	b := newSettingsBridge(t)
+	b.Connected = func() bool { return true }
 	b.logoutClient = func(context.Context) error { return errors.New("fake offline") }
 	b.wipeSession = func(context.Context) error { return nil }
 	p := newOperatorPairing(b.ctx, b, newFakeOperatorClient(), nil, func() bool { return true }, b.Connected, io.Discard, make(chan bool, 1))

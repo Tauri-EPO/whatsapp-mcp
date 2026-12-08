@@ -612,6 +612,7 @@ func TestUndecryptableAuthenticatedRestoreWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testBridge(t, newTestClient(&mockLIDStore{}), ms, installRecordingLogger(t))
+	b.Connected = func() bool { return true }
 	b.sessionReady = func() bool { return true }
 	b.UndecryptableDelay = -time.Second
 	sent := make(chan struct{}, 1)
@@ -965,6 +966,7 @@ func TestUndecryptableBlockedCleanupRetriesAndDropsNewEvidence(t *testing.T) {
 					t.Fatal("worker tick did not retry account cleanup")
 				}
 			} else {
+				b.Connected = func() bool { return true }
 				b.handleClientEvent(b.currentClient(), &events.Connected{}, nil)
 			}
 			if b.undecryptableBlocked.Load() || unreadableCount(t, b.Store) != 0 {

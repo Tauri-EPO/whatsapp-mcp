@@ -151,6 +151,9 @@ func (p *operatorPairing) connectionEvent(evt interface{}) {
 	defer p.mu.Unlock()
 	switch v := evt.(type) {
 	case *events.Connected:
+		if p.connected != nil && !p.connected() {
+			return
+		}
 		p.invalidateLocked("connected")
 	case *events.PairSuccess:
 		p.invalidateLocked("paired")

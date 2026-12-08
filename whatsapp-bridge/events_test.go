@@ -229,6 +229,7 @@ func TestHandleEvent_ConnectionEventsSignalReconnect(t *testing.T) {
 		}
 	}
 
+	b.Connected = func() bool { return true }
 	b.handleEvent(&events.Connected{}, nil)
 	if !strings.Contains(rec.String(), "Successfully connected") {
 		t.Errorf("Connected should log the lifecycle line; got %s", rec.String())

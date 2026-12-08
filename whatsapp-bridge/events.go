@@ -819,7 +819,11 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 
 	case *events.Connected:
-		if b.operatorRetiredClient.Load() == b.currentClient() {
+		if b.operatorLogout.Load() || b.clientRetired() {
+			return
+		}
+		if !b.socketConnected() {
+			b.handleStaleConnected(reconnectChan)
 			return
 		}
 		b.startLabelSync()
@@ -941,6 +945,26 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 	case *events.PairPasskeyError:
 		b.setPairingState("passkey_failed")
 		b.Log.Warnf("WhatsApp passkey check failed; see docs/DOCKER.md Pairing")
+	}
+}
+
+func (b *Bridge) clientRetired() bool {
+	retired := b.operatorRetiredClient.Load()
+	return retired != nil && retired == b.currentClient()
+}
+
+func (b *Bridge) socketConnected() bool {
+	return b.Connected == nil || b.Connected()
+}
+
+func (b *Bridge) handleStaleConnected(reconnectChan chan<- bool) {
+	if b.operatorLogout.Load() || b.clientRetired() {
+		return
+	}
+	b.Log.Warnf("Ignoring stale Connected event while WhatsApp socket is closed; signalling reconnect")
+	select {
+	case reconnectChan <- true:
+	default:
 	}
 }
 
