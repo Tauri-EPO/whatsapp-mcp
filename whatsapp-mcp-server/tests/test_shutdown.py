@@ -1,5 +1,7 @@
 """Stdio shutdown exits via os._exit(0); HTTP/SSE preserve uvicorn shutdown."""
 
+import asyncio
+import ctypes
 import json
 import os
 import signal
@@ -16,6 +18,7 @@ import main as mcp_main
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc and tgkill")
 INIT_REQUEST = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -46,9 +49,26 @@ def test_shutdown_handler_exits_via_os_exit(monkeypatch, signum):
     assert exc.value.code == 0
 
 
-def test_stdio_entrypoint_installs_os_exit_handlers_and_exits_via_os_exit(tmp_path):
+def test_run_stdio_handles_missing_loop_add_signal_handler(monkeypatch):
+    called = []
+
+    async def fake_run_stdio_async() -> None:
+        called.append("served")
+
+    def unsupported(self, *args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(asyncio.AbstractEventLoop, "add_signal_handler", unsupported)
+    monkeypatch.setattr(mcp_main.mcp, "run_stdio_async", fake_run_stdio_async)
+
+    mcp_main._run_stdio()
+
+    assert called == ["served"]
+
+
+def test_stdio_entrypoint_installs_os_exit_handlers_and_wakeup_fd(tmp_path):
     script = """
-import os, runpy, signal
+import anyio, asyncio, os, runpy, signal, sys
 from mcp.server.mcpserver import MCPServer
 
 class _CapturedExit(BaseException):
@@ -56,23 +76,35 @@ class _CapturedExit(BaseException):
         self.code = code
 
 events = []
+real_anyio_run = anyio.run
 
 def fake_os_exit(code):
     raise _CapturedExit(code)
 
-def fake_run(self, *, transport='stdio', **kwargs):
-    assert transport == 'stdio', transport
+def wrapped_anyio_run(func, *args, **kwargs):
     for sig in (signal.SIGINT, signal.SIGTERM):
         handler = signal.getsignal(sig)
-        assert callable(handler), f'{sig.name} handler not installed'
+        assert callable(handler), f'{sig.name} pre-loop handler not installed'
         try:
             handler(sig, None)
         except _CapturedExit as exc:
-            events.append((sig.name, exc.code))
+            events.append(('pre_loop', sig.name, exc.code))
         else:
-            raise AssertionError(f'{sig.name} handler did not call os._exit')
+            raise AssertionError(f'{sig.name} pre-loop handler did not call os._exit')
+    return real_anyio_run(func, *args, **kwargs)
 
-MCPServer.run = fake_run
+async def fake_run_stdio_async(self):
+    if sys.platform != 'win32':
+        wakeup_fd = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(wakeup_fd)
+        assert wakeup_fd >= 0, f'expected active wakeup fd, got {wakeup_fd}'
+        events.append(('wakeup_fd', True))
+    loop = asyncio.get_running_loop()
+    assert loop.is_running()
+    events.append(('served', True))
+
+anyio.run = wrapped_anyio_run
+MCPServer.run_stdio_async = fake_run_stdio_async
 os._exit = fake_os_exit
 try:
     runpy.run_path('main.py', run_name='__main__')
@@ -101,7 +133,12 @@ print(events, flush=True)
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert "[('SIGINT', 0), ('SIGTERM', 0), ('return', 0)]" in result.stdout
+    assert "('pre_loop', 'SIGINT', 0)" in result.stdout
+    assert "('pre_loop', 'SIGTERM', 0)" in result.stdout
+    if sys.platform != "win32":
+        assert "('wakeup_fd', True)" in result.stdout
+    assert "('served', True)" in result.stdout
+    assert "('return', 0)" in result.stdout
 
 
 def test_stdio_eof_returns_response_and_exits_cleanly(tmp_path):
@@ -179,27 +216,89 @@ def test_stdio_signal_with_open_stdin_exits_cleanly(tmp_path, signum):
     assert exited_on_first, f"server did not exit on first signal {signum.name}"
 
 
+@LINUX
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_stdio_worker_thread_signal_wakes_event_loop(tmp_path, signum):
+    """Delivering SIGTERM/SIGINT directly to a worker thread must wake epoll_wait."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    tgkill = getattr(libc, "tgkill", None)
+    if tgkill is None:
+        pytest.skip("libc does not expose tgkill")
+    tgkill.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    tgkill.restype = ctypes.c_int
+
+    env = dict(
+        os.environ,
+        WHATSAPP_MCP_TRANSPORT="stdio",
+        WHATSAPP_STORE_DIR=str(tmp_path),
+        WHATSAPP_DB_PATH=str(tmp_path / "messages.db"),
+        WHATSMEOW_DB_PATH=str(tmp_path / "whatsapp.db"),
+        TRANSCRIBE_ON_INGEST="0",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "main.py"],
+        cwd=SERVER_DIR,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        proc.stdin.write((json.dumps(INIT_REQUEST) + "\n").encode())
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        assert line, proc.stderr.read().decode(errors="replace")
+        assert "result" in json.loads(line)
+
+        task_dir = Path(f"/proc/{proc.pid}/task")
+        deadline = time.monotonic() + 5
+        worker_tids: list[int] = []
+        while time.monotonic() < deadline and not worker_tids:
+            worker_tids = [int(entry.name) for entry in task_dir.iterdir() if int(entry.name) != proc.pid]
+            if not worker_tids:
+                time.sleep(0.02)
+        assert worker_tids, "expected at least one worker thread (watchdog / AnyIO reader)"
+
+        if tgkill(proc.pid, worker_tids[0], int(signum)) != 0:
+            err = ctypes.get_errno()
+            pytest.fail(f"tgkill({proc.pid}, {worker_tids[0]}, {signum.name}) failed with errno {err}")
+
+        returncode = proc.wait(timeout=10)
+        stderr = proc.stderr.read()
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    assert b"Fatal Python error" not in stderr
+    assert b"Traceback" not in stderr
+    assert returncode == 0, stderr.decode(errors="replace")
+
+
 @pytest.mark.parametrize("transport", ["http", "sse"])
-def test_http_and_sse_do_not_install_os_exit_signal_handler(tmp_path, transport):
+def test_http_and_sse_install_graceful_handlers_before_admin_and_listeners(tmp_path, transport):
     script = """
 import mcp_config, operator_admin, os, runpy, signal
 
-operator_admin.install_admin = lambda *a, **kw: None
 os._exit = lambda code: (_ for _ in ()).throw(AssertionError(f'os._exit({code}) called on network transport'))
 
-def fake_run_http_listeners(*args, **kwargs):
+def assert_graceful(stage):
     for sig in (signal.SIGINT, signal.SIGTERM):
         handler = signal.getsignal(sig)
-        assert callable(handler), f'{sig.name} handler not installed'
+        assert callable(handler), f'{sig.name} handler not installed at {stage}'
         try:
             handler(sig, None)
         except SystemExit as exc:
-            assert exc.code == 0, f'unexpected exit code {exc.code}'
+            assert exc.code == 0, f'unexpected exit code {exc.code} at {stage}'
         else:
-            raise AssertionError(f'{sig.name} handler did not raise SystemExit(0)')
-    print('GRACEFUL_HANDLERS_INSTALLED', flush=True)
+            raise AssertionError(f'{sig.name} handler did not raise SystemExit(0) at {stage}')
+    print(f'GRACEFUL:{stage}', flush=True)
 
-mcp_config.run_http_listeners = fake_run_http_listeners
+operator_admin.install_admin = lambda *a, **kw: assert_graceful('install_admin')
+mcp_config.run_http_listeners = lambda *a, **kw: assert_graceful('run_http_listeners')
 runpy.run_path('main.py', run_name='__main__')
 """
     env = dict(
@@ -219,7 +318,55 @@ runpy.run_path('main.py', run_name='__main__')
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert "GRACEFUL_HANDLERS_INSTALLED" in result.stdout
+    assert "GRACEFUL:install_admin" in result.stdout
+    assert "GRACEFUL:run_http_listeners" in result.stdout
+
+
+@POSIX
+@pytest.mark.parametrize("transport", ["http", "sse"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_http_and_sse_early_startup_signal_during_admin_exits_cleanly(tmp_path, transport, signum):
+    script = """
+import operator_admin, runpy, time
+
+def slow_install_admin(*args, **kwargs):
+    print('IN_INSTALL_ADMIN', flush=True)
+    time.sleep(30)
+
+operator_admin.install_admin = slow_install_admin
+runpy.run_path('main.py', run_name='__main__')
+"""
+    env = dict(
+        os.environ,
+        WHATSAPP_MCP_TRANSPORT=transport,
+        WHATSAPP_STORE_DIR=str(tmp_path),
+        WHATSAPP_DB_PATH=str(tmp_path / "messages.db"),
+        WHATSMEOW_DB_PATH=str(tmp_path / "whatsapp.db"),
+        TRANSCRIBE_ON_INGEST="0",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        cwd=SERVER_DIR,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None and proc.stderr is not None
+        ready = proc.stdout.readline().strip()
+        assert ready == "IN_INSTALL_ADMIN", proc.stderr.read()
+        proc.send_signal(signum)
+        _, stderr = proc.communicate(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    assert proc.returncode == 0, stderr
+    assert "KeyboardInterrupt" not in stderr
+    assert "Traceback" not in stderr
+    assert "Fatal Python error" not in stderr
 
 
 @POSIX
