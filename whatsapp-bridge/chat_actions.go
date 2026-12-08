@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
 	"go.mau.fi/whatsmeow/types"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 type chatPresenceSender func(context.Context, types.JID, types.ChatPresence, types.ChatPresenceMedia) error
@@ -116,7 +118,10 @@ func (b *Bridge) handleTyping() http.HandlerFunc {
 		if sendPresence == nil {
 			sendPresence = client.SendChatPresence
 		}
-		err = sendPresence(ctx, recipientJID, state, types.ChatPresenceMediaText)
+		targets := typingTargets(ctx, recipientJID, func(ctx context.Context, pn types.JID) (types.JID, error) {
+			return lookupAltJID(ctx, client, pn)
+		}, b.Log)
+		err = sendTypingPresence(ctx, targets, state, sendPresence, b.Log)
 
 		// Set response headers
 		w.Header().Set("Content-Type", jsonContentType)
@@ -135,4 +140,68 @@ func (b *Bridge) handleTyping() http.HandlerFunc {
 			})
 		}
 	}
+}
+
+// typingTargets returns the deduplicated presence targets for an authorized
+// chat. Direct phone JIDs target the locally known LID before the phone JID
+// because WhatsApp routes modern DM presence under the LID while older chats
+// may still use the phone JID.
+func typingTargets(ctx context.Context, recipientJID types.JID, lookupLID lidForPNFunc, logger waLog.Logger) []types.JID {
+	if recipientJID.Server != types.DefaultUserServer || lookupLID == nil {
+		return []types.JID{recipientJID}
+	}
+	lid, err := lookupLID(ctx, recipientJID)
+	if err != nil {
+		if !errors.Is(err, errLIDStoreUnavailable) && logger != nil {
+			logger.Warnf("Typing LID lookup failed for %s: %v", recipientJID, err)
+		}
+		return []types.JID{recipientJID}
+	}
+	lid = lid.ToNonAD()
+	if lid.User != "" && lid.Server == types.HiddenUserServer && lid != recipientJID {
+		return []types.JID{lid, recipientJID}
+	}
+	return []types.JID{recipientJID}
+}
+
+// sendTypingPresence sends chat presence to each target in order, succeeding if
+// any target accepts it and logging secondary failures as warnings.
+func sendTypingPresence(ctx context.Context, targets []types.JID, state types.ChatPresence, send chatPresenceSender, logger waLog.Logger) error {
+	type targetFailure struct {
+		target types.JID
+		err    error
+	}
+	var failures []targetFailure
+	succeeded := 0
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			if succeeded == 0 && len(failures) == 0 {
+				return ctx.Err()
+			}
+			break
+		}
+		if err := send(ctx, target, state, types.ChatPresenceMediaText); err != nil {
+			failures = append(failures, targetFailure{target: target, err: err})
+			continue
+		}
+		succeeded++
+	}
+	if succeeded > 0 {
+		if logger != nil {
+			for _, f := range failures {
+				logger.Warnf("Typing presence failed for %s (succeeded for another target): %v", f.target, f.err)
+			}
+		}
+		return nil
+	}
+	if len(failures) == 0 {
+		return nil
+	}
+	first := failures[0].err
+	for _, f := range failures[1:] {
+		if f.err != first && f.err.Error() != first.Error() {
+			return fmt.Errorf("%w; %w", first, f.err)
+		}
+	}
+	return first
 }
