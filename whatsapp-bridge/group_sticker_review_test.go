@@ -92,7 +92,7 @@ func TestReviewRejectedSendsPreserveBudget(t *testing.T) {
 	}
 }
 
-func TestReviewApprovalDoesNotBlockEvents(t *testing.T) {
+func TestReviewGroupRefreshDoesNotBlockEvents(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), testLogger())
 	b.Connected = func() bool { return true }
 	started, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -103,7 +103,7 @@ func TestReviewApprovalDoesNotBlockEvents(t *testing.T) {
 	}
 	defer close(release)
 	go func() {
-		b.handleEvent(&events.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer), MembershipApprovalMode: &types.GroupMembershipApprovalMode{}}, nil)
+		b.handleEvent(&events.JoinedGroup{GroupInfo: types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer)}}, nil)
 		close(returned)
 	}()
 	select {
