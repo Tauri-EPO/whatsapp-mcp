@@ -4,6 +4,7 @@ import os
 import signal
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -3643,7 +3644,22 @@ def transcribe_audio(
 
 
 def shutdown_handler(signum, frame):
-    """Handle shutdown signals gracefully to prevent zombie processes."""
+    """Exit the stdio server immediately on SIGINT/SIGTERM without finalization.
+
+    The MCP stdio transport reads stdin in a worker thread holding the stdin
+    buffer lock; sys.exit triggers interpreter finalization while that lock is
+    held and can abort with Fatal Python error: _enter_buffered_busy (SIGABRT).
+    """
+    os._exit(0)
+
+
+def _http_shutdown_handler(signum, frame):
+    """Exit cleanly after uvicorn re-raises a captured SIGINT/SIGTERM.
+
+    uvicorn.Server.capture_signals() restores the prior handler and re-raises
+    the signal after graceful shutdown. Raising SystemExit(0) lets finally
+    blocks (such as Unix socket cleanup) run and exits with status 0.
+    """
     sys.exit(0)
 
 
@@ -3769,9 +3785,6 @@ if __name__ == "__main__":
 
     # Capture before any await — os.getppid() is dynamic.
     parent_pid = os.getppid()
-    # Register signal handlers for clean shutdown
-    signal.signal(signal.SIGINT, shutdown_handler)
-    signal.signal(signal.SIGTERM, shutdown_handler)
 
     # Resolve the transport first: host/port are only used (and validated) for the
     # network transports, so a bad WHATSAPP_MCP_PORT can't break a stdio launch.
@@ -3786,9 +3799,15 @@ if __name__ == "__main__":
         if transport == "stdio":
             if socket_path:
                 raise ValueError("WHATSAPP_MCP_SOCKET requires http or sse transport")
+            signal.signal(signal.SIGINT, shutdown_handler)
+            signal.signal(signal.SIGTERM, shutdown_handler)
             install_stdio_parent_watchdog("WHATSAPP_PARENT_WATCHDOG_S", parent_pid=parent_pid)
             mcp.run(transport="stdio")
-            raise SystemExit(0)
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None:
+                    with suppress(OSError, ValueError):
+                        stream.flush()
+            os._exit(0)
 
         host = resolve_host(os.getenv("WHATSAPP_MCP_HOST"))
         port = resolve_port(os.getenv("WHATSAPP_MCP_PORT"))
@@ -3851,6 +3870,8 @@ if __name__ == "__main__":
             file=sys.stderr,
         )
 
+        signal.signal(signal.SIGINT, _http_shutdown_handler)
+        signal.signal(signal.SIGTERM, _http_shutdown_handler)
         run_http_listeners(
             build_http_app(
                 mcp,
