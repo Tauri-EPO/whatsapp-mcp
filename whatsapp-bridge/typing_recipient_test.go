@@ -13,6 +13,7 @@ import (
 
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 func TestTypingUsesSharedRecipientSpelling(t *testing.T) {
@@ -420,4 +421,314 @@ func TestTypingAllowListDeniesBeforeLookupAndPresence(t *testing.T) {
 	if !reflect.DeepEqual(gotTargets, []string{allowedLID.String(), allowedPhone.String()}) {
 		t.Fatalf("allowed targets=%v, want [%s %s]", gotTargets, allowedLID, allowedPhone)
 	}
+}
+
+type sliceErr []string
+
+func (e sliceErr) Error() string {
+	return strings.Join(e, ": ")
+}
+
+func TestTypingFencesRetiredAndLoggedOutClient(t *testing.T) {
+	self := types.NewJID("5511999999999", types.DefaultUserServer)
+	phone := types.NewJID("12025551234", types.DefaultUserServer)
+	lid1 := types.NewJID("111222333444555", types.HiddenUserServer)
+	lid2 := types.NewJID("100000000000001", types.HiddenUserServer)
+
+	t.Run("unlinked 401 retired client through runtimeRESTHandler", func(t *testing.T) {
+		firstSpy := &typingSpyLIDStore{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid1}}}
+		first := newTestClientWithSelf(firstSpy, self)
+		b := testBridge(t, first, newTestMessageStore(t), testLogger())
+		b.RESTBind = defaultBridgeBind
+		b.Exit = func(string, int) { t.Error("unlink exited") }
+		reconnect := make(chan bool, 1)
+		b.installClient(first, true, reconnect)
+
+		var gotTargets []string
+		b.chatPresence = func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+			gotTargets = append(gotTargets, jid.String())
+			return nil
+		}
+		handler := b.runtimeRESTHandler(8080, sendRecipientToken)
+
+		b.handleClientEvent(first, &events.LoggedOut{Reason: events.ConnectFailureLoggedOut}, reconnect)
+
+		body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+
+		var errResp apiError
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusServiceUnavailable || errResp.Success || errResp.Error.Code != "bridge_unavailable" {
+			t.Fatalf("retired status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(firstSpy.calls) != 0 || len(gotTargets) != 0 {
+			t.Fatalf("retired client reached lookup=%v or presence=%v", firstSpy.calls, gotTargets)
+		}
+
+		// Installing a replacement client resumes typing using the new client's LID store.
+		secondSpy := &typingSpyLIDStore{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid2}}}
+		second := newTestClientWithSelf(secondSpy, self)
+		b.installClient(second, true, reconnect)
+
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("replacement status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if !reflect.DeepEqual(gotTargets, []string{lid2.String(), phone.String()}) {
+			t.Fatalf("replacement targets=%v, want [%s %s]", gotTargets, lid2, phone)
+		}
+		if len(firstSpy.calls) != 0 || len(secondSpy.calls) != 1 {
+			t.Fatalf("lookup calls first=%v second=%v", firstSpy.calls, secondSpy.calls)
+		}
+	})
+
+	t.Run("operator logout fences typing before lookup and presence", func(t *testing.T) {
+		spy := &typingSpyLIDStore{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid1}}}
+		b := testBridge(t, newTestClientWithSelf(spy, self), newTestMessageStore(t), testLogger())
+		b.RESTBind = defaultBridgeBind
+		b.operatorLogout.Store(true)
+
+		var gotTargets []string
+		b.chatPresence = func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+			gotTargets = append(gotTargets, jid.String())
+			return nil
+		}
+
+		body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+		rec := httptest.NewRecorder()
+		b.newRESTMux(8080, sendRecipientToken).ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+
+		var errResp apiError
+		if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusServiceUnavailable || errResp.Success || errResp.Error.Code != "bridge_unavailable" {
+			t.Fatalf("logout status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(spy.calls) != 0 || len(gotTargets) != 0 {
+			t.Fatalf("logged out bridge reached lookup=%v or presence=%v", spy.calls, gotTargets)
+		}
+	})
+}
+
+func TestTypingFollowsInstallClientHandoffOnReusedHandler(t *testing.T) {
+	self := types.NewJID("5511999999999", types.DefaultUserServer)
+	phone := types.NewJID("12025551234", types.DefaultUserServer)
+	lid1 := types.NewJID("111222333444555", types.HiddenUserServer)
+	lid2 := types.NewJID("100000000000001", types.HiddenUserServer)
+
+	firstSpy := &typingSpyLIDStore{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid1}}}
+	first := newTestClientWithSelf(firstSpy, self)
+	b := testBridge(t, first, newTestMessageStore(t), testLogger())
+	b.RESTBind = defaultBridgeBind
+	reconnect := make(chan bool, 1)
+	b.installClient(first, true, reconnect)
+
+	var gotTargets []string
+	b.chatPresence = func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+		gotTargets = append(gotTargets, jid.String())
+		return nil
+	}
+	mux := b.newRESTMux(8080, sendRecipientToken)
+	body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+	if rec.Code != http.StatusOK || !reflect.DeepEqual(gotTargets, []string{lid1.String(), phone.String()}) {
+		t.Fatalf("before handoff status=%d targets=%v", rec.Code, gotTargets)
+	}
+
+	secondSpy := &typingSpyLIDStore{mockLIDStore: mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid2}}}
+	second := newTestClientWithSelf(secondSpy, self)
+	b.installClient(second, true, reconnect)
+
+	gotTargets = nil
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+	if rec.Code != http.StatusOK || !reflect.DeepEqual(gotTargets, []string{lid2.String(), phone.String()}) {
+		t.Fatalf("after handoff status=%d targets=%v, want [%s %s]", rec.Code, gotTargets, lid2, phone)
+	}
+	if len(firstSpy.calls) != 1 || len(secondSpy.calls) != 1 {
+		t.Fatalf("expected 1 lookup on each client store, got first=%v second=%v", firstSpy.calls, secondSpy.calls)
+	}
+}
+
+func TestTypingPreCanceledContextSkipsLIDLookupWithoutWarning(t *testing.T) {
+	phone := types.NewJID("12025551234", types.DefaultUserServer)
+	spy := &typingSpyLIDStore{err: errors.New("lid db should not be queried")}
+	logger := &recordingLogger{}
+	b := testBridge(t, newTestClient(spy), newTestMessageStore(t), logger)
+	b.RESTBind = defaultBridgeBind
+
+	presenceCalls := 0
+	b.chatPresence = func(_ context.Context, _ types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+		presenceCalls++
+		return nil
+	}
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+	req := seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken).WithContext(reqCtx)
+	rec := httptest.NewRecorder()
+	b.newRESTMux(8080, sendRecipientToken).ServeHTTP(rec, req)
+
+	var response struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusInternalServerError || response.Success || !strings.Contains(response.Message, context.Canceled.Error()) {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(spy.calls) != 0 || presenceCalls != 0 {
+		t.Fatalf("canceled request reached lookup=%v or presence=%d", spy.calls, presenceCalls)
+	}
+	if strings.Contains(logger.String(), "[WARN]") {
+		t.Fatalf("unexpected warning log on canceled context: %q", logger.String())
+	}
+}
+
+func TestTypingUncomparableErrorsDoNotPanic(t *testing.T) {
+	phone := types.NewJID("12025551234", types.DefaultUserServer)
+	lid := types.NewJID("111222333444555", types.HiddenUserServer)
+
+	cases := []struct {
+		name     string
+		lidErr   error
+		phoneErr error
+		want     []string
+		wantOnce string
+	}{
+		{
+			name:     "distinct uncomparable slice errors join without panic",
+			lidErr:   sliceErr{"lid", "rejected"},
+			phoneErr: sliceErr{"phone", "rejected"},
+			want:     []string{"lid: rejected", "phone: rejected"},
+		},
+		{
+			name:     "equal uncomparable slice errors deduplicate without panic",
+			lidErr:   sliceErr{"same", "error"},
+			phoneErr: sliceErr{"same", "error"},
+			want:     []string{"same: error"},
+			wantOnce: "same: error",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testBridge(t, newTestClient(&mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid}}), newTestMessageStore(t), testLogger())
+			b.RESTBind = defaultBridgeBind
+			b.chatPresence = func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+				if jid == lid {
+					return tc.lidErr
+				}
+				return tc.phoneErr
+			}
+			body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+			rec := httptest.NewRecorder()
+			b.newRESTMux(8080, sendRecipientToken).ServeHTTP(rec, seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken))
+
+			var response struct {
+				Success bool   `json:"success"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusInternalServerError || response.Success {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(response.Message, part) {
+					t.Fatalf("message=%q missing %q", response.Message, part)
+				}
+			}
+			if tc.wantOnce != "" && strings.Count(response.Message, tc.wantOnce) != 1 {
+				t.Fatalf("expected single occurrence of %q in %q", tc.wantOnce, response.Message)
+			}
+		})
+	}
+
+	t.Run("more than two distinct uncomparable errors are all preserved", func(t *testing.T) {
+		targets := []types.JID{
+			types.NewJID("111222333444555", types.HiddenUserServer),
+			types.NewJID("100000000000001", types.HiddenUserServer),
+			types.NewJID("12025551234", types.DefaultUserServer),
+		}
+		errByTarget := map[types.JID]error{
+			targets[0]: sliceErr{"first", "err"},
+			targets[1]: sliceErr{"second", "err"},
+			targets[2]: sliceErr{"third", "err"},
+		}
+		err := sendTypingPresence(context.Background(), targets, types.ChatPresenceComposing, func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+			return errByTarget[jid]
+		}, nil)
+		if err == nil {
+			t.Fatal("expected joined error")
+		}
+		for _, want := range []string{"first: err", "second: err", "third: err"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("joined error %q missing %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestTypingFailureAndCancellationJoinsBothErrors(t *testing.T) {
+	phone := types.NewJID("12025551234", types.DefaultUserServer)
+	lid := types.NewJID("111222333444555", types.HiddenUserServer)
+	errLID := errors.New("lid rejected")
+
+	t.Run("http response includes primary error and cancellation", func(t *testing.T) {
+		b := testBridge(t, newTestClient(&mockLIDStore{lidByPN: map[types.JID]types.JID{phone: lid}}), newTestMessageStore(t), testLogger())
+		b.RESTBind = defaultBridgeBind
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var gotTargets []string
+		b.chatPresence = func(_ context.Context, jid types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+			gotTargets = append(gotTargets, jid.String())
+			cancel()
+			return errLID
+		}
+		body, _ := json.Marshal(map[string]any{"recipient": phone.String(), "is_typing": true})
+		req := seamRequest(http.MethodPost, "/api/typing", string(body), sendRecipientToken).WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		b.newRESTMux(8080, sendRecipientToken).ServeHTTP(rec, req)
+
+		var response struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusInternalServerError || response.Success {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if !reflect.DeepEqual(gotTargets, []string{lid.String()}) {
+			t.Fatalf("targets=%v, want only [%s]", gotTargets, lid)
+		}
+		if !strings.Contains(response.Message, errLID.Error()) || !strings.Contains(response.Message, context.Canceled.Error()) {
+			t.Fatalf("message=%q missing %q or %q", response.Message, errLID.Error(), context.Canceled.Error())
+		}
+	})
+
+	t.Run("errors.Is matches both primary error and context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := sendTypingPresence(ctx, []types.JID{lid, phone}, types.ChatPresenceComposing, func(_ context.Context, _ types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
+			cancel()
+			return errLID
+		}, nil)
+		if !errors.Is(err, errLID) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v, want errors.Is for both %v and %v", err, errLID, context.Canceled)
+		}
+	})
 }

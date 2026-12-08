@@ -74,7 +74,6 @@ func (b *Bridge) handleReact() http.HandlerFunc {
 
 // handleTyping serves POST /api/typing.
 func (b *Bridge) handleTyping() http.HandlerFunc {
-	client := b.currentClient()
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Parse the request body
 		var req struct {
@@ -100,6 +99,12 @@ func (b *Bridge) handleTyping() http.HandlerFunc {
 		}
 		recipientJID, ok := authorizeChat(w, b.Policy.effective(r.Context()), req.Recipient, true)
 		if !ok {
+			return
+		}
+
+		client := b.currentClient()
+		if b.operatorLogout.Load() || (client != nil && b.operatorRetiredClient.Load() == client) {
+			writeError(w, http.StatusServiceUnavailable, "WhatsApp client is not connected")
 			return
 		}
 
@@ -147,12 +152,12 @@ func (b *Bridge) handleTyping() http.HandlerFunc {
 // because WhatsApp routes modern DM presence under the LID while older chats
 // may still use the phone JID.
 func typingTargets(ctx context.Context, recipientJID types.JID, lookupLID lidForPNFunc, logger waLog.Logger) []types.JID {
-	if recipientJID.Server != types.DefaultUserServer || lookupLID == nil {
+	if ctx.Err() != nil || recipientJID.Server != types.DefaultUserServer || lookupLID == nil {
 		return []types.JID{recipientJID}
 	}
 	lid, err := lookupLID(ctx, recipientJID)
 	if err != nil {
-		if !errors.Is(err, errLIDStoreUnavailable) && logger != nil {
+		if ctx.Err() == nil && !errors.Is(err, errLIDStoreUnavailable) && logger != nil {
 			logger.Warnf("Typing LID lookup failed for %s: %v", recipientJID, err)
 		}
 		return []types.JID{recipientJID}
@@ -173,11 +178,10 @@ func sendTypingPresence(ctx context.Context, targets []types.JID, state types.Ch
 	}
 	var failures []targetFailure
 	succeeded := 0
+	var canceledErr error
 	for _, target := range targets {
-		if ctx.Err() != nil {
-			if succeeded == 0 && len(failures) == 0 {
-				return ctx.Err()
-			}
+		if err := ctx.Err(); err != nil {
+			canceledErr = err
 			break
 		}
 		if err := send(ctx, target, state, types.ChatPresenceMediaText); err != nil {
@@ -194,14 +198,29 @@ func sendTypingPresence(ctx context.Context, targets []types.JID, state types.Ch
 		}
 		return nil
 	}
-	if len(failures) == 0 {
-		return nil
-	}
-	first := failures[0].err
-	for _, f := range failures[1:] {
-		if f.err != first && f.err.Error() != first.Error() {
-			return fmt.Errorf("%w; %w", first, f.err)
+	unique := make([]error, 0, len(failures)+1)
+	seen := make(map[string]struct{}, len(failures)+1)
+	addErr := func(err error) {
+		if err == nil {
+			return
 		}
+		msg := err.Error()
+		if _, ok := seen[msg]; ok {
+			return
+		}
+		seen[msg] = struct{}{}
+		unique = append(unique, err)
 	}
-	return first
+	for _, f := range failures {
+		addErr(f.err)
+	}
+	addErr(canceledErr)
+	switch len(unique) {
+	case 0:
+		return nil
+	case 1:
+		return unique[0]
+	default:
+		return errors.Join(unique...)
+	}
 }
