@@ -101,6 +101,7 @@ func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect 
 	}
 	b.connectionMu.Lock()
 	b.forceReconnect.Store(false)
+	b.streamReplacedUntil.Store(0)
 	b.runtimePaired.Store(paired)
 	b.runtimeDeviceID.Store(nil)
 	if paired && client.Store.ID != nil {
@@ -156,6 +157,11 @@ func (b *Bridge) handleClientEvent(client *whatsmeow.Client, evt interface{}, re
 			return
 		}
 		b.runtimePaired.Store(true)
+		b.handleLiveConnected()
+		if b.operatorPairing != nil {
+			b.operatorPairing.markConnected()
+		}
+		return
 	case *events.LoggedOut:
 		b.runtimePaired.Store(false)
 	}

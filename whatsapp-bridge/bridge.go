@@ -61,6 +61,7 @@ type Bridge struct {
 	// same proxy as other media. Nil means dial the photo directly.
 	profileMedia               *atomic.Pointer[http.Client]
 	forceReconnect             atomic.Bool
+	streamReplacedUntil        atomic.Int64
 	connectionEventsMu         sync.Mutex
 	connectionEvents           sync.WaitGroup
 	connectionEventsClosing    bool

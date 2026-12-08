@@ -819,20 +819,14 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 
 	case *events.Connected:
-		if b.operatorLogout.Load() || b.clientRetired() {
+		if b.operatorLogout.Load() || b.operatorRetiredClient.Load() == b.currentClient() {
 			return
 		}
 		if !b.socketConnected() {
 			b.handleStaleConnected(reconnectChan)
 			return
 		}
-		b.startLabelSync()
-		b.retryBlockedUndecryptableAccount()
-		b.restoreUndecryptableRequests()
-		b.clearConnectionProblem()
-		b.recipientNumbers.clear()
-		b.Log.Infof("✓ Successfully connected to WhatsApp servers")
-		b.notifyConnection("connected", "authenticated", true, false)
+		b.handleLiveConnected()
 	case *events.ManualLoginReconnect:
 		// The library's 515 login handshake also needs to use our dial gate.
 		b.scheduleReconnect(reconnectChan)
@@ -847,6 +841,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		if b.operatorLogout.Load() {
 			return
 		}
+		b.streamReplacedUntil.Store(0)
 		b.recipientNumbers.clear()
 		b.clearOwnRemovals()
 		if err := b.clearPhoneRemovals(context.WithoutCancel(b.ctx)); err != nil {
@@ -861,8 +856,8 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 				return // One unlink transition, even if the SDK repeats the event.
 			}
 			b.operatorRetiredClient.Store(b.currentClient())
-			b.runtimePaired.Store(false)
 		}
+		b.runtimePaired.Store(false)
 		if err := b.clearUndecryptableAccount(context.WithoutCancel(b.ctx)); err != nil {
 			b.Store.undecryptableWarning("account cleanup", "", "", err)
 		}
@@ -917,6 +912,16 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		// configuration, and reading it on the event path keeps the timer
 		// goroutine off a value another goroutine could still be writing.
 		delay := b.StreamReplacedDelay
+		var until int64
+		if delay > 0 {
+			until = b.connectionNow().Add(delay).UnixNano()
+			for {
+				prev := b.streamReplacedUntil.Load()
+				if until <= prev || b.streamReplacedUntil.CompareAndSwap(prev, until) {
+					break
+				}
+			}
+		}
 		b.notifyConnection("disconnected", "session_replaced", false, false)
 		b.Log.Warnf("⚠️  Stream replaced by another session — will reconnect after %s", delay)
 		go func() {
@@ -924,6 +929,9 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 			case <-time.After(delay):
 			case <-b.ctx.Done():
 				return
+			}
+			if until != 0 {
+				b.streamReplacedUntil.CompareAndSwap(until, 0)
 			}
 			select {
 			case reconnectChan <- true:
@@ -948,20 +956,45 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 	}
 }
 
-func (b *Bridge) clientRetired() bool {
-	retired := b.operatorRetiredClient.Load()
-	return retired != nil && retired == b.currentClient()
-}
-
 func (b *Bridge) socketConnected() bool {
 	return b.Connected == nil || b.Connected()
 }
 
+func (b *Bridge) streamReplacedActive() bool {
+	until := b.streamReplacedUntil.Load()
+	return until != 0 && b.connectionNow().UnixNano() < until
+}
+
+func (b *Bridge) handleLiveConnected() {
+	b.streamReplacedUntil.Store(0)
+	b.startLabelSync()
+	b.retryBlockedUndecryptableAccount()
+	b.restoreUndecryptableRequests()
+	b.clearConnectionProblem()
+	b.recipientNumbers.clear()
+	if b.Log != nil {
+		b.Log.Infof("✓ Successfully connected to WhatsApp servers")
+	}
+	b.notifyConnection("connected", "authenticated", true, false)
+}
+
 func (b *Bridge) handleStaleConnected(reconnectChan chan<- bool) {
-	if b.operatorLogout.Load() || b.clientRetired() {
+	if b.operatorLogout.Load() || b.operatorRetiredClient.Load() == b.currentClient() {
 		return
 	}
-	b.Log.Warnf("Ignoring stale Connected event while WhatsApp socket is closed; signalling reconnect")
+	problem, _ := b.connectionSnapshot()
+	accountBlocked := problem != nil && (problem.Kind == "banned" || problem.Kind == "locked" || problem.Kind == "client_outdated" || problem.Kind == "unlinked")
+	shouldReconnect := b.isPaired() && !accountBlocked && !b.streamReplacedActive()
+	if b.Log != nil {
+		if shouldReconnect {
+			b.Log.Warnf("Ignoring stale Connected event while WhatsApp socket is closed; signalling reconnect")
+		} else {
+			b.Log.Warnf("Ignoring stale Connected event while WhatsApp socket is closed")
+		}
+	}
+	if !shouldReconnect {
+		return
+	}
 	select {
 	case reconnectChan <- true:
 	default:
