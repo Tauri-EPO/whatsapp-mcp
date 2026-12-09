@@ -98,6 +98,7 @@ const pendingEditsSchema = `CREATE TABLE IF NOT EXISTS pending_edits (
 	chat_jid TEXT NOT NULL, target_id TEXT NOT NULL,
 	sender TEXT NOT NULL, sender_server TEXT NOT NULL, is_from_me BOOLEAN NOT NULL,
 	edit_timestamp INTEGER NOT NULL, content TEXT NOT NULL, mentions TEXT NOT NULL,
+	interactive_options TEXT,
 	arrived_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
 	PRIMARY KEY(chat_jid, target_id, sender, sender_server, is_from_me)
 );
@@ -162,15 +163,20 @@ func applyOrDeferMessageEdit(ex locationWriter, chat, sender string, own bool, e
 	}
 	replacement := extractMessage(edit.GetEditedMessage(), fallback, edit.GetKey().GetID())
 	mentions := mentionsColumn(replacement.mentions)
-	if len(chat)+len(sender)+len(edit.GetKey().GetID())+len(replacement.content)+len(mentions) > pendingEditMaxBytes {
+	interactiveCol := replacement.interactiveOptions.column()
+	interactiveBytes := 0
+	if raw, ok := interactiveCol.(string); ok {
+		interactiveBytes = len(raw)
+	}
+	if len(chat)+len(sender)+len(edit.GetKey().GetID())+len(replacement.content)+len(mentions)+interactiveBytes > pendingEditMaxBytes {
 		return nil // bounded pending payloads; never truncate an eventual edit
 	}
 	_, err := ex.Exec(`INSERT INTO pending_edits
-		(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms)
-		VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_jid,target_id,sender,sender_server,is_from_me)
-		DO UPDATE SET edit_timestamp=excluded.edit_timestamp,content=excluded.content,mentions=excluded.mentions
+		(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,interactive_options,arrived_ms,expires_ms)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_jid,target_id,sender,sender_server,is_from_me)
+		DO UPDATE SET edit_timestamp=excluded.edit_timestamp,content=excluded.content,mentions=excluded.mentions,interactive_options=excluded.interactive_options
 		WHERE excluded.edit_timestamp > pending_edits.edit_timestamp`, chat, edit.GetKey().GetID(), jid.User, jid.Server, own,
-		stamp, replacement.content, mentions, now.UnixMilli(), now.Add(pendingEditTTL).UnixMilli())
+		stamp, replacement.content, mentions, interactiveCol, now.UnixMilli(), now.Add(pendingEditTTL).UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -255,12 +261,13 @@ func consumePendingEdits(ex locationWriter, message storedMessage, now time.Time
 		AND p.is_from_me=messages.is_from_me AND ((p.sender=messages.sender AND p.sender_server IS messages.sender_server)
 		OR (p.sender=:alias_user AND p.sender_server IS :alias_server))
 		ORDER BY p.edit_timestamp DESC LIMIT 1`
-	// All three fields select the same newest candidate. FTS triggers and the
+	// All edit fields select the same newest candidate. FTS triggers and the
 	// pending deletion participate in the original message's transaction.
 	_, err := ex.Exec(`UPDATE messages SET
 		original_content=CASE WHEN COALESCE(message_edit_timestamp,0)=0 THEN COALESCE(original_content,content) ELSE original_content END,
 		content=(`+fmt.Sprintf(candidate, "content")+`),
 		mentions=(`+fmt.Sprintf(candidate, "mentions")+`),
+		interactive_options=(`+fmt.Sprintf(candidate, "interactive_options")+`),
 		message_edit_timestamp=(`+fmt.Sprintf(candidate, "edit_timestamp")+`)
 		WHERE id=:id AND chat_jid=:chat AND sender=:sender AND sender_server IS :server
 		AND is_from_me=:own AND deleted_at IS NULL
@@ -345,12 +352,13 @@ func (s *MessageStore) migratePendingMetadataChats(ctx context.Context, sessionP
 					continue
 				}
 				if _, err := batch.tx.Exec(`INSERT INTO pending_edits
-					(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms)
-					SELECT ?,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms
+					(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,interactive_options,arrived_ms,expires_ms)
+					SELECT ?,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,interactive_options,arrived_ms,expires_ms
 					FROM pending_edits WHERE chat_jid=?
 					ON CONFLICT(chat_jid,target_id,sender,sender_server,is_from_me) DO UPDATE SET
 					content=CASE WHEN excluded.edit_timestamp>pending_edits.edit_timestamp THEN excluded.content ELSE pending_edits.content END,
 					mentions=CASE WHEN excluded.edit_timestamp>pending_edits.edit_timestamp THEN excluded.mentions ELSE pending_edits.mentions END,
+					interactive_options=CASE WHEN excluded.edit_timestamp>pending_edits.edit_timestamp THEN excluded.interactive_options ELSE pending_edits.interactive_options END,
 					edit_timestamp=MAX(pending_edits.edit_timestamp,excluded.edit_timestamp),
 					arrived_ms=MIN(pending_edits.arrived_ms,excluded.arrived_ms),expires_ms=MIN(pending_edits.expires_ms,excluded.expires_ms)`, phone, chat); err != nil {
 					return err

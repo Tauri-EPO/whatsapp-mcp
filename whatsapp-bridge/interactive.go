@@ -1,8 +1,8 @@
 package main
 
 // Structured option extraction for WhatsApp interactive prompts
-// (ButtonsMessage, ListMessage, InteractiveMessage native flow, and
-// TemplateMessage hydrated/interactive buttons).
+// (ButtonsMessage, ListMessage, InteractiveMessage native flow and carousel
+// cards, and TemplateMessage hydrated/interactive buttons).
 //
 // Options are extracted into a bounded, sanitized JSON payload for
 // messages.interactive_options (omitting raw protobuf blobs and opaque flow
@@ -32,10 +32,11 @@ const (
 	optionKindForm       = "form"
 	optionKindNativeFlow = "native_flow"
 
-	nativeFlowQuickReply = "quick_reply"
-	nativeFlowURL        = "cta_url"
-	nativeFlowCall       = "cta_call"
-	nativeFlowForm       = "galaxy_message"
+	nativeFlowQuickReply   = "quick_reply"
+	nativeFlowURL          = "cta_url"
+	nativeFlowCall         = "cta_call"
+	nativeFlowForm         = "galaxy_message"
+	nativeFlowSingleSelect = "single_select"
 
 	maxInteractiveOptions          = 64
 	maxOptionLabelRunes            = 200
@@ -62,14 +63,26 @@ type interactiveOptions struct {
 	Options     []interactiveOption `json:"options"`
 }
 
-type nativeFlowParams struct {
-	DisplayText string `json:"display_text"`
+type nativeFlowSection struct {
+	Title string          `json:"title"`
+	Rows  []nativeFlowRow `json:"rows"`
+}
+
+type nativeFlowRow struct {
 	ID          string `json:"id"`
-	URL         string `json:"url"`
-	MerchantURL string `json:"merchant_url"`
-	PhoneNumber string `json:"phone_number"`
-	FlowCTA     string `json:"flow_cta"`
 	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+type nativeFlowParams struct {
+	DisplayText string              `json:"display_text"`
+	ID          string              `json:"id"`
+	URL         string              `json:"url"`
+	MerchantURL string              `json:"merchant_url"`
+	PhoneNumber string              `json:"phone_number"`
+	FlowCTA     string              `json:"flow_cta"`
+	Title       string              `json:"title"`
+	Sections    []nativeFlowSection `json:"sections"`
 }
 
 // extractInteractiveOptions unwraps envelope layers (ephemeral, view-once,
@@ -113,17 +126,31 @@ func extractInteractiveOptionsFromLayer(msg *waE2E.Message) *interactiveOptions 
 		result.Options = extractListOptions(msg.GetListMessage())
 	case msg.GetInteractiveMessage() != nil:
 		result.MessageType = interactiveTypeInteractive
-		result.Options = nativeFlowOptions(msg.GetInteractiveMessage().GetNativeFlowMessage().GetButtons())
+		result.Options = extractInteractiveMessageOptions(msg.GetInteractiveMessage())
 	case msg.GetTemplateMessage() != nil:
 		result.MessageType = interactiveTypeTemplate
 		result.Options = extractTemplateOptions(msg.GetTemplateMessage())
 	default:
 		return nil
 	}
-	if len(result.Options) == 0 {
+	return boundInteractiveOptions(&result)
+}
+
+func extractInteractiveMessageOptions(ia *waE2E.InteractiveMessage) []interactiveOption {
+	if ia == nil {
 		return nil
 	}
-	return &result
+	opts := appendNativeFlowButtons(nil, ia.GetNativeFlowMessage().GetButtons())
+	for _, card := range ia.GetCarouselMessage().GetCards() {
+		if len(opts) >= maxInteractiveOptions {
+			break
+		}
+		if card == nil {
+			continue
+		}
+		opts = appendNativeFlowButtons(opts, card.GetNativeFlowMessage().GetButtons())
+	}
+	return opts
 }
 
 func extractButtonsOptions(bm *waE2E.ButtonsMessage) []interactiveOption {
@@ -138,14 +165,7 @@ func extractButtonsOptions(bm *waE2E.ButtonsMessage) []interactiveOption {
 		displayText := b.GetButtonText().GetDisplayText()
 		if b.GetType() == waE2E.ButtonsMessage_Button_NATIVE_FLOW || b.GetNativeFlowInfo() != nil {
 			info := b.GetNativeFlowInfo()
-			nf, ok := nativeFlowOption(info.GetName(), info.GetParamsJSON(), displayText)
-			if !ok {
-				continue
-			}
-			if nf.Kind == optionKindQuickReply && nf.ID == "" {
-				nf.ID = sanitizeOptionField(b.GetButtonID(), maxOptionIDRunes, false)
-			}
-			opts = append(opts, nf)
+			opts = append(opts, nativeFlowButtonOptions(info.GetName(), info.GetParamsJSON(), displayText, b.GetButtonID(), maxInteractiveOptions-len(opts))...)
 			continue
 		}
 		id := sanitizeOptionField(b.GetButtonID(), maxOptionIDRunes, false)
@@ -206,7 +226,7 @@ func extractTemplateOptions(tm *waE2E.TemplateMessage) []interactiveOption {
 		tm.GetInteractiveMessageTemplate(),
 		legacy.GetInteractiveMessageTemplate(),
 	} {
-		if opts := nativeFlowOptions(ia.GetNativeFlowMessage().GetButtons()); len(opts) > 0 {
+		if opts := extractInteractiveMessageOptions(ia); len(opts) > 0 {
 			return opts
 		}
 	}
@@ -260,8 +280,7 @@ func hydratedTemplateOptions(buttons []*waE2E.HydratedTemplateButton) []interact
 	return opts
 }
 
-func nativeFlowOptions(buttons []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton) []interactiveOption {
-	var opts []interactiveOption
+func appendNativeFlowButtons(opts []interactiveOption, buttons []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton) []interactiveOption {
 	for _, b := range buttons {
 		if len(opts) >= maxInteractiveOptions {
 			break
@@ -269,20 +288,26 @@ func nativeFlowOptions(buttons []*waE2E.InteractiveMessage_NativeFlowMessage_Nat
 		if b == nil {
 			continue
 		}
-		if opt, ok := nativeFlowOption(b.GetName(), b.GetButtonParamsJSON(), ""); ok {
-			opts = append(opts, opt)
-		}
+		opts = append(opts, nativeFlowButtonOptions(b.GetName(), b.GetButtonParamsJSON(), "", "", maxInteractiveOptions-len(opts))...)
 	}
 	return opts
 }
 
-func nativeFlowOption(name, paramsJSON, overrideLabel string) (interactiveOption, bool) {
+func nativeFlowButtonOptions(name, paramsJSON, overrideLabel, fallbackID string, remaining int) []interactiveOption {
+	if remaining <= 0 {
+		return nil
+	}
 	cleanName := sanitizeOptionField(name, maxOptionIDRunes, false)
 	var p nativeFlowParams
 	if paramsJSON != "" && len(paramsJSON) <= maxNativeFlowJSONBytes && withinJSONDepth([]byte(paramsJSON), maxNativeFlowJSONDepth) {
 		// Best-effort parse at the untrusted boundary: ignore malformed JSON or
 		// unexpected types on unrelated keys while retaining decoded fields.
 		_ = json.Unmarshal([]byte(paramsJSON), &p)
+	}
+	if cleanName == nativeFlowSingleSelect {
+		if rows := extractSingleSelectRows(p.Sections, remaining); len(rows) > 0 {
+			return rows
+		}
 	}
 	label := sanitizeOptionField(overrideLabel, maxOptionLabelRunes, true)
 	if label == "" {
@@ -297,33 +322,62 @@ func nativeFlowOption(name, paramsJSON, overrideLabel string) (interactiveOption
 	switch cleanName {
 	case nativeFlowQuickReply:
 		id := sanitizeOptionField(p.ID, maxOptionIDRunes, false)
-		if label == "" && id == "" {
-			return interactiveOption{}, false
+		if id == "" {
+			id = sanitizeOptionField(fallbackID, maxOptionIDRunes, false)
 		}
-		return interactiveOption{Kind: optionKindQuickReply, ID: id, Label: label}, true
+		if label == "" && id == "" {
+			return nil
+		}
+		return []interactiveOption{{Kind: optionKindQuickReply, ID: id, Label: label}}
 	case nativeFlowURL:
 		target := sanitizeOptionField(p.URL, maxOptionTargetRunes, false)
 		if target == "" {
 			target = sanitizeOptionField(p.MerchantURL, maxOptionTargetRunes, false)
 		}
 		if label == "" && target == "" {
-			return interactiveOption{}, false
+			return nil
 		}
-		return interactiveOption{Kind: optionKindURL, Label: label, Target: target}, true
+		return []interactiveOption{{Kind: optionKindURL, Label: label, Target: target}}
 	case nativeFlowCall:
 		target := sanitizeOptionField(p.PhoneNumber, maxOptionTargetRunes, false)
 		if label == "" && target == "" {
-			return interactiveOption{}, false
+			return nil
 		}
-		return interactiveOption{Kind: optionKindCall, Label: label, Target: target}, true
+		return []interactiveOption{{Kind: optionKindCall, Label: label, Target: target}}
 	case nativeFlowForm:
-		return interactiveOption{Kind: optionKindForm, Label: label}, true
+		return []interactiveOption{{Kind: optionKindForm, Label: label}}
 	default:
 		if label == "" && cleanName == "" {
-			return interactiveOption{}, false
+			return nil
 		}
-		return interactiveOption{Kind: optionKindNativeFlow, Label: label, Target: cleanName}, true
+		return []interactiveOption{{Kind: optionKindNativeFlow, Label: label, Target: cleanName}}
 	}
+}
+
+func extractSingleSelectRows(sections []nativeFlowSection, remaining int) []interactiveOption {
+	var rows []interactiveOption
+	for _, s := range sections {
+		section := sanitizeOptionField(s.Title, maxOptionLabelRunes, true)
+		for _, r := range s.Rows {
+			if len(rows) >= remaining {
+				return rows
+			}
+			id := sanitizeOptionField(r.ID, maxOptionIDRunes, false)
+			label := sanitizeOptionField(r.Title, maxOptionLabelRunes, true)
+			desc := sanitizeOptionField(r.Description, maxOptionDescRunes, true)
+			if label == "" && id == "" && desc == "" {
+				continue
+			}
+			rows = append(rows, interactiveOption{
+				Kind:        optionKindListRow,
+				Section:     section,
+				ID:          id,
+				Label:       label,
+				Description: desc,
+			})
+		}
+	}
+	return rows
 }
 
 // withinJSONDepth bounds JSON nesting depth before json.Unmarshal runs so a
@@ -457,33 +511,43 @@ func appendInteractiveOptionsText(content string, opts *interactiveOptions) stri
 	return content + "\n" + summary
 }
 
-func (o *interactiveOptions) column() any {
+// boundInteractiveOptions keeps the longest option prefix whose serialized JSON
+// fits within maxInteractiveOptionsJSONBytes so content's `[Options: ...]` line
+// and messages.interactive_options always carry the same bounded options.
+func boundInteractiveOptions(o *interactiveOptions) *interactiveOptions {
 	if o == nil || len(o.Options) == 0 {
 		return nil
 	}
-	data, err := json.Marshal(o)
-	if err != nil {
-		return nil
+	if data, err := json.Marshal(o); err == nil && len(data) <= maxInteractiveOptionsJSONBytes {
+		return o
 	}
-	if len(data) <= maxInteractiveOptionsJSONBytes {
-		return string(data)
-	}
-	// Bound the serialized payload strictly under maxInteractiveOptionsJSONBytes
-	// by keeping the longest prefix of options that fits.
-	trimmed := interactiveOptions{MessageType: o.MessageType}
-	for _, opt := range o.Options {
-		candidate := interactiveOptions{
+	kept := 0
+	for i := range o.Options {
+		encoded, err := json.Marshal(interactiveOptions{
 			MessageType: o.MessageType,
-			Options:     append(trimmed.Options, opt),
-		}
-		encoded, err := json.Marshal(candidate)
+			Options:     o.Options[:i+1],
+		})
 		if err != nil || len(encoded) > maxInteractiveOptionsJSONBytes {
 			break
 		}
-		trimmed.Options = candidate.Options
-		data = encoded
+		kept = i + 1
 	}
-	if len(trimmed.Options) == 0 {
+	if kept == 0 {
+		return nil
+	}
+	return &interactiveOptions{
+		MessageType: o.MessageType,
+		Options:     append([]interactiveOption(nil), o.Options[:kept]...),
+	}
+}
+
+func (o *interactiveOptions) column() any {
+	bounded := boundInteractiveOptions(o)
+	if bounded == nil {
+		return nil
+	}
+	data, err := json.Marshal(bounded)
+	if err != nil {
 		return nil
 	}
 	return string(data)

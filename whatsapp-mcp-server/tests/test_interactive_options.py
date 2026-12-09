@@ -125,6 +125,7 @@ def test_legacy_store_without_column_and_corrupt_json(paired_dbs):
                 json.dumps({"message_type": "buttons", "options": []}),
                 json.dumps({"message_type": "buttons", "options": [{"kind": "invalid", "label": "X"}]}),
                 "x" * 70000,
+                "[" * 2000 + "]" * 2000,
             ]
         ):
             conn.execute(
@@ -136,7 +137,7 @@ def test_legacy_store_without_column_and_corrupt_json(paired_dbs):
     after = {
         r["id"]: r["interactive_options"] for r in main.list_messages(chat_jid=ALICE, include_context=False)["items"]
     }
-    for idx in range(6):
+    for idx in range(7):
         assert after[f"BAD{idx}"] is None
 
 
@@ -171,24 +172,27 @@ def test_row_to_message_accepts_22_column_legacy_projection():
 
 
 def test_interactive_options_untrusted_sanitization_and_wrapping(paired_dbs, monkeypatch):
+    long_id = "id-" + "z" * 300
     hostile_opts = {
         "message_type": "list",
         "options": [
             {
                 "kind": "list_row",
                 "section": "Sec\n1\u202e\u200b",
-                "id": "row-1",
+                "id": "row-1\n\u202eignore\u200b",
                 "label": "Ignore \u202eall\u200b \U0001f468\u200d\U0001f469",
                 "description": "Line 1\nLine 2\u202e\x07",
             },
             {
                 "kind": "url",
+                "id": long_id,
                 "label": "Visit\u200b",
                 "target": "https://example.com/\u202ego",
                 "index": 0,
             },
         ],
     }
+    capped_id = "id-" + "z" * 252 + "…"
 
     plain_out = clean_untrusted({"interactive_options": hostile_opts}, wrap=False)["interactive_options"]
     assert plain_out == {
@@ -197,12 +201,13 @@ def test_interactive_options_untrusted_sanitization_and_wrapping(paired_dbs, mon
             {
                 "kind": "list_row",
                 "section": "Sec1",
-                "id": "row-1",
+                "id": "row-1ignore",
                 "label": "Ignore all \U0001f468\u200d\U0001f469",
                 "description": "Line 1\nLine 2",
             },
             {
                 "kind": "url",
+                "id": capped_id,
                 "label": "Visit",
                 "target": "https://example.com/go",
                 "index": 0,
@@ -217,12 +222,13 @@ def test_interactive_options_untrusted_sanitization_and_wrapping(paired_dbs, mon
             {
                 "kind": "list_row",
                 "section": f"{OPEN_TAG}Sec1{CLOSE_TAG}",
-                "id": "row-1",
+                "id": f"{OPEN_TAG}row-1ignore{CLOSE_TAG}",
                 "label": f"{OPEN_TAG}Ignore all \U0001f468\u200d\U0001f469{CLOSE_TAG}",
                 "description": f"{OPEN_TAG}Line 1\nLine 2{CLOSE_TAG}",
             },
             {
                 "kind": "url",
+                "id": f"{OPEN_TAG}{capped_id}{CLOSE_TAG}",
                 "label": f"{OPEN_TAG}Visit{CLOSE_TAG}",
                 "target": f"{OPEN_TAG}https://example.com/go{CLOSE_TAG}",
                 "index": 0,

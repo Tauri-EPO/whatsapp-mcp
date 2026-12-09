@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -237,13 +238,101 @@ func TestExtractInteractiveOptions_AllTypesAndEnvelopes(t *testing.T) {
 					ButtonID:       proto.String("fallback-id"),
 					NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{Name: proto.String("quick_reply"), ParamsJSON: proto.String(`{"display_text":"Continue"}`)},
 				},
+				{
+					ButtonID:       proto.String("id-only-nf"),
+					Type:           waE2E.ButtonsMessage_Button_NATIVE_FLOW.Enum(),
+					NativeFlowInfo: &waE2E.ButtonsMessage_Button_NativeFlowInfo{Name: proto.String("quick_reply"), ParamsJSON: proto.String(`{}`)},
+				},
 			}}},
 			wantType: interactiveTypeButtons,
 			want: []interactiveOption{
 				{Kind: optionKindForm, Label: "Fill form"},
 				{Kind: optionKindURL, Label: "Portal", Target: "https://example.com/portal"},
 				{Kind: optionKindQuickReply, ID: "fallback-id", Label: "Continue"},
+				{Kind: optionKindQuickReply, ID: "id-only-nf", Label: ""},
 			},
+		},
+		{
+			name: "interactive native flow single_select expands sections and falls back when empty",
+			msg: &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+				Body: &waE2E.InteractiveMessage_Body{Text: proto.String("Select an option")},
+				InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+					NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+						Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+							{
+								Name: proto.String("single_select"),
+								ButtonParamsJSON: proto.String(`{"title":"Menu","sections":[` +
+									`{"title":"Zone 1","rows":[{"id":"row-a","title":"Alpha","description":"First\nchoice"}]},` +
+									`{"title":"Zone 2","rows":[{"id":"row-b","title":"Beta"}]}]}`),
+							},
+							{
+								Name:             proto.String("single_select"),
+								ButtonParamsJSON: proto.String(`{"title":"Empty menu","sections":[]}`),
+							},
+						},
+					},
+				},
+			}},
+			wantType: interactiveTypeInteractive,
+			want: []interactiveOption{
+				{Kind: optionKindListRow, Section: "Zone 1", ID: "row-a", Label: "Alpha", Description: "First choice"},
+				{Kind: optionKindListRow, Section: "Zone 2", ID: "row-b", Label: "Beta"},
+				{Kind: optionKindNativeFlow, Label: "Empty menu", Target: "single_select"},
+			},
+		},
+		{
+			name: "interactive carousel cards without body",
+			msg: &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+				InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
+					CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{
+						Cards: []*waE2E.InteractiveMessage{
+							{InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+								NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+									Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+										{Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(`{"display_text":"Card 1","id":"card-1"}`)},
+									},
+								},
+							}},
+							{InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+								NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+									Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+										{Name: proto.String("cta_url"), ButtonParamsJSON: proto.String(`{"display_text":"Buy","url":"https://example.com/item2"}`)},
+									},
+								},
+							}},
+						},
+					},
+				},
+			}},
+			wantType: interactiveTypeInteractive,
+			want: []interactiveOption{
+				{Kind: optionKindQuickReply, ID: "card-1", Label: "Card 1"},
+				{Kind: optionKindURL, Label: "Buy", Target: "https://example.com/item2"},
+			},
+		},
+		{
+			name: "template interactive message template with carousel cards",
+			msg: &waE2E.Message{TemplateMessage: &waE2E.TemplateMessage{
+				Format: &waE2E.TemplateMessage_InteractiveMessageTemplate{
+					InteractiveMessageTemplate: &waE2E.InteractiveMessage{
+						InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
+							CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{
+								Cards: []*waE2E.InteractiveMessage{
+									{InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+										NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+											Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+												{Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(`{"display_text":"Offer 1","id":"offer-1"}`)},
+											},
+										},
+									}},
+								},
+							},
+						},
+					},
+				},
+			}},
+			wantType: interactiveTypeTemplate,
+			want:     []interactiveOption{{Kind: optionKindQuickReply, ID: "offer-1", Label: "Offer 1"}},
 		},
 		{
 			name:     "list rows across sections",
@@ -388,33 +477,57 @@ func TestExtractInteractiveOptions_BoundsAndSanitization(t *testing.T) {
 		t.Fatalf("sanitized option = %+v, want label=%q id=%q", got.Options[1], want, "id-1")
 	}
 
-	// Verify option count cap and 64 KiB JSON cap.
+	// Verify the 64-option cap with short buttons.
+	var shortButtons []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton
+	for range maxInteractiveOptions + 20 {
+		shortButtons = append(shortButtons, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+			Name:             proto.String("quick_reply"),
+			ButtonParamsJSON: proto.String(`{"display_text":"Ok","id":"b"}`),
+		})
+	}
+	shortCapped := extractInteractiveOptions(&waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{Buttons: shortButtons},
+		},
+	}})
+	if shortCapped == nil || len(shortCapped.Options) != maxInteractiveOptions {
+		t.Fatalf("short option count = %v, want %d", shortCapped, maxInteractiveOptions)
+	}
+
+	// Verify 64 KiB JSON cap trims both stored interactive_options and rendered content to the exact same prefix.
 	var many []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton
 	longURL := "https://example.com/" + strings.Repeat("a", 1900)
-	for range maxInteractiveOptions + 20 {
+	for range maxInteractiveOptions {
 		many = append(many, &waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
 			Name:             proto.String("cta_url"),
 			ButtonParamsJSON: proto.String(`{"display_text":"` + strings.Repeat("L", 300) + `","url":"` + longURL + `"}`),
 		})
 	}
-	capped := extractInteractiveOptions(&waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+	bigMsg := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
 		InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
 			NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{Buttons: many},
 		},
-	}})
-	if capped == nil || len(capped.Options) != maxInteractiveOptions {
-		t.Fatalf("option count = %v, want %d", capped, maxInteractiveOptions)
+	}}
+	ex := extractMessage(bigMsg, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), "BIG1")
+	if ex.interactiveOptions == nil || len(ex.interactiveOptions.Options) == 0 || len(ex.interactiveOptions.Options) >= maxInteractiveOptions {
+		t.Fatalf("expected 64 KiB trim below %d options, got %+v", maxInteractiveOptions, ex.interactiveOptions)
 	}
-	if len([]rune(capped.Options[0].Label)) != maxOptionLabelRunes {
-		t.Fatalf("label rune len = %d, want %d", len([]rune(capped.Options[0].Label)), maxOptionLabelRunes)
+	if len([]rune(ex.interactiveOptions.Options[0].Label)) != maxOptionLabelRunes {
+		t.Fatalf("label rune len = %d, want %d", len([]rune(ex.interactiveOptions.Options[0].Label)), maxOptionLabelRunes)
 	}
-	encoded, ok := capped.column().(string)
+	encoded, ok := ex.interactiveOptions.column().(string)
 	if !ok || len(encoded) == 0 || len(encoded) > maxInteractiveOptionsJSONBytes {
 		t.Fatalf("encoded len = %d (ok=%v), want 1..%d", len(encoded), ok, maxInteractiveOptionsJSONBytes)
 	}
 	var decoded interactiveOptions
-	if err := json.Unmarshal([]byte(encoded), &decoded); err != nil || len(decoded.Options) == 0 {
-		t.Fatalf("bounded JSON invalid: %v (%+v)", err, decoded)
+	if err := json.Unmarshal([]byte(encoded), &decoded); err != nil || len(decoded.Options) != len(ex.interactiveOptions.Options) {
+		t.Fatalf("bounded JSON invalid: %v (decoded=%d extracted=%d)", err, len(decoded.Options), len(ex.interactiveOptions.Options))
+	}
+	if gotRendered := strings.Count(ex.content, " | ") + 1; gotRendered != len(decoded.Options) {
+		t.Fatalf("rendered options = %d, stored JSON options = %d (must match)", gotRendered, len(decoded.Options))
+	}
+	if len(ex.content) > maxInteractiveOptionsJSONBytes {
+		t.Fatalf("rendered content len = %d exceeds %d", len(ex.content), maxInteractiveOptionsJSONBytes)
 	}
 }
 
@@ -561,12 +674,19 @@ func TestHandleHistorySync_StoresInteractiveOptions(t *testing.T) {
 func TestEnsureMessageStoreSchema_AddsInteractiveOptionsColumn(t *testing.T) {
 	ms := newTestMessageStore(t)
 	if _, err := ms.db.Exec(`ALTER TABLE messages DROP COLUMN interactive_options`); err != nil {
-		t.Fatalf("drop column: %v", err)
+		t.Fatalf("drop messages column: %v", err)
+	}
+	if _, err := ms.db.Exec(`ALTER TABLE pending_edits DROP COLUMN interactive_options`); err != nil {
+		t.Fatalf("drop pending_edits column: %v", err)
 	}
 	for range 2 {
 		if err := ensureMessageStoreSchema(ms.db); err != nil {
 			t.Fatalf("ensureMessageStoreSchema: %v", err)
 		}
+	}
+	var pendingColCount int
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('pending_edits') WHERE name = 'interactive_options'`).Scan(&pendingColCount); err != nil || pendingColCount != 1 {
+		t.Fatalf("pending_edits.interactive_options column count = %d, %v", pendingColCount, err)
 	}
 	ts := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	if err := ms.StoreChat(phonePN.String(), "Alice", ts); err != nil {
@@ -603,11 +723,25 @@ func TestLIDChatMigration_PreservesInteractiveOptions(t *testing.T) {
 	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,interactive_options) VALUES ('STUB1','111@lid','111','lid','Pick\n[Options: 1) Yes (id=b1)]','2026-12-08 10:00:00+00:00',0,?)`, optsJSON); err != nil {
 		t.Fatal(err)
 	}
+	// Colliding newer edit on LID row editing interactive message to plain text clears stale options.
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,interactive_options) VALUES ('CLEAR_EDIT','222@s.whatsapp.net','222','s.whatsapp.net','Pick\n[Options: 1) Yes (id=b1)]','2026-12-08 10:00:00+00:00',0,0,?)`, optsJSON); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,original_content,interactive_options) VALUES ('CLEAR_EDIT','111@lid','111','lid','Plain replacement','2026-12-08 10:00:00+00:00',0,50,'Pick\n[Options: 1) Yes (id=b1)]',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	// Colliding newer edit on LID row adding interactive options updates PN row.
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,interactive_options) VALUES ('ADD_EDIT','222@s.whatsapp.net','222','s.whatsapp.net','Plain original','2026-12-08 10:00:00+00:00',0,0,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,content,timestamp,is_from_me,message_edit_timestamp,original_content,interactive_options) VALUES ('ADD_EDIT','111@lid','111','lid','Pick\n[Options: 1) Yes (id=b1)]','2026-12-08 10:00:00+00:00',0,50,'Plain original',?)`, optsJSON); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(waPath, testLogger()); err != nil {
 		t.Fatalf("MigrateLegacyLIDChatsToPhoneJIDs: %v", err)
 	}
-	for _, id := range []string{"MOVE1", "STUB1"} {
+	for _, id := range []string{"MOVE1", "STUB1", "ADD_EDIT"} {
 		var got sql.NullString
 		if err := ms.db.QueryRow(`SELECT interactive_options FROM messages WHERE id = ? AND chat_jid = '222@s.whatsapp.net'`, id).Scan(&got); err != nil {
 			t.Fatalf("read %s: %v", id, err)
@@ -615,6 +749,188 @@ func TestLIDChatMigration_PreservesInteractiveOptions(t *testing.T) {
 		if !got.Valid || got.String != optsJSON {
 			t.Fatalf("%s interactive_options = %+v, want %q", id, got, optsJSON)
 		}
+	}
+	var cleared sql.NullString
+	if err := ms.db.QueryRow(`SELECT interactive_options FROM messages WHERE id = 'CLEAR_EDIT' AND chat_jid = '222@s.whatsapp.net'`).Scan(&cleared); err != nil {
+		t.Fatalf("read CLEAR_EDIT: %v", err)
+	}
+	if cleared.Valid {
+		t.Fatalf("CLEAR_EDIT interactive_options = %q, want NULL", cleared.String)
+	}
+}
+
+func TestInteractiveOptions_EditPathsUpdateAndClear(t *testing.T) {
+	ms := newTestMessageStore(t)
+	ts := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	chat := phonePN.String()
+	if err := ms.StoreChat(chat, "Alice", ts); err != nil {
+		t.Fatal(err)
+	}
+
+	// Store interactive ButtonsMessage, edit to plain text (clears interactive_options),
+	// then edit to ListMessage (updates interactive_options).
+	ex := extractMessage(&waE2E.Message{ButtonsMessage: sampleButtonsMessage()}, ts, "EDIT1")
+	if err := persistMessage(ms, "EDIT1", chat, chat, ts, false, ex, false, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	plainEdit := &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: proto.String("EDIT1")},
+		EditedMessage: &waE2E.Message{Conversation: proto.String("replaced with plain text")},
+		TimestampMS:   proto.Int64(ts.Add(time.Minute).UnixMilli()),
+	}
+	if err := ms.ApplyMessageEdit(chat, chat, false, plainEdit, ts.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var content string
+	var raw sql.NullString
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'EDIT1' AND chat_jid = ?`, chat).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if content != "replaced with plain text" || raw.Valid {
+		t.Fatalf("after plain edit: content=%q interactive_options=%+v, want NULL", content, raw)
+	}
+
+	listEdit := &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: proto.String("EDIT1")},
+		EditedMessage: &waE2E.Message{ListMessage: sampleListMessage()},
+		TimestampMS:   proto.Int64(ts.Add(2 * time.Minute).UnixMilli()),
+	}
+	if err := ms.ApplyMessageEdit(chat, chat, false, listEdit, ts.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'EDIT1' AND chat_jid = ?`, chat).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var parsed interactiveOptions
+	if !raw.Valid || json.Unmarshal([]byte(raw.String), &parsed) != nil || parsed.MessageType != interactiveTypeList {
+		t.Fatalf("after list edit: content=%q interactive_options=%+v", content, raw)
+	}
+
+	// Outbound UpdateMessageContent (/api/edit) clears interactive_options to NULL.
+	exOwn := extractMessage(&waE2E.Message{ButtonsMessage: sampleButtonsMessage()}, ts, "OWN_EDIT1")
+	if err := persistMessage(ms, "OWN_EDIT1", chat, selfPhone.String(), ts, true, exOwn, false, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.UpdateMessageContent("OWN_EDIT1", chat, "edited outbound", ts.Add(time.Minute).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'OWN_EDIT1' AND chat_jid = ?`, chat).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if content != "edited outbound" || raw.Valid {
+		t.Fatalf("after UpdateMessageContent: content=%q interactive_options=%+v, want NULL", content, raw)
+	}
+}
+
+func TestInteractiveOptions_PendingEditsDeferConsumeAndMigrate(t *testing.T) {
+	ms := newTestMessageStore(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ms.pendingNow = func() time.Time { return now }
+	chat := phonePN.String()
+	if err := ms.StoreChat(chat, "Alice", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Deferred plain-text edit clears interactive_options when interactive original arrives.
+	deferPlain := &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: proto.String("DEFER_CLEAR")},
+		EditedMessage: &waE2E.Message{Conversation: proto.String("now plain")},
+		TimestampMS:   proto.Int64(now.Add(time.Minute).UnixMilli()),
+	}
+	if err := ms.ApplyMessageEdit(chat, chat, false, deferPlain, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	exInteractive := extractMessage(&waE2E.Message{ButtonsMessage: sampleButtonsMessage()}, now, "DEFER_CLEAR")
+	if err := persistMessage(ms, "DEFER_CLEAR", chat, chat, now, false, exInteractive, false, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	var content string
+	var raw sql.NullString
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'DEFER_CLEAR' AND chat_jid = ?`, chat).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if content != "now plain" || raw.Valid {
+		t.Fatalf("DEFER_CLEAR = (%q, %+v), want plain with NULL options", content, raw)
+	}
+
+	// 2. Deferred interactive edit populates interactive_options when plain original arrives.
+	deferInteractive := &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: proto.String("DEFER_ADD")},
+		EditedMessage: &waE2E.Message{ButtonsMessage: sampleButtonsMessage()},
+		TimestampMS:   proto.Int64(now.Add(time.Minute).UnixMilli()),
+	}
+	if err := ms.ApplyMessageEdit(chat, chat, false, deferInteractive, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	exPlain := extractMessage(&waE2E.Message{Conversation: proto.String("plain first")}, now, "DEFER_ADD")
+	if err := persistMessage(ms, "DEFER_ADD", chat, chat, now, false, exPlain, false, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'DEFER_ADD' AND chat_jid = ?`, chat).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var parsed interactiveOptions
+	if !raw.Valid || json.Unmarshal([]byte(raw.String), &parsed) != nil || parsed.MessageType != interactiveTypeButtons {
+		t.Fatalf("DEFER_ADD = (%q, %+v), want buttons options", content, raw)
+	}
+
+	// 3. migratePendingMetadataChats preserves interactive_options across LID->PN pending edit migration.
+	waPath := lidCollisionMapping(t)
+	if _, err := ms.db.Exec(`INSERT INTO chats(jid, name) VALUES ('111@lid', 'Alice'), ('222@s.whatsapp.net', 'Alice')`); err != nil {
+		t.Fatal(err)
+	}
+	deferLID := &waE2E.ProtocolMessage{
+		Type:          waE2E.ProtocolMessage_MESSAGE_EDIT.Enum(),
+		Key:           &waCommon.MessageKey{ID: proto.String("MIG_DEFER")},
+		EditedMessage: &waE2E.Message{ListMessage: sampleListMessage()},
+		TimestampMS:   proto.Int64(now.Add(time.Minute).UnixMilli()),
+	}
+	if err := ms.ApplyMessageEdit("111@lid", "111@lid", false, deferLID, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(waPath, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{
+		ID: "MIG_DEFER", ChatJID: "222@s.whatsapp.net", Sender: "222@s.whatsapp.net",
+		EditAuthorAlias: "111@lid", Content: "original before edit", Timestamp: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.db.QueryRow(`SELECT content, interactive_options FROM messages WHERE id = 'MIG_DEFER' AND chat_jid = '222@s.whatsapp.net'`).Scan(&content, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !raw.Valid || json.Unmarshal([]byte(raw.String), &parsed) != nil || parsed.MessageType != interactiveTypeList {
+		t.Fatalf("MIG_DEFER after LID migration = (%q, %+v), want list options", content, raw)
+	}
+}
+
+func TestBodylessCarouselMessageIsNotDropped(t *testing.T) {
+	msg := &waE2E.Message{InteractiveMessage: &waE2E.InteractiveMessage{
+		InteractiveMessage: &waE2E.InteractiveMessage_CarouselMessage_{
+			CarouselMessage: &waE2E.InteractiveMessage_CarouselMessage{
+				Cards: []*waE2E.InteractiveMessage{
+					{InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+						NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{
+							Buttons: []*waE2E.InteractiveMessage_NativeFlowMessage_NativeFlowButton{
+								{Name: proto.String("quick_reply"), ButtonParamsJSON: proto.String(`{"display_text":"Pick A","id":"a"}`)},
+							},
+						},
+					}},
+				},
+			},
+		},
+	}}
+	ex := extractMessage(msg, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC), "CAR1")
+	if ex.empty() {
+		t.Fatal("bodyless carousel with card buttons was marked empty")
+	}
+	if ex.content != "[Options: 1) Pick A (id=a)]" {
+		t.Fatalf("content = %q", ex.content)
 	}
 }
 

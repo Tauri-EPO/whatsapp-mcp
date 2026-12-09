@@ -207,6 +207,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if _, err := db.Exec(pendingEditsSchema); err != nil {
 		return fmt.Errorf("failed to ensure pending edits: %w", err)
 	}
+	if err := ensureColumn(db, "pending_edits", "interactive_options", "TEXT"); err != nil {
+		return fmt.Errorf("failed to ensure pending_edits.interactive_options: %w", err)
+	}
 	if err := prunePendingEdits(db, time.Now()); err != nil {
 		return err
 	}

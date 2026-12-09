@@ -284,6 +284,9 @@ def _clean_interactive_options(value: dict[str, Any], *, wrap: bool) -> dict[str
                 if isinstance(opt.get(field), str):
                     text = sanitize_name(opt[field])
                     opt[field] = wrap_text(text) if wrap else text
+            if isinstance(opt.get("id"), str):
+                opt_id = sanitize_name(opt["id"], max_chars=256)
+                opt["id"] = wrap_text(opt_id) if wrap else opt_id
             if isinstance(opt.get("description"), str):
                 desc = sanitize_prose(opt["description"])
                 opt["description"] = wrap_text(desc) if wrap else desc

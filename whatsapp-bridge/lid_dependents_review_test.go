@@ -673,7 +673,7 @@ func TestLIDOwnLedgerMatchExemptsReverseGuardInEitherOrder(t *testing.T) {
 						if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server) VALUES (?,?,?,'lid')`, lid, lid+"@lid", lid); err != nil {
 							t.Fatal(err)
 						}
-						if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES (?,'LATER',?,'lid',0,10,'edit','[]',?,?)`, lid+"@lid", lid, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+						if _, err := ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms) VALUES (?,'LATER',?,'lid',0,10,'edit','[]',?,?)`, lid+"@lid", lid, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
 							t.Fatal(err)
 						}
 					}

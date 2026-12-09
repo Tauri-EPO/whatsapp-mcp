@@ -324,7 +324,7 @@ func TestLIDGuardRecognizesBrazilianMobileSpellings(t *testing.T) {
 			if _, err := ms.db.Exec(`INSERT INTO messages(id,chat_jid,sender,sender_server,is_from_me,content) VALUES ('ORIGINAL','111@lid','111','lid',0,'text'),('GROUP','120363000000000001@g.us','111',NULL,0,'text')`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES ('111@lid','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+			if _, err := ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms) VALUES ('111@lid','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := ms.db.Exec(`INSERT INTO pending_receipts VALUES ('111@lid','LATER','111','lid','read',?,?,?)`, dbTime(now), now.UnixMilli(), now.Add(time.Minute).UnixMilli()); err != nil {
@@ -414,7 +414,7 @@ func TestGuardedLIDSenderInGroupAndQuietRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES ('120363000000000001@g.us','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+	if _, err := ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms) VALUES ('120363000000000001@g.us','LATER','111','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ms.db.Exec(`INSERT INTO pending_receipts VALUES ('120363000000000001@g.us','LATER','111','lid','read',?,?,?)`, dbTime(now), now.UnixMilli(), now.Add(time.Minute).UnixMilli()); err != nil {

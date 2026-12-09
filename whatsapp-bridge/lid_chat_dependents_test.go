@@ -268,7 +268,7 @@ func TestLIDReverseGuard(t *testing.T) {
 			}
 			log := &recordingLogger{}
 			now := time.Now()
-			if _, err := ms.db.Exec(`INSERT INTO pending_edits VALUES ('333@lid','LATER','333','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
+			if _, err := ms.db.Exec(`INSERT INTO pending_edits(chat_jid,target_id,sender,sender_server,is_from_me,edit_timestamp,content,mentions,arrived_ms,expires_ms) VALUES ('333@lid','LATER','333','lid',0,10,'edit','[]',?,?)`, now.UnixMilli(), now.Add(time.Hour).UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 			if err := ms.MigrateLegacyLIDChatsToPhoneJIDs(path, log); err != nil {
