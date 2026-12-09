@@ -207,6 +207,9 @@ func (store *MessageStore) deleteChatRows(ctx context.Context, chats []string, u
 	if _, err := tx.ExecContext(ctx, `DELETE FROM undecryptable_messages WHERE chat_jid IN `+in+` AND timestamp <= ?`, stringArgs(chats, bound)...); err != nil { //nolint:gosec // Fixed side table, placeholders only; no message row is removed.
 		return 0, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM starred_messages WHERE chat_jid IN `+in+` AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = starred_messages.message_id AND m.chat_jid IN `+in+`)`, stringArgs(append(append([]string(nil), chats...), chats...))...); err != nil { //nolint:gosec // Fixed side table, placeholders only; no message row is removed.
+		return 0, err
+	}
 	if err := deleteChatOrphans(ctx, tx, chats, nil, audit); err != nil {
 		return 0, err
 	}
