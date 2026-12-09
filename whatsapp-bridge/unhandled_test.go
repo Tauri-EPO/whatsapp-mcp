@@ -298,6 +298,38 @@ func TestDescribeUnhandled_OmitsMetadataOnlyContainersAndNativeFlowNames(t *test
 			"empty buttonsMessage": {
 				ButtonsMessage: &waE2E.ButtonsMessage{
 					HeaderType: waE2E.ButtonsMessage_EMPTY.Enum(),
+				},
+			},
+			"empty interactiveMessage": {
+				InteractiveMessage: &waE2E.InteractiveMessage{
+					InteractiveMessage: &waE2E.InteractiveMessage_NativeFlowMessage_{
+						NativeFlowMessage: &waE2E.InteractiveMessage_NativeFlowMessage{},
+					},
+				},
+			},
+			"metadata-only listMessage": {
+				ListMessage: &waE2E.ListMessage{
+					ListType: waE2E.ListMessage_SINGLE_SELECT.Enum(),
+				},
+			},
+		}
+		for name, payload := range cases {
+			t.Run(name, func(t *testing.T) {
+				if typ, text := describeUnhandled(payload); typ != "" || text != "" {
+					t.Fatalf("%s = (%q, %q), want empty", name, typ, text)
+				}
+				if ex := extractMessage(payload, time.Now(), "META1"); !ex.empty() {
+					t.Fatalf("%s extractMessage = %+v, want empty", name, ex)
+				}
+			})
+		}
+	})
+
+	t.Run("native-flow-only containers skip unhandled fallback and extract interactive options", func(t *testing.T) {
+		cases := map[string]*waE2E.Message{
+			"native-flow-only buttonsMessage": {
+				ButtonsMessage: &waE2E.ButtonsMessage{
+					HeaderType: waE2E.ButtonsMessage_EMPTY.Enum(),
 					Buttons: []*waE2E.ButtonsMessage_Button{
 						{
 							ButtonID: proto.String("btn-1"),
@@ -322,19 +354,15 @@ func TestDescribeUnhandled_OmitsMetadataOnlyContainersAndNativeFlowNames(t *test
 					},
 				},
 			},
-			"metadata-only listMessage": {
-				ListMessage: &waE2E.ListMessage{
-					ListType: waE2E.ListMessage_SINGLE_SELECT.Enum(),
-				},
-			},
 		}
 		for name, payload := range cases {
 			t.Run(name, func(t *testing.T) {
 				if typ, text := describeUnhandled(payload); typ != "" || text != "" {
-					t.Fatalf("%s = (%q, %q), want empty", name, typ, text)
+					t.Fatalf("%s describeUnhandled = (%q, %q), want empty", name, typ, text)
 				}
-				if ex := extractMessage(payload, time.Now(), "META1"); !ex.empty() {
-					t.Fatalf("%s extractMessage = %+v, want empty", name, ex)
+				ex := extractMessage(payload, time.Now(), "META1")
+				if ex.interactiveOptions == nil || ex.unhandledType != "" || ex.unhandledPlaceholder {
+					t.Fatalf("%s extractMessage = %+v, want interactive options without unhandled fallback", name, ex)
 				}
 			})
 		}

@@ -116,7 +116,7 @@ func extractMessage(m *waE2E.Message, ts time.Time, id string) extractedMessage 
 		e.content = pollContent(e.poll)
 		e.mediaType = "poll"
 	}
-	if e.content == "" && e.mediaType == "" {
+	if e.content == "" && e.mediaType == "" && e.interactiveOptions == nil {
 		e.unhandledType, e.content, e.unhandledPlaceholder = extractUnhandled(e.inner)
 	}
 	if e.viewOnce {

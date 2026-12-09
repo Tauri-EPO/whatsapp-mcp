@@ -932,6 +932,9 @@ func TestBodylessCarouselMessageIsNotDropped(t *testing.T) {
 	if ex.content != "[Options: 1) Pick A (id=a)]" {
 		t.Fatalf("content = %q", ex.content)
 	}
+	if ex.unhandledType != "" || ex.unhandledPlaceholder {
+		t.Fatalf("bodyless carousel triggered unhandled fallback: type=%q placeholder=%v", ex.unhandledType, ex.unhandledPlaceholder)
+	}
 }
 
 func TestOperatorExport_IncludesInteractiveOptions(t *testing.T) {
