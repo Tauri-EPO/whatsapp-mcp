@@ -206,6 +206,15 @@ func peelOne(msg *waE2E.Message) (*waE2E.Message, bool) {
 	if inner := msg.GetViewOnceMessageV2Extension().GetMessage(); inner != nil {
 		return inner, true
 	}
+	if inner := msg.GetSpoilerMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetGroupMentionedMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
+	if inner := msg.GetAudioStickerMessage().GetMessage(); inner != nil {
+		return inner, false
+	}
 	if inner := msg.GetLottieStickerMessage().GetMessage(); inner != nil {
 		return inner, false
 	}

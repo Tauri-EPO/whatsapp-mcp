@@ -23,14 +23,6 @@ const (
 	historyShareTimeout         = 2 * time.Minute
 )
 
-// A bundle is history media, but the pinned SDK does not map its proto name.
-func historyShareNotification(bundle *waE2E.MessageHistoryBundle) *waE2E.HistorySyncNotification {
-	return &waE2E.HistorySyncNotification{
-		DirectPath: bundle.DirectPath, MediaKey: bundle.MediaKey,
-		FileSHA256: bundle.FileSHA256, FileEncSHA256: bundle.FileEncSHA256,
-	}
-}
-
 func (b *Bridge) recogniseHistoryShares(data *waHistorySync.HistorySync, download bool) {
 	for _, conversation := range data.GetConversations() {
 		for _, row := range conversation.GetMessages() {
@@ -288,15 +280,14 @@ func (b *Bridge) decodeHistoryShare(ctx context.Context, bundle *waE2E.MessageHi
 	boundedCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	bounded := &cappedMediaFile{file: file, limit: (compressedLimit/16+1)*16 + 10, cancel: cancel}
-	notif := historyShareNotification(bundle)
 	if b.historyShareDownload != nil {
-		err = b.historyShareDownload(boundedCtx, notif, bounded)
+		err = b.historyShareDownload(boundedCtx, bundle, bounded)
 	} else {
 		client := b.currentClient()
 		if client == nil {
 			return nil, errors.New("shared history client unavailable")
 		}
-		err = client.DownloadToFile(boundedCtx, notif, bounded)
+		err = client.DownloadToFile(boundedCtx, bundle, bounded)
 	}
 	if bounded.exceeded {
 		return nil, errors.New("shared history compressed limit exceeded")

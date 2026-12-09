@@ -109,8 +109,8 @@ func TestHistoryShareShutdownCancelsProductionWriterWait(t *testing.T) {
 	}
 	entered := make(chan struct{})
 	download := b.historyShareDownload
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
-		err := download(ctx, notif, file)
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
+		err := download(ctx, bundle, file)
 		close(entered)
 		return err
 	}

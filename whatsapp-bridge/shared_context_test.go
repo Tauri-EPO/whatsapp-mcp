@@ -91,7 +91,7 @@ func sharedHeaderFixtures() map[string]*waE2E.Message {
 func TestSharedContextPinnedInventory(t *testing.T) {
 	// Direct fields with a shared context but no supported conversational body
 	// remain outside the helper. MessageContextInfo is a different protobuf type.
-	omitted := strings.Fields("call pollResultSnapshotMessage pollResultSnapshotMessageV3 albumMessage stickerPackMessage eventInviteMessage newsletterAdminInviteMessage newsletterFollowerInviteMessageV2 requestPhoneNumberMessage requestLocationMessage musicMessage splitPaymentMessage richResponseMessage instantImageMessage messageHistoryBundle messageHistoryNotice")
+	omitted := strings.Fields("call pollResultSnapshotMessage pollResultSnapshotMessageV3 albumMessage stickerPackMessage eventInviteMessage newsletterAdminInviteMessage newsletterFollowerInviteMessageV2 requestPhoneNumberMessage requestLocationMessage musicMessage splitPaymentMessage paymentDetailsMessage richResponseMessage instantImageMessage instantVideoMessage messageHistoryBundle messageHistoryNotice")
 	allowOmitted := map[string]bool{}
 	for _, name := range omitted {
 		allowOmitted[name] = true
