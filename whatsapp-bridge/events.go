@@ -426,6 +426,9 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	}
 	if stored {
 		b.metrics.messagesStored.Add(1)
+		if ex.unhandledType != "" {
+			b.Log.Warnf("Unhandled message type %s for %s in %s", ex.unhandledType, msg.Info.ID, chatJID)
+		}
 	}
 
 	var quotedIsFromMe *bool
@@ -441,14 +444,15 @@ func (b *Bridge) handleMessage(msg *events.Message) {
 	// still downloads asynchronously in that case so it remains available to MCP
 	// tools, but message handling never blocks on a disabled outbound webhook.
 	forwardLegacy, forwardRuntime := b.messageWebhookAllowed(policy, resolvedChat, msg.Info.IsFromMe, msg.Info.Chat)
-	shouldForward := forwardLegacy && !bareContentEnvelope(ex.inner, content)
+	bareContent := bareContentEnvelope(ex.inner, content) || ex.unhandledPlaceholder
+	shouldForward := forwardLegacy && !bareContent
 	// Local only, and only when a receiver will actually be handed the event.
 	mentionView := webhookMentionView{}
 	if forwardRuntime != nil || shouldForward {
 		mentionView = b.webhookMentionView(mentionedJIDs)
 		mentionView.SenderName, mentionView.SenderUnknown = b.senderDisplayName(resolvedSender, msg.Info.Sender, msg.Info.PushName)
 	}
-	if !bareContentEnvelope(ex.inner, content) {
+	if !bareContent {
 		b.queueRuntimeMessage(forwardRuntime, runtimeWebhookEvent{
 			MessageID: msg.Info.ID,
 			Chat:      chatJID,

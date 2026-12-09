@@ -60,6 +60,8 @@ type extractedMessage struct {
 	location                              *messageLocation
 	edit                                  *waE2E.ProtocolMessage
 	retryChat, retrySender                string
+	unhandledType                         string
+	unhandledPlaceholder                  bool
 }
 
 // extractMessage pulls text, media, poll, quote and mention data out of m.
@@ -111,6 +113,9 @@ func extractMessage(m *waE2E.Message, ts time.Time, id string) extractedMessage 
 	if e.poll = extractPollCreation(e.inner); e.poll != nil {
 		e.content = pollContent(e.poll)
 		e.mediaType = "poll"
+	}
+	if e.content == "" && e.mediaType == "" {
+		e.unhandledType, e.content, e.unhandledPlaceholder = extractUnhandled(e.inner)
 	}
 	if e.viewOnce {
 		e.content = viewOnceContent(e.content, e.mediaType)
