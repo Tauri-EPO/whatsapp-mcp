@@ -31,6 +31,21 @@ const lidCallMovesSQL = `SELECT * FROM (SELECT c.rowid AS source_rowid,
  AND lm.pn!='' AND c.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
  ) WHERE phone_jid IS NOT NULL`
 
+const lidStarMovesSQL = `SELECT * FROM (SELECT s.rowid AS source_rowid,
+ COALESCE(
+  (SELECT m.chat_jid FROM messages m WHERE m.id=s.message_id AND m.chat_jid=lm.pn||'@s.whatsapp.net'),
+  (SELECT m.chat_jid FROM messages m WHERE m.id=s.message_id AND m.chat_jid=a.alternate||'@s.whatsapp.net'),
+  (SELECT dest.jid FROM chats dest WHERE dest.jid=lm.pn||'@s.whatsapp.net'),
+  (SELECT dest.jid FROM chats dest WHERE dest.jid=a.alternate||'@s.whatsapp.net'),
+  (SELECT dest.chat_jid FROM starred_messages dest WHERE dest.message_id=s.message_id AND dest.chat_jid=lm.pn||'@s.whatsapp.net'),
+  (SELECT dest.chat_jid FROM starred_messages dest WHERE dest.message_id=s.message_id AND dest.chat_jid=a.alternate||'@s.whatsapp.net')
+ ) AS phone_jid
+ FROM starred_messages s CROSS JOIN %s.whatsmeow_lid_map lm
+ LEFT JOIN tmp_lid_phone_alternates a ON a.pn=lm.pn
+ WHERE s.chat_jid LIKE '%%@lid' AND lm.lid=substr(s.chat_jid,1,length(s.chat_jid)-4)
+ AND lm.pn!='' AND s.chat_jid NOT IN (` + guardedLIDChatsSQL + `)
+ ) WHERE phone_jid IS NOT NULL`
+
 // Filter computed identities before materializing: a migrated archive creates
 // no temporary vote rows, while bare voters with namespace proof still work.
 const lidVoteRekeysSQL = `SELECT source_rowid,poll_message_id,chat_jid,voter,selected_json,voted_at FROM (
@@ -91,13 +106,13 @@ const lidCallConflictWinsSQL = `(excluded.source='call_log' AND calls.source!='c
   )
  ))`
 
-type lidDependentCounts struct{ polls, votes, calls, receipts, contacts int64 }
+type lidDependentCounts struct{ polls, votes, calls, receipts, contacts, starred int64 }
 
 func (c lidDependentCounts) log(logger waLog.Logger) bool {
-	if c.polls+c.votes+c.calls+c.receipts+c.contacts == 0 {
+	if c.polls+c.votes+c.calls+c.receipts+c.contacts+c.starred == 0 {
 		return false
 	}
-	logger.Infof("LID dependent migration complete: polls=%d poll_votes=%d calls=%d receipt_nonoriginals=%d send_contacts=%d", c.polls, c.votes, c.calls, c.receipts, c.contacts)
+	logger.Infof("LID dependent migration complete: polls=%d poll_votes=%d calls=%d receipt_nonoriginals=%d send_contacts=%d starred_messages=%d", c.polls, c.votes, c.calls, c.receipts, c.contacts, c.starred)
 	return true
 }
 
@@ -144,9 +159,13 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_call_moves AS ` + fmt.Sprintf(lidCallMovesSQL, alias)); err != nil {
 		return counts, err
 	}
+	if _, err := tx.Exec(`CREATE TEMP TABLE tmp_lid_star_moves AS ` + fmt.Sprintf(lidStarMovesSQL, alias)); err != nil {
+		return counts, err
+	}
 	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM tmp_lid_call_moves),
  (SELECT COUNT(*) FROM receipt_nonoriginals n JOIN tmp_lid_to_phone m ON m.lid_jid=n.chat_jid),
- (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid)`).Scan(&counts.calls, &counts.receipts, &counts.contacts); err != nil {
+ (SELECT COUNT(*) FROM send_contacts s JOIN tmp_lid_to_phone m ON m.lid_jid=s.chat_jid),
+ (SELECT COUNT(*) FROM tmp_lid_star_moves)`).Scan(&counts.calls, &counts.receipts, &counts.contacts, &counts.starred); err != nil {
 		return counts, err
 	}
 	// from_jid keeps the received wire namespace; only chat_jid becomes canonical.
@@ -165,6 +184,15 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
  WHERE ` + lidCallConflictWinsSQL + `;
  DELETE FROM calls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_call_moves);
  DROP TABLE tmp_lid_call_moves;
+ INSERT INTO starred_messages(chat_jid,message_id,starred,updated_at)
+ SELECT m.phone_jid,s.message_id,s.starred,s.updated_at
+ FROM tmp_lid_star_moves m JOIN starred_messages s ON s.rowid=m.source_rowid WHERE true
+ ORDER BY s.updated_at ASC, s.starred DESC, m.source_rowid ASC
+ ON CONFLICT(chat_jid,message_id) DO UPDATE SET starred=excluded.starred,updated_at=excluded.updated_at
+ WHERE excluded.updated_at > starred_messages.updated_at
+    OR (excluded.updated_at = starred_messages.updated_at AND excluded.starred = 0);
+ DELETE FROM starred_messages WHERE rowid IN (SELECT source_rowid FROM tmp_lid_star_moves);
+ DROP TABLE tmp_lid_star_moves;
  INSERT INTO receipt_nonoriginals(chat_jid,message_id,expires_ms)
  SELECT m.phone_jid,n.message_id,n.expires_ms FROM receipt_nonoriginals n JOIN tmp_lid_to_phone m ON m.lid_jid=n.chat_jid WHERE true
  ON CONFLICT(chat_jid,message_id) DO UPDATE SET expires_ms=MIN(receipt_nonoriginals.expires_ms,excluded.expires_ms);
@@ -188,6 +216,7 @@ func prepareLIDDependentAlternates(tx *sql.Tx, alias string) error {
 	rows, err := tx.Query(fmt.Sprintf(`SELECT DISTINCT lm.pn FROM (
  SELECT substr(chat_jid,1,length(chat_jid)-4) AS lid FROM polls WHERE chat_jid LIKE '%%@lid'
  UNION SELECT substr(chat_jid,1,length(chat_jid)-4) FROM calls WHERE chat_jid LIKE '%%@lid'
+ UNION SELECT substr(chat_jid,1,length(chat_jid)-4) FROM starred_messages WHERE chat_jid LIKE '%%@lid'
  UNION SELECT substr(chat_jid,1,length(chat_jid)-4) FROM poll_votes WHERE chat_jid LIKE '%%@lid'
  UNION SELECT CASE WHEN voter LIKE '%%@lid' THEN substr(voter,1,length(voter)-4) ELSE voter END FROM poll_votes
  ) candidate CROSS JOIN %s.whatsmeow_lid_map lm WHERE lm.lid=candidate.lid AND lm.pn!=''`, alias))

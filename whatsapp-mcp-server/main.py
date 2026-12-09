@@ -284,6 +284,9 @@ from whatsapp import (
     set_profile_photo as whatsapp_set_profile_photo,
 )
 from whatsapp import (
+    star_message as whatsapp_star_message,
+)
+from whatsapp import (
     transcription_context_messages as whatsapp_transcription_context_messages,
 )
 from whatsapp import (
@@ -979,6 +982,7 @@ def list_messages(
     max_content_chars: int | None = None,
     count_only: bool = False,
     mentions_me: bool = False,
+    starred_only: bool = False,
 ) -> dict[str, Any]:
     """Get WhatsApp messages matching specified criteria with optional context.
 
@@ -1035,6 +1039,8 @@ def list_messages(
 
     Rows expose forwarded, frequently_forwarded (score >= 5) and nullable forwarding_score.
     A forwarded message relays content; do not attribute those words to its sender.
+    Each row also carries starred (true when starred on the phone or via star_message;
+    omit_nulls drops starred=false).
 
     Args:
         after: ISO-8601 lower bound, read as UTC when it carries no offset
@@ -1124,6 +1130,10 @@ def list_messages(
                  paired bridge. Every returned row also carries mentions_me, filled
                  from that same local identity; a row stays readable when the
                  identity is unknown and then reports mentions_me false.
+        starred_only: Only messages currently starred on the phone or via
+                 star_message (default False). Combines with count_only, query,
+                 chat_jid, pagination and all other filters. Older archives
+                 without starred_messages return an empty page / count 0.
         count_only: Return {"count": N} for exactly these filters and no rows —
                  the cheap way to size a job before pulling it. Combining it with
                  fields, cursor or page is an error; limit and the row-shaping
@@ -1146,6 +1156,7 @@ def list_messages(
                 media_type=media_type,
                 exclude_groups=exclude_groups,
                 mentions_me=mentions_me,
+                starred_only=starred_only,
             )
         }
     # Validated here as well as in the page function: the context windows below
@@ -1173,6 +1184,7 @@ def list_messages(
         media_type=media_type,
         exclude_groups=exclude_groups,
         mentions_me=mentions_me,
+        starred_only=starred_only,
     )
     result = messages.to_dict()
     if include_transcripts:
@@ -1871,7 +1883,7 @@ def get_message_context(
     deleted_on_phone_at records an owner deletion on the phone; content remains archived.
 
     Messages use the same shape as list_messages (including media_type, filename,
-    sha256, edited_at, original_content, forwarded, frequently_forwarded,
+    sha256, edited_at, original_content, starred, forwarded, frequently_forwarded,
     forwarding_score, mentions_me, mentioned_jids, content_display and the notes
     recorded for media messages). The same compact-read
     arguments shape them. There is no count_only here: this tool returns one
@@ -2436,6 +2448,31 @@ def archive_chat(chat_jid: str, archived: bool = True) -> dict[str, Any]:
         archived: True to archive (default); False to return it to the inbox
     """
     return whatsapp_archive_chat(chat_jid, archived)
+
+
+@mcp.tool(annotations=_writes("Star message", destructive=False, idempotent=True, open_world=True))
+@tool_errors
+@mutating_tool
+def star_message(chat_jid: str, message_id: str, starred: bool = True) -> dict[str, Any]:
+    """Star a WhatsApp message on the phone and linked devices, or unstar it with starred=False.
+
+    Requires a connected bridge and a locally stored message (found with
+    list_messages) so the bridge knows its sender and direction. Reaction and
+    poll-vote pointer rows cannot be starred; status, broadcast and newsletter
+    chats are unsupported. Returns the requested state with sent=True,
+    confirmed=False (not confirmation from the phone). HTTP 408 means nothing
+    was sent and retrying is safe. A definite bridge rejection or disconnect
+    detected before sending returns 503, safe to retry after resolving the
+    error; a disconnect or unknown failure returned by the send itself returns
+    502 (outcome unknown: do not retry automatically, check the phone).
+    Confirmation warnings also require inspecting the phone before retrying.
+
+    Args:
+        chat_jid: Full direct-chat or group JID from list_messages
+        message_id: ID of the stored message to star or unstar
+        starred: True to star (default); False to unstar
+    """
+    return whatsapp_star_message(chat_jid, message_id, starred)
 
 
 @mcp.tool(annotations=_writes("Delete chat", destructive=True, idempotent=False, open_world=True))

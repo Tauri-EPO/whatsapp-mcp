@@ -5,7 +5,7 @@ package main
 // WHATSAPP_ALLOWED_CHATS (chat_policy.go) restricts *which chats* the REST API
 // may act on; WHATSAPP_READ_ONLY restricts *what it may do*. When set, every
 // endpoint with an external side effect answers 403 with the shared JSON error
-// shape: send, poll creation, react, typing, chat/archive, chat/delete, chat/label, block, mark-read, delete, delete-for-me, edit, forward, the four group
+// shape: send, poll creation, react, typing, star, chat/archive, chat/delete, chat/label, block, mark-read, delete, delete-for-me, edit, forward, the four group
 // endpoints, group creation, media purge, the on-demand history request,
 // the synthetic runtime webhook test, and the paired account's profile photo,
 // about text and push name.
@@ -44,7 +44,7 @@ func (p readOnlyPolicy) Summary() string {
 		return readOnlyEnv + " unset: outbound endpoints enabled"
 	}
 	return readOnlyEnv + "=1: read-only, every mutating endpoint answers 403 " +
-		"(send, poll/send, react, typing, chat/archive, chat/delete, chat/label, block, mark-read, delete, delete-for-me, edit, forward, group/*, media/purge, history, webhook/test, profile/photo, profile/about, profile/name)"
+		"(send, poll/send, react, typing, star, chat/archive, chat/delete, chat/label, block, mark-read, delete, delete-for-me, edit, forward, group/*, media/purge, history, webhook/test, profile/photo, profile/about, profile/name)"
 }
 
 // guard wraps a handler with a side effect: 403 while read-only, pass-through

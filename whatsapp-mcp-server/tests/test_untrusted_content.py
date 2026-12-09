@@ -109,6 +109,7 @@ EXPECTED_TRUSTED = {
     "get_message_receipts",
     "label_chat",
     "archive_chat",
+    "star_message",
     "delete_chat",
     "delete_messages_for_me",
     "block_contact",
