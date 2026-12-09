@@ -251,17 +251,20 @@ def test_detail_status_respects_python_tool_denial(monkeypatch):
     assert main.bridge_status(detail=True)["webhook"] == {key: VIEW[key] for key in COMPACT_FIELDS}
 
 
-@pytest.mark.parametrize("case", ["status600", "status999", "status000", "private_url", "private_auth", "missing"])
+@pytest.mark.parametrize(
+    "case", ["status600", "status999", "status000", "auth_rejected", "private_url", "private_auth", "missing"]
+)
 def test_stored_reason_is_sanitized_in_every_shape(monkeypatch, case):
     reason = {
         "status600": "http_600",
         "status999": "http_999",
         "status000": "http_000",
+        "auth_rejected": "auth_rejected",
         "private_url": "https://example.com/private-path?private-query",
         "private_auth": "Bearer fake-private-credential",
         "missing": None,
     }[case]
-    expected = reason if case.startswith("status") else "runtime webhook reason unavailable"
+    expected = reason if case.startswith("status") or case == "auth_rejected" else "runtime webhook reason unavailable"
     view = {**VIEW, "reason": reason, "forward_status": True}
 
     def fake(url, **_kwargs):
@@ -320,3 +323,142 @@ def test_http_transport_errors_are_not_logged_or_returned(monkeypatch, caplog, f
 async def test_tools_accept_no_destination_argument(name):
     result = await main.mcp.call_tool(name, {"url": "https://example.com"})
     assert result.is_error and result.structured_content["error"]["code"] == "invalid_argument"
+
+
+@pytest.mark.parametrize(
+    "period,expected",
+    [
+        (
+            {"failing_since": None, "last_failure_at": None, "last_failure_status": None},
+            {"failing_since": None, "last_failure_at": None, "last_failure_status": None},
+        ),
+        (
+            {
+                "failing_since": "2026-12-09T12:00:00Z",
+                "last_failure_at": "2026-12-09T12:05:00.123456789Z",
+                "last_failure_status": 401,
+            },
+            {
+                "failing_since": "2026-12-09T12:00:00Z",
+                "last_failure_at": "2026-12-09T12:05:00.123456789Z",
+                "last_failure_status": 401,
+            },
+        ),
+        (
+            {
+                "failing_since": "2026-12-09T09:00:00-03:00",
+                "last_failure_at": "2026-12-09T10:00:00+00:00",
+                "last_failure_status": 503,
+            },
+            {
+                "failing_since": "2026-12-09T09:00:00-03:00",
+                "last_failure_at": "2026-12-09T10:00:00+00:00",
+                "last_failure_status": 503,
+            },
+        ),
+        (
+            {
+                "failing_since": "https://example.com/private-path",
+                "last_failure_at": "2026-12-09",
+                "last_failure_status": True,
+            },
+            {},
+        ),
+        (
+            {"failing_since": "", "last_failure_at": 12345, "last_failure_status": "503"},
+            {},
+        ),
+        (
+            {"failing_since": True, "last_failure_at": [], "last_failure_status": 99},
+            {},
+        ),
+        (
+            {"failing_since": "not-a-timestamp", "last_failure_at": "Bearer secret", "last_failure_status": 600},
+            {},
+        ),
+        (
+            {"last_failure_status": -1},
+            {},
+        ),
+        (
+            {
+                "failing_since": "2026-12-09t12:00:00z",
+                "last_failure_at": "2026-12-09T12:00:00.5+23:59",
+            },
+            {
+                "failing_since": "2026-12-09t12:00:00z",
+                "last_failure_at": "2026-12-09T12:00:00.5+23:59",
+            },
+        ),
+        (
+            {"failing_since": "2026-12-09\n12:00:00Z", "last_failure_at": "2026-12-09\r12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09\x0012:00:00Z", "last_failure_at": "2026-12-09\x1b12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09\u202e12:00:00Z", "last_failure_at": "2026-12-09!12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-W50-3T12:00:00Z", "last_failure_at": "20261209T120000Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09T12Z", "last_failure_at": "2026-12-09T12:00:00+00:60"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09T12:00:00+24:00", "last_failure_at": "2026-02-30T12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "٢٠٢٦-١٢-٠٩T12:00:00Z"},
+            {},
+        ),
+    ],
+)
+def test_failure_period_fields_validated_and_optional(monkeypatch, period, expected):
+    payload = {**VIEW, **period}
+
+    def fake(url, **_kwargs):
+        if url.endswith("/health"):
+            return httpx.Response(200, json={"paired": True, "connected": True, "webhook": payload})
+        if url.endswith("/webhook"):
+            return httpx.Response(200, json=payload)
+        return httpx.Response(503, json={})
+
+    monkeypatch.setattr(whatsapp.bridge_http, "get", fake)
+    monkeypatch.setenv(main.STATUS_DETAIL_ENV, "true")
+    for view in (main.get_webhook(), main.bridge_status(detail=True)["webhook"]):
+        assert view == {**VIEW, **expected}
+        serialized = json.dumps(view)
+        assert "private-path" not in serialized and "Bearer secret" not in serialized
+
+
+def test_compact_views_omit_failure_period_fields(monkeypatch):
+    payload = {
+        **VIEW,
+        "reason": "auth_rejected",
+        "failing_since": "2026-12-09T12:00:00Z",
+        "last_failure_at": "2026-12-09T12:05:00Z",
+        "last_failure_status": 401,
+    }
+
+    def fake(url, **_kwargs):
+        if url.endswith("/health"):
+            return httpx.Response(200, json={"paired": True, "connected": True, "webhook": payload})
+        if url.endswith("/webhook"):
+            return httpx.Response(200, json=payload)
+        return httpx.Response(503, json={})
+
+    monkeypatch.setattr(whatsapp.bridge_http, "get", fake)
+    compact_minimal = main.bridge_status(detail=False)["webhook"]
+    assert set(compact_minimal) == set(COMPACT_FIELDS)
+    assert compact_minimal["reason"] == "auth_rejected"
+    monkeypatch.setenv(main.STATUS_DETAIL_ENV, "false")
+    for compact in (main.get_webhook(), main.bridge_status(detail=True)["webhook"]):
+        assert set(compact) == set(COMPACT_FIELDS)
+        assert compact["reason"] == "auth_rejected"

@@ -387,7 +387,8 @@ def get_webhook() -> dict[str, Any]:
     forward_status, forward_channels, forward_broadcasts, authorization_set (boolean only),
     allowed_chats ({mode: all|list, entries: count}; the receiver's own chat list
     for message events, never its JIDs; it does not restrict any tool),
-    last_success, consecutive_failures, reason, queued and dropped. No destination
+    last_success, failing_since, last_failure_at, last_failure_status,
+    consecutive_failures, reason, queued and dropped. No destination
     means configured=false. Runtime disabled returns a clear not_found error.
     WHATSAPP_STATUS_DETAIL=false keeps only configured, enabled, consecutive_failures
     and reason. Read-only; configuration/removal require the private operator listener.
@@ -427,8 +428,9 @@ def bridge_status(detail: bool = False) -> dict[str, Any]:
 
     webhook reports configured, enabled, consecutive_failures and reason for
     the runtime receiver; unavailable status is explicit. It never changes ok.
-    detail=true adds url (already masked by the bridge), last_success, queued
-    and dropped, plus events, forwarding filters (including forward_status) and
+    detail=true adds url (already masked by the bridge), last_success,
+    failing_since, last_failure_at, last_failure_status, queued and dropped,
+    plus events, forwarding filters (including forward_status) and
     authorization_set (boolean) and allowed_chats (mode and entry count only), only
     when get_webhook is permitted and available.
     Full paths, query strings and webhook credentials stay private.

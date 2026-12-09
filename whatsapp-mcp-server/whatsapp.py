@@ -8144,6 +8144,10 @@ WEBHOOK_FILTER_FIELDS = (
     "authorization_set",
 )
 WEBHOOK_CHAT_FILTER_MODES = ("all", "list")
+WEBHOOK_FAILURE_PERIOD_TIME_FIELDS = ("failing_since", "last_failure_at")
+WEBHOOK_RFC3339_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
 
 
 def _safe_webhook_reason(reason: Any) -> str:
@@ -8160,6 +8164,7 @@ def _safe_webhook_reason(reason: Any) -> str:
             "expired",
             "payload_limit",
             "queue_full",
+            "auth_rejected",
             "runtime webhook disabled",
             "runtime webhook has no destination",
             "runtime webhook reason unavailable",
@@ -8168,6 +8173,16 @@ def _safe_webhook_reason(reason: Any) -> str:
     ):
         return reason
     return "runtime webhook reason unavailable"
+
+
+def _valid_webhook_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.isascii() or WEBHOOK_RFC3339_RE.fullmatch(value) is None:
+        return False
+    try:
+        datetime.fromisoformat(value.upper())
+    except ValueError:
+        return False
+    return True
 
 
 def _webhook_status(
@@ -8182,9 +8197,11 @@ def _webhook_status(
     fields = (*WEBHOOK_STATUS_FIELDS, *WEBHOOK_FILTER_FIELDS) if detail else WEBHOOK_COMPACT_FIELDS
     out = {field: view[field] for field in fields if field in view}
     out["reason"] = _safe_webhook_reason(out["reason"])
+    if not detail:
+        return out
     # Optional (older bridges omit it): the receiver list's mode and size only,
     # rebuilt from validated values so no entry can pass through.
-    chats = view.get("allowed_chats") if detail else None
+    chats = view.get("allowed_chats")
     if (
         isinstance(chats, dict)
         and chats.get("mode") in WEBHOOK_CHAT_FILTER_MODES
@@ -8192,6 +8209,16 @@ def _webhook_status(
         and chats["entries"] >= 0
     ):
         out["allowed_chats"] = {"mode": chats["mode"], "entries": chats["entries"]}
+    # Optional (older bridges omit them): failure-period timestamps and HTTP status.
+    for key in WEBHOOK_FAILURE_PERIOD_TIME_FIELDS:
+        if key in view:
+            value = view[key]
+            if value is None or _valid_webhook_timestamp(value):
+                out[key] = value
+    if "last_failure_status" in view:
+        status = view["last_failure_status"]
+        if status is None or (type(status) is int and 100 <= status <= 599):
+            out["last_failure_status"] = status
     return out
 
 

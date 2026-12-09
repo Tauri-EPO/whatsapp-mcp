@@ -76,9 +76,10 @@ Enable the private operator listener as described below and set
 `WHATSAPP_WEBHOOK_RUNTIME=true` on the bridge. Compose passes it through and
 defaults it to false. No additional listener, published port, mount or service is
 needed. `WHATSAPP_WEBHOOK_RUNTIME_ALLOW_PORTS=false` restricts receivers to HTTPS
-port 443, and `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT=50` counts consecutive failed
-subscribed events for automatic
-disablement. Keep the operator endpoint on its private network.
+port 443, and `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT=50` sets the minimum
+consecutive failed subscribed events (together with a 24-hour failure window;
+five consecutive HTTP 401/403 responses disable immediately as `auth_rejected`)
+for automatic disablement. Keep the operator endpoint on its private network.
 
 Use the operator bearer and an allowed Host for `GET`, `PUT`, `DELETE
 /operator/v1/webhook` and `POST /operator/v1/webhook/test`. PUT supplies
