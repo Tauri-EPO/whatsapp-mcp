@@ -211,6 +211,14 @@ type Bridge struct {
 	LabelResyncTimeout time.Duration
 	labelSyncOnce      sync.Once
 	labelSyncWait      sync.WaitGroup
+	// ChatStateResync fetches startup regular_low and regular_high snapshots;
+	// startChatStateSync owns its gate and runs at most once per client.
+	ChatStateResync        func(context.Context, appstate.WAPatchName) error
+	ChatStateResyncTimeout time.Duration
+	chatStateSyncMu        sync.Mutex
+	chatStateSyncClient    *whatsmeow.Client
+	chatStateSyncStopped   bool
+	chatStateSyncWait      sync.WaitGroup
 	// SendAppState is the raw client call; sendAppState serializes writers.
 	SendAppState            appStateSendFunc
 	FetchAppState           appStateFetchFunc
@@ -435,6 +443,10 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	}
 	b.RequestAppStateRecovery = b.requestAppStateRecovery
 	b.ResetAppStateVersion = b.resetAppStateVersion
+	b.ChatStateResyncTimeout = actionDeadline
+	b.ChatStateResync = func(ctx context.Context, name appstate.WAPatchName) error {
+		return b.currentClient().FetchAppState(ctx, name, true, false)
+	}
 	deploy.warnInvalidEntries(logger)
 	b.Policy = b.runtimeChatPolicy(deploy)
 	b.ctx, b.cancel = context.WithCancel(context.Background())
@@ -497,6 +509,9 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 		}
 	}
 	b.labelSyncOnce.Do(func() {})
+	b.chatStateSyncMu.Lock()
+	b.chatStateSyncStopped = true
+	b.chatStateSyncMu.Unlock()
 	b.cancel()
 	b.undecryptableRequests.mu.Lock()
 	b.undecryptableRequests.stopped = true
@@ -540,6 +555,7 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 		}
 		b.historyVotes.Wait()
 		b.labelSyncWait.Wait()
+		b.chatStateSyncWait.Wait()
 		// Media transfers outlive the request that started them, so they are
 		// waited on here too: the lifecycle context above already aborted them
 		// and stopped the auto-download workers.

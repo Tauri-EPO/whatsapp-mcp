@@ -49,7 +49,7 @@ Rules worth knowing:
 
 - **`count_only` is a count, not a page.** Combining it with `fields`, `cursor` or `page` is refused with `invalid_argument` (they describe rows that are not returned); `limit`, `omit_nulls` and `max_content_chars` are simply ignored. `list_unread` returns `{"count": N, "chats_with_unread": N}` and counts *every* matching chat, not just `limit_chats` of them. The single-row tools `get_chat` and `get_message_context` have no `count_only` — there is nothing to count — and passing it is refused as an [unknown argument](#unknown-arguments).
 - **`content_truncated` survives a projection** that did not ask for it. Shortened text is never passed off as complete.
-- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_jids`, `mentioned_names`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, plus `mentions_me` and `mentions_owner` on `list_unanswered`, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
+- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_jids`, `mentioned_names`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, `archived`, `muted`, `muted_until`, `marked_unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, plus `mentions_me` and `mentions_owner` on `list_unanswered`, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
 - **The long text `max_content_chars` cuts is the row's own.** `content`, `original_content` and `content_display` on message rows (the latter two set `original_content_truncated` and `content_display_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` for `content` and `last_message`. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
 
 ## Unknown arguments
@@ -58,7 +58,7 @@ A parameter this page does not list is refused, not ignored:
 
 ```json
 {"error": {"code": "invalid_argument",
-           "message": "list_chats has no argument(s) feilds; it accepts: count_only, cursor, fields, include_last_message, limit, max_content_chars, omit_nulls, page, query, sort_by"}}
+           "message": "list_chats has no argument(s) feilds; it accepts: archived, count_only, cursor, fields, include_last_message, limit, max_content_chars, omit_nulls, page, query, sort_by"}}
 ```
 
 The MCP SDK drops undeclared keys before the tool runs, so `list_chats(fields=[…])` used to return full rows and report success — a projection that silently did nothing, noticeable only by measuring the payload. The server now compares the incoming keys with the ones the tool declares and answers with the valid names, so a typo costs one round trip instead of a context window.
@@ -2851,7 +2851,11 @@ All chat tools (`list_chats`, `get_chat`, `get_direct_chat_by_contact`,
   "last_is_from_me": false,
   "last_read_time": "2024-01-15T09:00:00+00:00", // how far the chat is read
   "has_messages": true,                // false = no stored message for this chat
-  "unread": true                       // last message is inbound and unread
+  "unread": true,                      // last message is inbound and unread
+  "archived": false,                   // phone archive state from WhatsApp app-state
+  "muted": false,                      // muted indefinitely or until a future time
+  "muted_until": null,                 // ISO-8601 UTC end time for finite future mutes, else null
+  "marked_unread": false               // explicitly marked unread on the phone
   // "is_status": true                 // only on status@broadcast (see below)
 }
 ```
@@ -2926,13 +2930,35 @@ message merely happens to be inbound but was already read on the phone.
 Caveats:
 
 - **The marker only moves forward.** Marking an already-read chat as *unread*
-  again on the phone is not reflected.
+  again on the phone does not move `last_read_time` backwards; it sets
+  `marked_unread: true` instead (cleared when the chat is marked read again).
 - **No marker means no read was ever reported** — for a chat with an inbound
   last message, `unread` then falls back to the old heuristic and reports
   true. Stores written by a bridge older than the `chats.last_read_time`
   column report `last_read_time: null` and behave the same way.
 - **`unread` is a chat-level flag, not an unread count.** WhatsApp's unread
   counter is not persisted.
+
+### Phone chat state (`archived` / `muted` / `muted_until` / `marked_unread`)
+
+The bridge syncs archive, mute and mark-unread state from WhatsApp app-state
+events (`regular_low` and `regular_high`), backfills them from history sync,
+and runs one bounded startup full sync per client so state set before an
+upgrade appears without re-pairing. Each flag updates monotonically by mutation
+timestamp.
+
+- `archived`: `true` when the chat is archived on the phone.
+- `muted`: `true` when muted indefinitely or until a future timestamp; `false`
+  once a timed mute expires.
+- `muted_until`: ISO-8601 UTC timestamp for an active finite mute; `null` when
+  unmuted, expired, or muted indefinitely (`muted: true, muted_until: null`).
+- `marked_unread`: `true` when explicitly marked unread on the phone; cleared
+  when marked read (which also advances `last_read_time`).
+
+Stores written by an older bridge without these columns read cleanly with
+`archived: false`, `muted: false`, `muted_until: null` and
+`marked_unread: false`. Phone mute state is independent of the local triage
+`mute` note in `notes.db`.
 
 ### `list_unread`
 
@@ -3153,6 +3179,7 @@ with their last message run to tens of kilobytes — so it takes the full set of
 **Parameters:**
 
 - `query` (optional): Filter by chat name or JID
+- `archived` (optional): Filter by phone archive state. Omit or pass `null` (default) for all chats, `false` to hide archived chats, or `true` for archived chats only
 - `limit` (optional): Number of chats (default 50, max 200)
 - `page` / `cursor` (optional): [Pagination](#pagination)
 - `include_last_message` (optional): Include `last_message` / `last_sender` (default `true`)

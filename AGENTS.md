@@ -143,6 +143,7 @@ whatsapp-mcp/
 │   ├── labels.go               # cached Business labels, chat associations, REST endpoints and startup sync
 │   ├── appstate_resync.go      # bounded app-state repair (full resync and phone recovery) on 409 verification failure
 │   ├── chat_archive.go         # /api/chat/archive: archive/unarchive anchored to the newest stored message
+│   ├── chat_state.go           # phone chat state (archived, muted, marked_unread): app-state sync, events and history backfill
 │   ├── chat_delete.go          # /api/chat/delete: deleteChat patch on the shared anchor, then local rows and media up to it
 │   ├── block.go                # /api/block, /api/blocklist: UpdateBlocklist / GetBlocklist, user JIDs only
 │   ├── store.go                # MessageStore: schema, migrations, message/chat/call queries

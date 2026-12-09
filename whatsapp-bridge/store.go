@@ -74,7 +74,13 @@ func NewMessageStore() (*MessageStore, error) {
 			name TEXT,
 			last_message_time TIMESTAMP,
 			ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
-			ephemeral_setting_timestamp INTEGER NOT NULL DEFAULT 0
+			ephemeral_setting_timestamp INTEGER NOT NULL DEFAULT 0,
+			archived BOOLEAN NOT NULL DEFAULT 0,
+			archived_updated_at INTEGER NOT NULL DEFAULT 0,
+			muted_until INTEGER NOT NULL DEFAULT 0,
+			muted_updated_at INTEGER NOT NULL DEFAULT 0,
+			marked_unread BOOLEAN NOT NULL DEFAULT 0,
+			marked_unread_updated_at INTEGER NOT NULL DEFAULT 0
 		);
 		
 		CREATE TABLE IF NOT EXISTS messages (
@@ -222,6 +228,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	}
 	if err := ensureColumn(db, "chats", "last_read_time", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("failed to ensure chats.last_read_time column: %w", err)
+	}
+	if err := ensureChatStateColumns(db); err != nil {
+		return err
 	}
 	if err := ensureColumn(db, "messages", "deleted_at", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("failed to ensure messages.deleted_at column: %w", err)

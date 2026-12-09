@@ -113,6 +113,12 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			last_read_time TIMESTAMP,
 			ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
 			ephemeral_setting_timestamp INTEGER NOT NULL DEFAULT 0,
+			archived BOOLEAN NOT NULL DEFAULT 0,
+			archived_updated_at INTEGER NOT NULL DEFAULT 0,
+			muted_until INTEGER NOT NULL DEFAULT 0,
+			muted_updated_at INTEGER NOT NULL DEFAULT 0,
+			marked_unread BOOLEAN NOT NULL DEFAULT 0,
+			marked_unread_updated_at INTEGER NOT NULL DEFAULT 0,
             group_announce BOOLEAN,
             group_announce_updated_at TIMESTAMP,
             group_locked BOOLEAN,
@@ -715,6 +721,8 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	if client == nil || client.Store == nil || client.Store.AppState == nil {
 		b.ResetAppStateVersion = func(context.Context, appstate.WAPatchName) error { return nil }
 	}
+	b.ChatStateResyncTimeout = actionDeadline
+	b.ChatStateResync = func(context.Context, appstate.WAPatchName) error { return nil }
 	b.Connect = func() error { return nil }
 	b.Connected = func() bool { return b.Client != nil && b.Client.IsConnected() }
 	b.Send = b.sendBackend()

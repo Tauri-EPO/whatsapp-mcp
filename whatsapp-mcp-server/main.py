@@ -1642,6 +1642,7 @@ def list_chats(
     omit_nulls: bool = False,
     max_content_chars: int | None = None,
     count_only: bool = False,
+    archived: bool | None = None,
 ) -> dict[str, Any]:
     """Get WhatsApp chats matching specified criteria.
 
@@ -1664,19 +1665,22 @@ def list_chats(
         include_last_message: Include the last message in each chat (default True)
         sort_by: "last_active" (default, most recent first) or "name" (alphabetical)
         fields: Keep only these keys on each chat row (jid, name, last_message,
-                last_message_time, unread…); an unknown name is an error listing
-                the valid ones
+                last_message_time, unread, archived, muted, muted_until,
+                marked_unread…); an unknown name is an error listing the valid ones
         omit_nulls: Drop chat keys that carry nothing (null, false, empty text)
         max_content_chars: Cut each `last_message` to N characters and set
                 content_truncated=true on that row
-        count_only: Return {"count": N}, how many chats match `query`, and no
-                rows. Combining it with fields, cursor or page is an error;
-                limit is ignored.
+        count_only: Return {"count": N}, how many chats match `query` and
+                `archived`, and no rows. Combining it with fields, cursor or
+                page is an error; limit is ignored.
+        archived: Filter by phone archive state: None (default, all chats),
+                False (non-archived chats only), or True (archived chats only).
 
     Returns:
         Chat dictionaries with jid, name, push_name, name_source, is_group,
         last_message_time, last_message, last_sender, last_is_from_me,
-        last_read_time, has_messages and unread. `name` falls back to your contacts
+        last_read_time, has_messages, unread, archived, muted, muted_until and
+        marked_unread. `name` falls back to your contacts
         when WhatsApp stored no name for the chat (or only the number);
         `name_source` says which: "chat" (stored with the conversation), "contacts"
         (from your phone book), "push" (the name the contact gave themselves,
@@ -1697,6 +1701,10 @@ def list_chats(
         `last_read_time` is how far the chat has been read on any device (null if never
         reported); `unread` is true when the last message is inbound and newer than
         that marker, so chats already read on the phone are not reported as unread.
+        `archived`, `muted`, `muted_until` (ISO-8601 UTC string when muted until a
+        finite future time, null for indefinite or unmuted/expired) and
+        `marked_unread` reflect phone chat state synced from WhatsApp app-state
+        and history sync (all default false/null on older stores).
         One person is one row: when WhatsApp stored a direct chat under both a phone
         JID and that person's `@lid`, the two are merged and `aliases` carries both
         spellings, `jid` being the phone one. Stored Brazilian mobile phone
@@ -1707,9 +1715,15 @@ def list_chats(
     """
     if count_only:
         _reject_count_only_extras(fields, cursor, page)
-        return {"count": whatsapp_count_chats(query=query)}
+        return {"count": whatsapp_count_chats(query=query, archived=archived)}
     chats = whatsapp_list_chats(
-        query=query, limit=limit, page=page, include_last_message=include_last_message, sort_by=sort_by, cursor=cursor
+        query=query,
+        limit=limit,
+        page=page,
+        include_last_message=include_last_message,
+        sort_by=sort_by,
+        cursor=cursor,
+        archived=archived,
     )
     result = chats.to_dict()
     attach_notes(result["items"], "chat", lambda row: row["jid"])
@@ -1740,7 +1754,8 @@ def get_chat(
                 content_truncated=true
 
     Returns:
-        Chat dictionary — same shape as list_chats, including last_read_time and unread.
+        Chat dictionary — same shape as list_chats, including last_read_time,
+        unread, archived, muted, muted_until and marked_unread.
         Groups also have group_settings: announce, locked, join_approval_required,
         topic and each field's _updated_at event time (null until observed).
         Either spelling of a chat WhatsApp keeps under both a phone JID and a `@lid`

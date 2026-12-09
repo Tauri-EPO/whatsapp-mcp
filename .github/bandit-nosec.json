@@ -284,8 +284,8 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_chat_twins",
-    "fingerprint": "eb5b4991a805fb11fc15465da93565f6e69b5f5b6db04f13df6232541d9466bc",
-    "reason": "fixed read-marker expression and ? placeholders; chunk values are bound"
+    "fingerprint": "2dae6ae023512cf848065363fedcf32bebba872d6e77232a1eeec24f49d62c0d",
+    "reason": "fixed read-marker/state expressions and ? placeholders; chunk values are bound"
   },
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
@@ -404,7 +404,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "list_chats_page",
-    "fingerprint": "d9c16d01c0593888224a3f2fa4e04bd12f42430a1cb2e537e28773726e3b89ea",
+    "fingerprint": "fb73356e09ba640ef9b0a58dc4f5112b63bb03fadaf9c52b89d93e190e97f673",
     "reason": "fixed projections and internal twin/name/join SQL; cursor and filters are bound below"
   },
   {
@@ -446,7 +446,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_contact_chats_page",
-    "fingerprint": "c1f93a85725fb839d72088d310c1de041f3359e67c94eebd9e8fbf43a4d0db69",
+    "fingerprint": "f8dd3be970f2bbbd03d265ac9d0e6d4480fea8eb53ed14b0e5d4c78e9914f868",
     "reason": "fixed membership/rank and internal twin/policy SQL; aliases, keyset and limits are bound"
   },
   {
@@ -458,7 +458,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_chat",
-    "fingerprint": "3c7c0b8d7b50d2059bda255a975fa4b55e74b686ecbf51f8f09dd11ebaf0c924",
+    "fingerprint": "7246c909bc0c06b00e3b7491757b14b0402298854fac8e626ece92b9e80e9796",
     "reason": "fixed projections, join and policy SQL; execute below binds rows and policy values"
   },
   {
@@ -470,7 +470,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "get_direct_chat_by_contact",
-    "fingerprint": "034e8531c1c6d50dfdbe33d1732ac3b851864955cc8ff91343e98bd50ba66d4a",
+    "fingerprint": "339fc8a5cd74b7b208f020fbfa4db36aa095bdf7ea3f86313ffe6b6cb4a3fbcf",
     "reason": "fixed projections, join and policy SQL; candidate and ranking JIDs are bound"
   },
   {
@@ -614,7 +614,7 @@
   {
     "path": "whatsapp-mcp-server/whatsapp.py",
     "function": "_mention_only_rows",
-    "fingerprint": "dd13334f36a8b498023c32e5e7946c055c36791a82a1872b864e3ca7a44d060c",
+    "fingerprint": "8dc0d124a811fc94af7eae2c0d2cf2f57be13a9854e5ed0eea5d79bb77f0b11d",
     "reason": "internal projection/filter/triage SQL; all policy, time, keyset and limit values are bound"
   },
   {

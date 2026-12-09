@@ -48,6 +48,7 @@ def test_declared_arguments_reads_the_tools_arg_model():
     tool = main.mcp._tool_manager.get_tool("list_chats")
     assert tool is not None
     assert declared_arguments(tool) == {
+        "archived",
         "query",
         "limit",
         "page",
