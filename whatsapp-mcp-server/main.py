@@ -206,6 +206,9 @@ from whatsapp import (
     lid_jids_of_contact as whatsapp_lid_jids_of_contact,
 )
 from whatsapp import (
+    list_calls_page as whatsapp_list_calls,
+)
+from whatsapp import (
     list_chats_page as whatsapp_list_chats,
 )
 from whatsapp import (
@@ -2284,6 +2287,62 @@ def leave_group(chat_jid: str) -> dict[str, Any]:
         chat_jid: The group JID
     """
     return whatsapp_leave_group(chat_jid)
+
+
+@mcp.tool(annotations=_reads("List calls", open_world=False))
+@tool_errors
+@untrusted_content
+def list_calls(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: str | None = None,
+    call_type: str | None = None,
+    limit: int = 20,
+    page: int = 0,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """List voice and video calls recorded in messages.db, newest first.
+
+    Read-only; queries the local archive directly, so no connected bridge is
+    needed. Returns {"items": [...], "next_cursor": str|null, "has_more": bool};
+    pass next_cursor back as `cursor` to fetch the next page.
+
+    Rows come from two sources (reported in `source`): `live` events captured
+    while the bridge was running (incoming calls only; ring duration is not
+    reported, so `duration_sec` and `ended_at` are null) and `call_log` records
+    synced from the phone (covering outgoing calls, history, and talk duration
+    in `duration_sec` and `ended_at`). Older databases without `calls.source`
+    or without a `calls` table are tolerated cleanly.
+
+    Each item includes call_id, chat_jid (resolved from LID to phone JID when
+    mapped and permitted by WHATSAPP_ALLOWED_CHATS), contact_name, from_jid,
+    timestamp (UTC ISO-8601), is_from_me, call_type, is_group, result, source,
+    duration_sec, ended_at, and reason.
+
+    Args:
+        jid: Filter by contact phone number, phone JID, LID JID, or group JID.
+            Matches phone/LID twins and Brazilian mobile ninth-digit spellings
+            against chat_jid or from_jid, subject to WHATSAPP_ALLOWED_CHATS.
+        after: ISO-8601 lower bound on call start time (exclusive; naive means UTC).
+        before: ISO-8601 upper bound on call start time (exclusive; naive means UTC).
+        result: Filter by call outcome: in_progress, answered, ended, missed,
+            rejected, unanswered, failed, scheduled, or unknown.
+        call_type: Filter by call media type: "voice" (alias "audio") or "video".
+        limit: Max calls per page (default 20, max 200).
+        page: Page number for offset pagination (default 0); ignored when cursor is set.
+        cursor: next_cursor from the previous page.
+    """
+    return whatsapp_list_calls(
+        jid=jid,
+        after=after,
+        before=before,
+        result=result,
+        call_type=call_type,
+        limit=limit,
+        page=page,
+        cursor=cursor,
+    ).to_dict()
 
 
 @mcp.tool(annotations=_reads("List labels", open_world=False))

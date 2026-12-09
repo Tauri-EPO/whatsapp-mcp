@@ -109,6 +109,7 @@ func NewMessageStore() (*MessageStore, error) {
 			duration_sec INTEGER,
 			ended_at TIMESTAMP,
 			reason TEXT,
+			source TEXT NOT NULL DEFAULT 'live',
 			PRIMARY KEY (call_id, chat_jid)
 		);
 
@@ -374,6 +375,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 		return err
 	}); err != nil {
 		return fmt.Errorf("media cache recovery schema: %w", err)
+	}
+	if err := ensureCallLogColumns(db); err != nil {
+		return err
 	}
 	// Run data rewrites after their tables and columns exist. Each owns an
 	// independent schema_migrations marker; legacy user_version is untouched.
@@ -990,15 +994,20 @@ func (store *MessageStore) GetMessages(chatJID string, limit int) ([]Message, er
 //                       if result == "answered"    → "ended"
 //                       otherwise preserve existing (rejected stays rejected)
 
-// StoreCallOffer inserts a new call row when an offer event arrives. Uses
-// INSERT OR IGNORE so duplicate offer events (rare but possible) don't clobber
-// a call already in a later lifecycle state.
+// StoreCallOffer inserts a new live call row when an offer event arrives.
+// Duplicate offers for the same (call_id, chat_jid) and offers for a call_id
+// already recorded from the phone's call_log are ignored so one row survives.
 func (store *MessageStore) StoreCallOffer(callID, chatJID, fromJID string, timestamp time.Time, isFromMe bool, callType string, isGroup bool) error {
 	_, err := store.db.Exec(
 		`INSERT OR IGNORE INTO calls
-		 (call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group, result)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'in_progress')`,
-		callID, chatJID, fromJID, dbTime(timestamp), isFromMe, callType, isGroup,
+		 (call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group, result, source)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, 'in_progress', ?
+		 WHERE NOT EXISTS (
+			SELECT 1 FROM calls
+			WHERE call_id = ? AND (chat_jid = ? OR source = ?)
+		 )`,
+		callID, chatJID, fromJID, dbTime(timestamp), isFromMe, callType, isGroup, callSourceLive,
+		callID, chatJID, callSourceCallLog,
 	)
 	return err
 }
@@ -1007,8 +1016,8 @@ func (store *MessageStore) StoreCallOffer(callID, chatJID, fromJID string, times
 func (store *MessageStore) MarkCallAnswered(callID, chatJID string) error {
 	_, err := store.db.Exec(
 		`UPDATE calls SET result = 'answered'
-		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress'`,
-		callID, chatJID,
+		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress' AND source = ?`,
+		callID, chatJID, callSourceLive,
 	)
 	return err
 }
@@ -1017,15 +1026,17 @@ func (store *MessageStore) MarkCallAnswered(callID, chatJID string) error {
 func (store *MessageStore) MarkCallRejected(callID, chatJID string) error {
 	_, err := store.db.Exec(
 		`UPDATE calls SET result = 'rejected'
-		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress'`,
-		callID, chatJID,
+		 WHERE call_id = ? AND chat_jid = ? AND result = 'in_progress' AND source = ?`,
+		callID, chatJID, callSourceLive,
 	)
 	return err
 }
 
-// MarkCallTerminated records the end of a call, computing duration from the
-// offer timestamp. Infers final result when the call was still in_progress
-// (meaning no accept was seen → the call was missed).
+// MarkCallTerminated records the end of a live call, computing duration from
+// the offer timestamp. Infers final result when the call was still in_progress
+// (meaning no accept was seen -> the call was missed). Rows already populated
+// from the phone's call_log are left untouched so ring-time terminates never
+// overwrite real talk duration.
 func (store *MessageStore) MarkCallTerminated(callID, chatJID, reason string, endedAt time.Time) error {
 	// ROUND before CAST: julianday() arithmetic produces a float and CAST truncates
 	// toward zero, so a 90-second call would otherwise record as 89. julianday()
@@ -1043,8 +1054,8 @@ func (store *MessageStore) MarkCallTerminated(callID, chatJID, reason string, en
 				WHEN 'answered'    THEN 'ended'
 				ELSE result
 			END
-		 WHERE call_id = ? AND chat_jid = ?`,
-		ended, ended, reason, callID, chatJID,
+		 WHERE call_id = ? AND chat_jid = ? AND source = ?`,
+		ended, ended, reason, callID, chatJID, callSourceLive,
 	)
 	return err
 }
