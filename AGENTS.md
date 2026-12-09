@@ -94,6 +94,7 @@ whatsapp-mcp/
 │   ├── persist.go              # one extraction + storage path shared by live messages and history sync
 │   ├── store_failures.go       # a row that cannot be written: bounded retry on a busy database, one ERROR with ID + chat, a counter
 │   ├── content.go              # extract text/quotes/mentions/media/ephemeral from waE2E.Message
+│   ├── unhandled.go            # fallback readable text and WARN logging metadata for unparsed message types
 │   ├── location.go             # typed non-file locations and exact-key live position updates
 │   ├── history_share.go        # bounded shared-group history download/decode into canonical history sync
 │   ├── history_share_budget.go # one background shared-history import and one waiting job
@@ -138,6 +139,7 @@ whatsapp-mcp/
 │   ├── chat_actions.go         # /api/react, /api/typing
 │   ├── mark_read.go            # /api/mark-read: listed IDs, or the whole chat up to a timestamp
 │   ├── labels.go               # cached Business labels, chat associations, REST endpoints and startup sync
+│   ├── appstate_resync.go      # bounded app-state repair (full resync and phone recovery) on 409 verification failure
 │   ├── chat_archive.go         # /api/chat/archive: archive/unarchive anchored to the newest stored message
 │   ├── chat_delete.go          # /api/chat/delete: deleteChat patch on the shared anchor, then local rows and media up to it
 │   ├── block.go                # /api/block, /api/blocklist: UpdateBlocklist / GetBlocklist, user JIDs only

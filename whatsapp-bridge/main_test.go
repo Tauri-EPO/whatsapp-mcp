@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
@@ -666,6 +667,7 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 		StoreRoot:              storeRoot,
 		Client:                 client,
 		SendAppState:           client.SendAppState,
+		FetchAppState:          client.FetchAppState,
 		appStateGate:           make(chan struct{}, 1),
 		Store:                  ms,
 		Log:                    logger,
@@ -706,6 +708,11 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	b.autoDownloads = newMediaJobQueue(b.ctx, autoDownloadWorkers, autoDownloadQueue, b.runAutoDownload)
 	b.LabelResyncTimeout = actionDeadline
 	b.LabelResync = func(context.Context) error { return nil }
+	b.RequestAppStateRecovery = b.requestAppStateRecovery
+	b.ResetAppStateVersion = b.resetAppStateVersion
+	if client == nil || client.Store == nil || client.Store.AppState == nil {
+		b.ResetAppStateVersion = func(context.Context, appstate.WAPatchName) error { return nil }
+	}
 	b.Connect = func() error { return nil }
 	b.Connected = func() bool { return b.Client != nil && b.Client.IsConnected() }
 	b.Send = b.sendBackend()

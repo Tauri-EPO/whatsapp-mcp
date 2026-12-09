@@ -61,6 +61,7 @@ type Bridge struct {
 	// same proxy as other media. Nil means dial the photo directly.
 	profileMedia               *atomic.Pointer[http.Client]
 	forceReconnect             atomic.Bool
+	streamReplacedUntil        atomic.Int64
 	connectionEventsMu         sync.Mutex
 	connectionEvents           sync.WaitGroup
 	connectionEventsClosing    bool
@@ -83,6 +84,8 @@ type Bridge struct {
 	runtimeClient              atomic.Pointer[whatsmeow.Client]
 	clientFactory              runtimeClientFactory
 	clientGate                 sync.RWMutex
+	clientHandoffPending       atomic.Int32
+	clientCallbacks            clientCallbackGate
 	runtimePaired              atomic.Bool
 	runtimeDeviceID            atomic.Pointer[string]
 	sessionCleanup             sessionCleanupFunc
@@ -209,10 +212,17 @@ type Bridge struct {
 	labelSyncOnce      sync.Once
 	labelSyncWait      sync.WaitGroup
 	// SendAppState is the raw client call; sendAppState serializes writers.
-	SendAppState appStateSendFunc
-	ownRemovalMu sync.Mutex
-	ownRemovals  map[phoneRemovalKey]ownRemovalEntry
-	appStateGate chan struct{}
+	SendAppState            appStateSendFunc
+	FetchAppState           appStateFetchFunc
+	RequestAppStateRecovery appStateRecoveryRequestFunc
+	ResetAppStateVersion    appStateVersionResetFunc
+	AppStateRepairBudget    time.Duration
+	AppStateRecoveryTimeout time.Duration
+	AppStateRetryHeadroom   time.Duration
+	appStateRecovery        appStateRecoveryHub
+	ownRemovalMu            sync.Mutex
+	ownRemovals             map[phoneRemovalKey]ownRemovalEntry
+	appStateGate            chan struct{}
 	// IsOnWhatsApp asks WhatsApp which number a recipient is registered under
 	// (defaults to Client.IsOnWhatsApp); /api/send and /api/forward ask it for a number the LID
 	// map does not know, tests inject a fake.
@@ -418,6 +428,11 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	b.LabelResync = func(ctx context.Context) error {
 		return b.currentClient().FetchAppState(ctx, appstate.WAPatchRegular, true, false)
 	}
+	b.FetchAppState = func(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) error {
+		return b.currentClient().FetchAppState(ctx, name, fullSync, onlyIfNotSynced)
+	}
+	b.RequestAppStateRecovery = b.requestAppStateRecovery
+	b.ResetAppStateVersion = b.resetAppStateVersion
 	deploy.warnInvalidEntries(logger)
 	b.Policy = b.runtimeChatPolicy(deploy)
 	b.ctx, b.cancel = context.WithCancel(context.Background())

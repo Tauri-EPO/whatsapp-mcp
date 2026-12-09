@@ -146,11 +146,20 @@ func (p *operatorPairing) observe(generation uint64, evt whatsmeow.QRChannelItem
 	}
 }
 
+func (p *operatorPairing) markConnected() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.invalidateLocked("connected")
+}
+
 func (p *operatorPairing) connectionEvent(evt interface{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch v := evt.(type) {
 	case *events.Connected:
+		if p.connected != nil && !p.connected() {
+			return
+		}
 		p.invalidateLocked("connected")
 	case *events.PairSuccess:
 		p.invalidateLocked("paired")

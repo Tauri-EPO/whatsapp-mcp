@@ -137,6 +137,7 @@ func TestTemporaryBanSurvivesRestartAndWaitsBeforeDial(t *testing.T) {
 			if waits != 1 || dials != 1 || c.connects != 1 {
 				t.Fatalf("waits=%d dials=%d connects=%d", waits, dials, c.connects)
 			}
+			b.Connected = func() bool { return true }
 			b.handleEvent(&events.Connected{}, ch)
 			if p, _ := b.connectionSnapshot(); p != nil {
 				t.Fatal("successful connection did not clear problem")
@@ -261,6 +262,7 @@ func TestTransientProblemCannotEraseRestriction(t *testing.T) {
 func TestConcurrentConnectedDoesNotAbortLogoutOrFailure(t *testing.T) {
 	for _, event := range []any{&events.LoggedOut{Reason: 401}, &events.ConnectFailure{Reason: 503}} {
 		b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), testLogger())
+		b.Connected = func() bool { return true }
 		var exits, panics atomic.Int64
 		b.Exit = func(string, int) { exits.Add(1) }
 		const count = 10000
