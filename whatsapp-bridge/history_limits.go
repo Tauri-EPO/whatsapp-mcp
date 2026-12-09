@@ -169,5 +169,23 @@ func (b *Bridge) boundedHistory(data *waHistorySync.HistorySync, now time.Time) 
 			copyData.Conversations = append(copyData.Conversations, copyConversation)
 		}
 	}
+	if len(data.CallLogRecords) > 0 {
+		droppedCalls := 0
+		cutoffSec := max(cutoff, 0)
+		for _, rec := range data.CallLogRecords {
+			if rec == nil {
+				continue
+			}
+			if start, _ := callLogTimes(rec.GetStartTime(), rec.GetDuration()); !start.IsZero() && start.Unix() < cutoffSec {
+				droppedCalls++
+				continue
+			}
+			copyData.CallLogRecords = append(copyData.CallLogRecords, rec)
+		}
+		if droppedCalls > 0 {
+			b.metrics.historyDropped.Add(int64(droppedCalls))
+			b.Log.Infof("History age guard: dropped %d call-log records", droppedCalls)
+		}
+	}
 	return copyData
 }

@@ -77,6 +77,20 @@ const lidPollVoteWinsSQL = `excluded.voted_at > poll_votes.voted_at OR
  (excluded.voted_at = poll_votes.voted_at AND
  (excluded.selected_json IS NOT NULL OR poll_votes.selected_json IS NULL))`
 
+// A call_log row beats a live row. Within the same source, terminal outcomes
+// beat non-terminal ones, ended beats other terminal outcomes, and equal ranks
+// prefer a non-null or longer duration.
+const lidCallConflictWinsSQL = `(excluded.source='call_log' AND calls.source!='call_log')
+ OR (excluded.source=calls.source AND (
+  CASE excluded.result WHEN 'ended' THEN 3 WHEN 'missed' THEN 2 WHEN 'unanswered' THEN 2 WHEN 'rejected' THEN 2 WHEN 'failed' THEN 2 WHEN 'answered' THEN 1 ELSE 0 END
+  > CASE calls.result WHEN 'ended' THEN 3 WHEN 'missed' THEN 2 WHEN 'unanswered' THEN 2 WHEN 'rejected' THEN 2 WHEN 'failed' THEN 2 WHEN 'answered' THEN 1 ELSE 0 END
+  OR (
+   CASE excluded.result WHEN 'ended' THEN 3 WHEN 'missed' THEN 2 WHEN 'unanswered' THEN 2 WHEN 'rejected' THEN 2 WHEN 'failed' THEN 2 WHEN 'answered' THEN 1 ELSE 0 END
+   = CASE calls.result WHEN 'ended' THEN 3 WHEN 'missed' THEN 2 WHEN 'unanswered' THEN 2 WHEN 'rejected' THEN 2 WHEN 'failed' THEN 2 WHEN 'answered' THEN 1 ELSE 0 END
+   AND excluded.duration_sec IS NOT NULL AND (calls.duration_sec IS NULL OR excluded.duration_sec > calls.duration_sec)
+  )
+ ))`
+
 type lidDependentCounts struct{ polls, votes, calls, receipts, contacts int64 }
 
 func (c lidDependentCounts) log(logger waLog.Logger) bool {
@@ -136,12 +150,19 @@ func migrateLIDChatDependents(tx *sql.Tx, alias string) (lidDependentCounts, err
 		return counts, err
 	}
 	// from_jid keeps the received wire namespace; only chat_jid becomes canonical.
-	if _, err := tx.Exec(`INSERT INTO calls(call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason)
- SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason
+	if _, err := tx.Exec(`INSERT INTO calls(call_id,chat_jid,from_jid,timestamp,is_from_me,call_type,is_group,result,duration_sec,ended_at,reason,source)
+ SELECT c.call_id,m.phone_jid,c.from_jid,c.timestamp,c.is_from_me,c.call_type,c.is_group,c.result,c.duration_sec,c.ended_at,c.reason,c.source
  FROM tmp_lid_call_moves m JOIN calls c ON c.rowid=m.source_rowid WHERE true
- ON CONFLICT(call_id,chat_jid) DO UPDATE SET result=excluded.result,ended_at=excluded.ended_at,duration_sec=excluded.duration_sec,reason=excluded.reason
- WHERE CASE excluded.result WHEN 'in_progress' THEN 0 WHEN 'missed' THEN 1 ELSE 2 END
- > CASE calls.result WHEN 'in_progress' THEN 0 WHEN 'missed' THEN 1 ELSE 2 END;
+ ON CONFLICT(call_id,chat_jid) DO UPDATE SET
+  from_jid=CASE WHEN excluded.source='call_log' THEN COALESCE(NULLIF(excluded.from_jid,''),calls.from_jid) ELSE calls.from_jid END,
+  timestamp=CASE WHEN excluded.source='call_log' THEN COALESCE(excluded.timestamp,calls.timestamp) ELSE calls.timestamp END,
+  is_from_me=CASE WHEN excluded.source='call_log' THEN excluded.is_from_me ELSE calls.is_from_me END,
+  call_type=CASE WHEN excluded.source='call_log' THEN excluded.call_type ELSE calls.call_type END,
+  is_group=CASE WHEN excluded.source='call_log' THEN excluded.is_group ELSE calls.is_group END,
+  result=excluded.result,ended_at=excluded.ended_at,duration_sec=excluded.duration_sec,
+  reason=CASE WHEN excluded.source='call_log' THEN COALESCE(NULLIF(excluded.reason,''),calls.reason) ELSE excluded.reason END,
+  source=excluded.source
+ WHERE ` + lidCallConflictWinsSQL + `;
  DELETE FROM calls WHERE rowid IN (SELECT source_rowid FROM tmp_lid_call_moves);
  DROP TABLE tmp_lid_call_moves;
  INSERT INTO receipt_nonoriginals(chat_jid,message_id,expires_ms)

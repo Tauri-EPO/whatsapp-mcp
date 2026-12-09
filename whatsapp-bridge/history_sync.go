@@ -541,6 +541,12 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 		}
 	}
 
+	if !preserveExisting && !stopping() {
+		if records := historySync.Data.GetCallLogRecords(); len(records) > 0 {
+			b.storeHistoryCallLogRecords(ctx, records, retry)
+		}
+	}
+
 	// Ordinary rows from every conversation precede this payload's vote rows.
 	// Return to the SDK before retrying secrets that a later notification carries.
 	b.queueHistoryPollVotes(voteJobs)
