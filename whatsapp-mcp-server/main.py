@@ -82,7 +82,15 @@ from tool_policy import (
     parse_disabled_tools_hint,
     registered_tool_names,
 )
-from transcribe import TranscriptionError, confine_audio_path, transcribe_file, transcription_configured
+from transcribe import (
+    CHAT_CONTEXT_AFTER,
+    CHAT_CONTEXT_BEFORE,
+    TranscriptionError,
+    confine_audio_path,
+    extract_chat_glossary,
+    transcribe_file,
+    transcription_configured,
+)
 from transcribe import load_config as load_whisper_config
 from transcribe_worker import install_ingest_worker
 from triage import mark_handled as triage_mark_handled
@@ -112,6 +120,9 @@ from whatsapp import (
 )
 from whatsapp import (
     _read_bridge_token as whatsapp_read_bridge_token,
+)
+from whatsapp import (
+    _require_allowed as whatsapp_require_allowed,
 )
 from whatsapp import (
     archive_chat as whatsapp_archive_chat,
@@ -268,6 +279,9 @@ from whatsapp import (
 )
 from whatsapp import (
     set_profile_photo as whatsapp_set_profile_photo,
+)
+from whatsapp import (
+    transcription_context_messages as whatsapp_transcription_context_messages,
 )
 from whatsapp import (
     update_group as whatsapp_update_group,
@@ -3553,6 +3567,25 @@ def _audio_to_transcribe(chat_jid: str, message_id: str) -> str:
     return downloaded
 
 
+def _chat_context_prompt(chat_jid: str, message_id: str, config: Any) -> str | None:
+    """Bounded same-chat glossary for local whisper.cpp only; never for remote HTTP."""
+    if getattr(config, "provider", "whisper_cpp") != "whisper_cpp":
+        return None
+    try:
+        messages = whatsapp_transcription_context_messages(
+            chat_jid,
+            message_id,
+            before=CHAT_CONTEXT_BEFORE,
+            after=CHAT_CONTEXT_AFTER,
+        )
+    except ToolError as exc:
+        if exc.code in ("denied", "invalid_argument"):
+            raise
+        logging.getLogger("whatsapp_mcp").warning("transcribe_audio: could not load chat context: %s", exc)
+        return None
+    return extract_chat_glossary(messages) or None
+
+
 @mcp.tool(annotations=_writes("Transcribe audio", destructive=True, idempotent=False, open_world=True))
 @tool_errors
 @untrusted_content
@@ -3562,6 +3595,7 @@ def transcribe_audio(
     file_path: str = "",
     language: str = "",
     force: bool = False,
+    use_chat_context: bool = False,
 ) -> dict[str, Any]:
     """Transcribe a WhatsApp voice note (or any audio file) to text with local whisper.cpp (default) or the configured HTTP provider.
 
@@ -3588,6 +3622,16 @@ def transcribe_audio(
     survives purge_media, re-downloads and the same audio forwarded into other chats,
     and list_messages(include_transcripts=True) reads it back in bulk.
 
+    Set use_chat_context=True with chat_jid and message_id to pass a bounded glossary
+    of likely proper names and acronyms from nearby active text messages in the same
+    chat to local whisper.cpp (`WHISPER_URL` `prompt` form field or `WHISPER_BIN`
+    `--prompt`). It honours `WHATSAPP_ALLOWED_CHATS` and allowed phone/LID twins,
+    excludes revoked rows, phone-deleted rows, non-text media, reactions, poll votes
+    and generated transcripts, never sends chat context to remote `openai_compatible`
+    providers, and redacts the glossary from error messages. With `WHISPER_BIN`, the
+    glossary appears in local process arguments; on both local backends, a prompt may
+    bias transcription.
+
     Args:
         chat_jid: JID of the chat containing the message
         message_id: ID of the audio/voice message to transcribe
@@ -3595,12 +3639,17 @@ def transcribe_audio(
                    A file transcribed this way has no message row, so it is not cached.
         language: ISO-639-1 code; default WHISPER_LANGUAGE (pt) or WHATSAPP_TRANSCRIPTION_LANGUAGE (auto)
         force: Re-run whisper even when a transcript is stored, and replace it
+        use_chat_context: Pass a short same-chat glossary of likely proper names and acronyms to local
+                          whisper.cpp (`WHISPER_URL` or `WHISPER_BIN`). Requires chat_jid and message_id;
+                          ignored on remote `openai_compatible` providers.
 
     Returns:
         {"success", "text", "language", "backend", "file_path", "sha256", "cached" (answered
         from notes.db), "stored" (this run wrote the transcript)}. When the note is worth
         summarising, add your own annotate_media(sha256, "summary", ...) on top.
     """
+    if use_chat_context and (not chat_jid.strip() or not message_id.strip()):
+        raise ToolError("invalid_argument", "use_chat_context requires chat_jid and message_id")
     sha256: str | None = None
     if file_path:
         file_path = confine_audio_path(file_path)
@@ -3609,6 +3658,8 @@ def transcribe_audio(
         sha256 = stored_notes["sha256"]
         cached_text = stored_notes["notes"].get(TRANSCRIPT_KEY)
         if cached_text and not force and not file_path:
+            if use_chat_context:
+                whatsapp_require_allowed(chat_jid)
             try:
                 duration = float(stored_notes["notes"].get("duration_s", ""))
                 if not math.isfinite(duration) or duration < 0:
@@ -3632,11 +3683,18 @@ def transcribe_audio(
         if not message_id or not chat_jid:
             raise ToolError("invalid_argument", "Provide chat_jid and message_id, or file_path")
         file_path = _audio_to_transcribe(chat_jid, message_id)
+    elif use_chat_context:
+        whatsapp_require_allowed(chat_jid)
     try:
         import media_remote
 
+        config = load_whisper_config()
+        prompt = _chat_context_prompt(chat_jid, message_id, config) if use_chat_context else None
         with media_remote.local_file(file_path, 256 * 1024 * 1024, sha256, cache_only=not offers_download()) as local:
-            result = transcribe_file(local, language=language or None, config=load_whisper_config())
+            if prompt:
+                result = transcribe_file(local, language=language or None, config=config, prompt=prompt)
+            else:
+                result = transcribe_file(local, language=language or None, config=config)
     except FileNotFoundError as exc:
         raise ToolError("not_found", str(exc), file_path=file_path) from exc
     except TranscriptionError as exc:
