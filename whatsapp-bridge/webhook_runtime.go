@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -112,18 +113,21 @@ func receiverChatPolicy(list *[]string) (*chatPolicy, webhookChatFilter, error) 
 
 type runtimeWebhookState struct {
 	runtimeWebhookFilters
-	URL          string            `json:"url"`
-	Enabled      bool              `json:"enabled"`
-	Events       []string          `json:"events"`
-	HeaderPrefix string            `json:"header_prefix"`
-	Fingerprint  string            `json:"secret_fingerprint"`
-	AuthSet      bool              `json:"authorization_set"`
-	AllowedChats webhookChatFilter `json:"allowed_chats"`
-	Failures     int               `json:"consecutive_failures"`
-	LastSuccess  *time.Time        `json:"last_success"`
-	Reason       string            `json:"reason"`
-	Queued       int               `json:"queued"`
-	Dropped      uint64            `json:"dropped"`
+	URL               string            `json:"url"`
+	Enabled           bool              `json:"enabled"`
+	Events            []string          `json:"events"`
+	HeaderPrefix      string            `json:"header_prefix"`
+	Fingerprint       string            `json:"secret_fingerprint"`
+	AuthSet           bool              `json:"authorization_set"`
+	AllowedChats      webhookChatFilter `json:"allowed_chats"`
+	Failures          int               `json:"consecutive_failures"`
+	LastSuccess       *time.Time        `json:"last_success"`
+	FailingSince      *time.Time        `json:"failing_since"`
+	LastFailureAt     *time.Time        `json:"last_failure_at"`
+	LastFailureStatus *int              `json:"last_failure_status"`
+	Reason            string            `json:"reason"`
+	Queued            int               `json:"queued"`
+	Dropped           uint64            `json:"dropped"`
 }
 
 type runtimeWebhookEvent struct {
@@ -194,9 +198,15 @@ type runtimeWebhook struct {
 	ctx                           context.Context
 	options                       runtimeWebhookOptions
 	state                         runtimeWebhookState
+	authFailures                  int
 	generation                    *runtimeWebhookGeneration
 	lookup                        func(context.Context, string) ([]net.IPAddr, error)
 	dial                          func(context.Context, string, string) (net.Conn, error)
+	now                           func() time.Time
+	failureWindow                 time.Duration
+	authFailureLimit              int
+	maxRetryAfter                 time.Duration
+	wait                          func(context.Context, time.Duration) bool
 	backoff                       time.Duration
 	maxAge                        time.Duration
 	headerTimeout, requestTimeout time.Duration
@@ -218,9 +228,54 @@ type runtimeWebhook struct {
 func newRuntimeWebhook(ctx context.Context, options runtimeWebhookOptions) *runtimeWebhook {
 	d := &net.Dialer{Timeout: 3 * time.Second}
 	return &runtimeWebhook{ctx: ctx, options: options, lookup: net.DefaultResolver.LookupIPAddr, dial: d.DialContext,
+		now: time.Now, failureWindow: 24 * time.Hour, authFailureLimit: 5, maxRetryAfter: 60 * time.Second, wait: waitRuntimeWebhook,
 		backoff: time.Second, maxAge: 5 * time.Minute, headerTimeout: 5 * time.Second, requestTimeout: 10 * time.Second,
 		dialTimeout: 3 * time.Second, handshakeTimeout: 3 * time.Second, testTimeout: 12 * time.Second,
 		deliveryContext: context.WithDeadline, log: bridgeLog}
+}
+
+func waitRuntimeWebhook(ctx context.Context, delay time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (w *runtimeWebhook) currentTime() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
+}
+
+func (w *runtimeWebhook) waitFor(ctx context.Context, delay time.Duration) bool {
+	if w.wait != nil {
+		return w.wait(ctx, delay)
+	}
+	return waitRuntimeWebhook(ctx, delay)
+}
+
+func copyTimePtr(src *time.Time) *time.Time {
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
+}
+
+func copyIntPtr(src *int) *int {
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
 }
 
 func (w *runtimeWebhook) snapshot() runtimeWebhookState {
@@ -228,6 +283,10 @@ func (w *runtimeWebhook) snapshot() runtimeWebhookState {
 	defer w.mu.Unlock()
 	s := w.state
 	s.Events = append([]string{}, s.Events...)
+	s.LastSuccess = copyTimePtr(s.LastSuccess)
+	s.FailingSince = copyTimePtr(s.FailingSince)
+	s.LastFailureAt = copyTimePtr(s.LastFailureAt)
+	s.LastFailureStatus = copyIntPtr(s.LastFailureStatus)
 	if s.AllowedChats.Mode == "" {
 		s.AllowedChats = allChatsFilter // no receiver: nothing narrows
 	}
@@ -504,6 +563,7 @@ func (w *runtimeWebhook) configure(ctx context.Context, cfg runtimeWebhookConfig
 	sum := sha256.Sum256([]byte(cfg.Secret))
 	u.RawQuery, u.ForceQuery = "", false
 	w.state = runtimeWebhookState{runtimeWebhookFilters: filters, URL: u.String(), Enabled: true, Events: append([]string{}, cfg.Events...), HeaderPrefix: cfg.HeaderPrefix, Fingerprint: hex.EncodeToString(sum[:8]), AuthSet: cfg.Authorization != "", AllowedChats: chatFilter}
+	w.authFailures = 0
 	w.generation = g
 	if replay && w.lastConnection != nil {
 		w.enqueueLocked(g, runtimeWebhookEvent{Event: "connection.changed", connection: w.lastConnection})
@@ -526,6 +586,7 @@ func (w *runtimeWebhook) remove() {
 	}
 	w.generation = nil
 	w.state = runtimeWebhookState{}
+	w.authFailures = 0
 }
 
 func webhookDelivery(event runtimeWebhookEvent) (runtimeWebhookDelivery, error) {
@@ -646,10 +707,56 @@ func (w *runtimeWebhook) client(g *runtimeWebhookGeneration, u *url.URL) *http.C
 	return &http.Client{Transport: transport, Timeout: w.requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneration, d runtimeWebhookDelivery) (bool, string) {
+type webhookDeliveryResult struct {
+	ok            bool
+	reason        string
+	status        int
+	retryAfter    time.Duration
+	hasRetryAfter bool
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseRetryAfter parses an RFC 9110 Retry-After value (delay-seconds or HTTP-date).
+// Overflowing ASCII digit strings cap to maxDelay; past HTTP-dates clamp to 0 so
+// callers floor the wait at exponential backoff.
+func parseRetryAfter(raw string, now time.Time, maxDelay time.Duration) (time.Duration, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if isASCIIDigits(s) {
+		secs, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || secs > math.MaxInt64/int64(time.Second) {
+			return maxDelay, true
+		}
+		return time.Duration(secs) * time.Second, true
+	}
+	when, err := http.ParseTime(s)
+	if err != nil {
+		return 0, false
+	}
+	delay := when.Sub(now)
+	if delay < 0 {
+		return 0, true
+	}
+	return delay, true
+}
+
+func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneration, d runtimeWebhookDelivery) webhookDeliveryResult {
 	u, pinned, err := w.receiver(ctx, g.config.URL)
 	if err != nil {
-		return false, "receiver_refused"
+		return webhookDeliveryResult{reason: "receiver_refused"}
 	}
 	ctx = context.WithValue(ctx, runtimeWebhookAddresses{}, pinned)
 	// The URL authority is an internal transport key, never a user-selected
@@ -657,7 +764,7 @@ func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneratio
 	// preserve the receiver's verified TLS name, Host and request target separately.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://runtime-webhook.invalid/", bytes.NewReader(d.body))
 	if err != nil {
-		return false, "request_failed"
+		return webhookDeliveryResult{reason: "request_failed"}
 	}
 	req.Host = u.Host
 	req.URL.Path, req.URL.RawPath = u.Path, u.RawPath
@@ -677,55 +784,64 @@ func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneratio
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return false, "delivery_failed"
+		return webhookDeliveryResult{reason: "delivery_failed"}
 	}
 	// Bound discarded response bytes; reaching EOF permits connection reuse.
 	// The client's total timeout also bounds a receiver that stalls its body.
 	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, "http_" + strconv.Itoa(resp.StatusCode)
+		res := webhookDeliveryResult{
+			reason: "http_" + strconv.Itoa(resp.StatusCode),
+			status: resp.StatusCode,
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			res.retryAfter, res.hasRetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), w.currentTime(), w.maxRetryAfter)
+		}
+		return res
 	}
-	return true, ""
+	return webhookDeliveryResult{ok: true, status: resp.StatusCode}
 }
 
-func (w *runtimeWebhook) attempt(ctx context.Context, g *runtimeWebhookGeneration, d runtimeWebhookDelivery) (bool, string) {
+func (w *runtimeWebhook) attempt(ctx context.Context, g *runtimeWebhookGeneration, d runtimeWebhookDelivery) webhookDeliveryResult {
 	select {
 	case g.delivery <- struct{}{}:
 	case <-ctx.Done():
-		return false, "cancelled"
+		return webhookDeliveryResult{reason: "cancelled"}
 	case <-g.ctx.Done():
-		return false, "disabled"
+		return webhookDeliveryResult{reason: "disabled"}
 	}
 	defer func() { <-g.delivery }()
 	w.mu.Lock()
 	active := w.generation == g && w.state.Enabled
 	w.mu.Unlock()
 	if !active || g.ctx.Err() != nil {
-		return false, "disabled"
+		return webhookDeliveryResult{reason: "disabled"}
 	}
-	ok, reason := w.deliver(ctx, g, d)
+	res := w.deliver(ctx, g, d)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if ok {
+	if res.ok {
 		w.deliveries.Add(1)
 		// A received 2xx remains success after cancellation/reconfiguration,
 		// but an old generation must not change the new receiver's state.
 		if w.generation == g && !d.test {
-			now := time.Now().UTC()
+			now := w.currentTime().UTC()
 			w.state.LastSuccess = &now
 			w.state.Failures = 0
+			w.state.FailingSince = nil
 			w.state.Reason = ""
+			w.authFailures = 0
 		}
-		return true, ""
+		return webhookDeliveryResult{ok: true, status: res.status}
 	}
 	if w.generation != g || g.ctx.Err() != nil {
-		return false, "configuration_changed"
+		return webhookDeliveryResult{reason: "configuration_changed"}
 	}
 	if ctx.Err() != nil {
-		return false, "cancelled"
+		return webhookDeliveryResult{reason: "cancelled"}
 	}
-	return ok, reason
+	return res
 }
 
 func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
@@ -738,28 +854,31 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 			delivered := false
 			reason := "expired"
 			destinationFailure := ""
+			destinationStatus := 0
 			for attempt := range 5 {
 				if ctx.Err() != nil {
 					break
 				}
-				var ok bool
-				ok, reason = w.attempt(ctx, g, d)
-				if ok {
+				res := w.attempt(ctx, g, d)
+				reason = res.reason
+				if res.ok {
 					delivered = true
 					break
 				}
-				if reason != "cancelled" && reason != "disabled" && reason != "configuration_changed" {
-					destinationFailure = reason
-				}
-				status, _ := strconv.Atoi(strings.TrimPrefix(reason, "http_"))
-				if attempt == 4 || (status >= 300 && status < 500 && status != 408 && status != 429) {
+				if reason == "cancelled" || reason == "disabled" || reason == "configuration_changed" {
 					break
 				}
-				timer := time.NewTimer(min(w.backoff*time.Duration(1<<attempt), 30*time.Second))
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-				case <-timer.C:
+				destinationFailure = reason
+				destinationStatus = res.status
+				if attempt == 4 || (res.status >= 300 && res.status < 500 && res.status != http.StatusRequestTimeout && res.status != http.StatusTooManyRequests) {
+					break
+				}
+				delay := min(w.backoff<<attempt, 30*time.Second)
+				if res.status == http.StatusTooManyRequests && res.hasRetryAfter {
+					delay = max(delay, min(res.retryAfter, w.maxRetryAfter))
+				}
+				if !w.waitFor(ctx, delay) {
+					break
 				}
 			}
 			locallyCancelled := ctx.Err() != nil
@@ -777,9 +896,33 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 				w.dropLocked(reason, 1)
 				if active && destinationFailure != "" {
 					w.failures.Add(1)
+					now := w.currentTime().UTC()
 					w.state.Failures++
 					w.state.Reason = reason
-					if w.state.Failures >= w.options.FailureLimit {
+					if w.state.FailingSince == nil {
+						since := now
+						w.state.FailingSince = &since
+					}
+					failedAt := now
+					w.state.LastFailureAt = &failedAt
+					if destinationStatus != 0 {
+						status := destinationStatus
+						w.state.LastFailureStatus = &status
+					} else {
+						w.state.LastFailureStatus = nil
+					}
+					if destinationStatus == http.StatusUnauthorized || destinationStatus == http.StatusForbidden {
+						w.authFailures++
+					} else {
+						w.authFailures = 0
+					}
+					if w.authFailureLimit > 0 && w.authFailures >= w.authFailureLimit {
+						w.state.Enabled = false
+						w.state.Reason = "auth_rejected"
+						g.cancel()
+						w.log.Errorf("Runtime webhook automatically disabled after %d consecutive auth failures", w.authFailures)
+						w.drainLocked(g, "disabled")
+					} else if w.state.Failures >= w.options.FailureLimit && now.Sub(*w.state.FailingSince) >= w.failureWindow {
 						w.state.Enabled = false
 						g.cancel()
 						w.log.Errorf("Runtime webhook automatically disabled after %d failed events", w.state.Failures)
@@ -853,8 +996,8 @@ func (b *Bridge) handleRuntimeWebhookTest(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()
-	ok, reason := rw.attempt(ctx, g, d)
-	writeJSON(w, 200, map[string]any{"delivered": ok, "reason": safeWebhookReason(reason), "event_id": d.id})
+	res := rw.attempt(ctx, g, d)
+	writeJSON(w, 200, map[string]any{"delivered": res.ok, "reason": safeWebhookReason(res.reason), "event_id": d.id})
 }
 
 func (b *Bridge) queueRuntimeMessage(g *runtimeWebhookGeneration, event runtimeWebhookEvent) {

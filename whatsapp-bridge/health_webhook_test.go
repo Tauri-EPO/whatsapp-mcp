@@ -56,6 +56,7 @@ func TestHealthWebhookViewLifecycleAndAuth(t *testing.T) {
 	b, operator, destination, receipts, _ := runtimeWebhookFixture(t, &status)
 	runtime := b.RuntimeWebhook
 	runtime.options.FailureLimit = 1
+	runtime.failureWindow = 0
 	handler := b.runtimeRESTHandler(8080, "test-token-0123456789")
 	const path = "/hooks/private-token-abcd"
 	const query = "key=private-query"

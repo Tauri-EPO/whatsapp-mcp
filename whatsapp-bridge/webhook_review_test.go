@@ -134,7 +134,7 @@ func TestSlowWebhookTestDoesNotHoldClientGate(t *testing.T) {
 }
 
 func TestSafeWebhookReason(t *testing.T) {
-	for _, reason := range []string{"http_600", "http_999", "http_000", "delivery_failed", ""} {
+	for _, reason := range []string{"http_600", "http_999", "http_000", "delivery_failed", "auth_rejected", ""} {
 		if safeWebhookReason(reason) != reason {
 			t.Fatal("valid reason code changed")
 		}

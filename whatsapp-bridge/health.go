@@ -31,17 +31,20 @@ type webhookCompactStatus struct {
 
 type webhookStatusView struct {
 	runtimeWebhookFilters
-	Configured   bool              `json:"configured"`
-	Enabled      bool              `json:"enabled"`
-	Events       []string          `json:"events"`
-	AuthSet      bool              `json:"authorization_set"`
-	AllowedChats webhookChatFilter `json:"allowed_chats"`
-	URL          string            `json:"url"`
-	LastSuccess  *time.Time        `json:"last_success"`
-	Failures     int               `json:"consecutive_failures"`
-	Reason       string            `json:"reason"`
-	Queued       int               `json:"queued"`
-	Dropped      uint64            `json:"dropped"`
+	Configured        bool              `json:"configured"`
+	Enabled           bool              `json:"enabled"`
+	Events            []string          `json:"events"`
+	AuthSet           bool              `json:"authorization_set"`
+	AllowedChats      webhookChatFilter `json:"allowed_chats"`
+	URL               string            `json:"url"`
+	LastSuccess       *time.Time        `json:"last_success"`
+	FailingSince      *time.Time        `json:"failing_since"`
+	LastFailureAt     *time.Time        `json:"last_failure_at"`
+	LastFailureStatus *int              `json:"last_failure_status"`
+	Failures          int               `json:"consecutive_failures"`
+	Reason            string            `json:"reason"`
+	Queued            int               `json:"queued"`
+	Dropped           uint64            `json:"dropped"`
 }
 
 func (s webhookStatusView) compact() webhookCompactStatus {
@@ -59,7 +62,8 @@ func (b *Bridge) webhookStatus() webhookStatusView {
 	return webhookStatusView{
 		runtimeWebhookFilters: s.runtimeWebhookFilters, Events: s.Events, AuthSet: s.AuthSet, AllowedChats: s.AllowedChats,
 		Configured: true, Enabled: s.Enabled, URL: maskedWebhookURL(s.URL),
-		LastSuccess: s.LastSuccess, Failures: s.Failures, Reason: safeWebhookReason(s.Reason),
+		LastSuccess: s.LastSuccess, FailingSince: s.FailingSince, LastFailureAt: s.LastFailureAt, LastFailureStatus: s.LastFailureStatus,
+		Failures: s.Failures, Reason: safeWebhookReason(s.Reason),
 		Queued: s.Queued, Dropped: s.Dropped,
 	}
 }
@@ -83,7 +87,7 @@ func maskedWebhookURL(raw string) string {
 // private until explicitly supported by the agent-facing contract.
 func safeWebhookReason(reason string) string {
 	switch reason {
-	case "", "receiver_refused", "request_failed", "delivery_failed", "cancelled", "disabled", "configuration_changed", "expired", "payload_limit", "queue_full":
+	case "", "receiver_refused", "request_failed", "delivery_failed", "cancelled", "disabled", "configuration_changed", "expired", "payload_limit", "queue_full", "auth_rejected":
 		return reason
 	}
 	if len(reason) == 8 && strings.HasPrefix(reason, "http_") {

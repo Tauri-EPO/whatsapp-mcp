@@ -147,17 +147,30 @@ Message and connection delivery share one worker and one queue of 256 events,
 each at most 64 KiB (plus
 one in flight). Overflow and oversized events increment `dropped`. An admitted
 event has at most five attempts, with 1, 2, 4 and 8 second delays (backoff capped
-at 30 seconds), and is discarded after five minutes. Permanent 4xx responses
+at 30 seconds), and is discarded after five minutes. On HTTP 429, a valid RFC 9110
+`Retry-After` header (non-negative delay-seconds or HTTP-date) raises the delay up
+to 60 seconds, floored at the exponential backoff and still bounded by the
+five-minute age deadline; non-429 responses ignore `Retry-After`. Permanent 4xx responses
 (except 408 and 429) are not retried. Successful subscribed-event 2xx responses
-reset consecutive failures and record last success. A received 2xx remains a
+reset consecutive failures, `failing_since`, `reason` and the auth-failure streak,
+record `last_success`, and preserve `last_failure_at` and `last_failure_status` as
+last-failure history. A received 2xx remains a
 successful delivery after cancellation or configuration replacement; an old
 generation cannot change the new receiver's state. Failures count events that
 exhaust delivery, not individual attempts. Pure local cancellation and queue age
 expiration do not count against the receiver, but an event with a prior destination
-failure still counts when its age expires during backoff. The default failure limit is
-50 subscribed message, connection and storage events; `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT` accepts 1-100. At that
-limit the receiver disables itself and discards its queue. The private
-`GET /operator/v1/health` includes the safe `webhook` snapshot; PUT re-enables it.
+failure still counts when its age expires during backoff. General auto-disablement
+requires both at least `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT` (default 50,
+accepts 1-100) consecutive failed subscribed message, connection and storage events
+and at least 24 hours elapsed since `failing_since`. As an early cutoff, five
+consecutive HTTP 401/403 failures disable the receiver immediately with
+`reason: "auth_rejected"` regardless of the failure limit or 24-hour window (any
+2xx delivery or non-401/403 destination failure resets that auth streak). When
+disabled, the receiver discards its queue. Status views (`/operator/v1/webhook`,
+`/operator/v1/health`, and `/api/webhook`) always report `failing_since`,
+`last_failure_at` and `last_failure_status` (`null` when unset; non-HTTP failures
+clear `last_failure_status` to `null`); compact `/api/health` stays four fields.
+PUT re-enables the receiver and clears failure history.
 Configuration, secret and queue live in memory: a bridge restart requires another
 PUT and loses pending events. Delivery can be repeated, so receivers must deduplicate
 by event id; this bounded policy does not guarantee eventual receipt across restart,
@@ -372,7 +385,7 @@ Copy `.env.example` to `.env` and configure as needed. The bridge validates star
 | `WEBHOOK_ENABLED`      | `true` (compose: `false`)                | Set to `false` to disable outbound webhooks. A boolean (see below the table); anything else stops the bridge |
 | `WHATSAPP_WEBHOOK_RUNTIME` | `false` | Enable the private operator runtime webhook routes; independent of the legacy sender. See [Runtime message webhook](#runtime-message-webhook). |
 | `WHATSAPP_WEBHOOK_RUNTIME_ALLOW_PORTS` | `false` | Permit HTTPS receiver ports other than 443; all address restrictions still apply. |
-| `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT` | `50` | Disable the receiver after 1-100 consecutive failed subscribed message, connection or storage events; expiry after a destination failure still counts. Pure local cancellation/expiry and synthetic tests do not count. PUT re-enables it. |
+| `WHATSAPP_WEBHOOK_RUNTIME_FAILURE_LIMIT` | `50` | Minimum consecutive failed subscribed message, connection or storage events (1-100) required alongside a 24-hour continuous failure window before disabling the receiver; expiry after a destination failure still counts. Five consecutive HTTP 401/403 responses disable immediately with `reason: "auth_rejected"`. Pure local cancellation/expiry and synthetic tests do not count. PUT re-enables it. |
 | `FORWARD_SELF`         | `true` (compose: `false`)                | Forward messages sent by self. A boolean; anything else stops the bridge |
 | `WEBHOOK_FORWARD_STATUS` | `false`                                | Forward status updates (`status@broadcast`) to the webhook too. Off by default: the webhook carries conversations, not every contact's status posts. See [What the webhook receives](#what-the-webhook-receives). A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow `status@broadcast` or `*@broadcast`; this forwards every contact's status posts, not only listed contacts. |
 | `WEBHOOK_FORWARD_CHANNELS` | `false` | Forward channel posts (`@newsletter`) to the webhook too. Text, images and reactions require this opt-in; rows are stored either way. A boolean; anything else stops the bridge With `WHATSAPP_ALLOWED_CHATS` set, also allow the channel JID or `*@newsletter`. |

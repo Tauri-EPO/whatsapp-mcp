@@ -764,6 +764,7 @@ func TestRuntimeWebhookRetriesDisableHealthAndReenable(t *testing.T) {
 	status.Store(503)
 	b, server, destination, receipts, logger := runtimeWebhookFixture(t, &status)
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureWebhookHTTP(t, server, destination)
 	b.handleMessage(buildTextMessage(phonePN, phonePN, types.EmptyJID, types.EmptyJID, false, "retry text"))
 	first := receiveWebhook(t, receipts)
@@ -933,8 +934,8 @@ func TestRuntimeWebhookAuthorizationHeader(t *testing.T) {
 		b.RuntimeWebhook.mu.Lock()
 		g := b.RuntimeWebhook.generation
 		b.RuntimeWebhook.mu.Unlock()
-		if ok, reason := b.RuntimeWebhook.attempt(context.Background(), g, d); !ok {
-			t.Fatalf("attempt=%s", reason)
+		if res := b.RuntimeWebhook.attempt(context.Background(), g, d); !res.ok {
+			t.Fatalf("attempt=%s", res.reason)
 		}
 		return receiveWebhook(t, receipts)
 	}
@@ -1181,6 +1182,7 @@ func TestRuntimeWebhookFailureLimitConcurrentTestAndQueue(t *testing.T) {
 	status.Store(503)
 	b, server, destination, _, _ := runtimeWebhookFixture(t, &status)
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	// Compete with the queue consumer repeatedly; disabling must never hold state
 	// locked on a blocking receive while health/configuration are waiting.
 	for range 10 {
@@ -1369,7 +1371,7 @@ func TestRuntimeWebhookReviewCallerCancellation(t *testing.T) {
 			}
 			defer cancel()
 			done := make(chan string, 1)
-			go func() { _, reason := rw.attempt(ctx, g, d); done <- reason }()
+			go func() { res := rw.attempt(ctx, g, d); done <- res.reason }()
 			_ = receiveWebhook(t, receipts)
 			wantErr := context.Canceled
 			if deadline {
@@ -1477,6 +1479,7 @@ func TestRuntimeWebhookReviewDisableAndDropsObservable(t *testing.T) {
 	status.Store(503)
 	b, server, destination, _, logger := runtimeWebhookFixture(t, &status)
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureWebhookHTTP(t, server, destination+"/?token=fake-query-secret")
 	b.RuntimeWebhook.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	waitWebhookDrop(t, b.RuntimeWebhook)
@@ -1556,6 +1559,7 @@ func TestRuntimeWebhookReviewSyntheticEventIsIndependent(t *testing.T) {
 	status.Store(400)
 	b, server, destination, receipts, _ := runtimeWebhookFixture(t, &status)
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureWebhookHTTP(t, server, destination)
 	code, body := webhookOperatorRequest(t, server, "POST", "/operator/v1/webhook/test", "")
 	if code != 200 || !bytes.Contains(body, []byte(`"delivered":false`)) {
@@ -1654,6 +1658,7 @@ func TestRuntimeWebhookReviewQueueDeadlineDuringRequest(t *testing.T) {
 	created := controlledWebhookDeadlines(b.RuntimeWebhook)
 	// The injected context expires by hand after the request, not by maxAge.
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureWebhookHTTP(t, server, destination)
 	b.handleMessage(buildTextMessage(phonePN, phonePN, types.EmptyJID, types.EmptyJID, false, "queue deadline"))
 	_ = receiveWebhook(t, receipts)
@@ -1782,6 +1787,7 @@ func TestRuntimeWebhookReviewDisableCountsQueuedDrops(t *testing.T) {
 		w.WriteHeader(400)
 	})
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureWebhookHTTP(t, server, destination)
 	b.RuntimeWebhook.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
 	<-started
@@ -1868,6 +1874,7 @@ func TestRuntimeWebhookRound2FailureBeforeBackoffExpiry(t *testing.T) {
 	created := controlledWebhookDeadlines(rw)
 	rw.backoff = time.Hour // Expiry is triggered by hand after the failed attempt.
 	rw.options.FailureLimit = 2
+	rw.failureWindow = 0
 	configureWebhookHTTP(t, server, destination)
 	for n := uint64(1); n <= 2; n++ {
 		rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
@@ -2325,6 +2332,7 @@ func TestRuntimeStorageFailureLimitAndMetricsCoverLifecycle(t *testing.T) {
 	status.Store(400)
 	b, server, destination, receipts, _ := runtimeWebhookFixture(t, &status)
 	b.RuntimeWebhook.options.FailureLimit = 1
+	b.RuntimeWebhook.failureWindow = 0
 	configureConnectionWebhook(t, server, destination, map[string]any{"events": []string{"storage.warning"}})
 	b.observeMediaQuota(100, 80)
 	receiveWebhook(t, receipts)
