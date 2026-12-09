@@ -260,7 +260,7 @@ func (b *Bridge) startLabelSync() {
 					return nil
 				}
 				b.Log.Infof("Empty label cache: requesting one regular app-state snapshot")
-				err := fetch(ctx)
+				err := b.withSyncClientCallback(func() error { return fetch(ctx) })
 				if err == nil {
 					b.Log.Infof("Startup label sync completed")
 				}
