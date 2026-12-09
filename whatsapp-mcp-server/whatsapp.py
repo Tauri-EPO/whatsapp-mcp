@@ -4285,6 +4285,38 @@ def _matching_contact_chat_names(cur: sqlite3.Cursor, query: str) -> list[str]:
         return []
 
 
+_ARCHIVED_FILTER_SQL: dict[tuple[bool, bool, bool], str] = {
+    (True, False, False): "COALESCE(chats.archived, 0) = 1",
+    (True, True, False): (
+        "(COALESCE(chats.archived, 0) = 1"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+    ),
+    (True, False, True): (
+        "(COALESCE(chats.archived, 0) = 1"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (True, True, True): (
+        "((COALESCE(chats.archived, 0) = 1"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (False, False, False): "COALESCE(chats.archived, 0) = 0",
+    (False, True, False): (
+        "(COALESCE(chats.archived, 0) = 0"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+    ),
+    (False, False, True): (
+        "(COALESCE(chats.archived, 0) = 0"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (False, True, True): (
+        "((COALESCE(chats.archived, 0) = 0"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+}
+
+
 def _chat_filter(
     query: str | None,
     twins: ChatTwins = NO_CHAT_TWINS,
@@ -4306,7 +4338,6 @@ def _chat_filter(
             if archived:
                 clauses.append("0 = 1")
         else:
-            base = "COALESCE(chats.archived, 0) = 1" if archived else "COALESCE(chats.archived, 0) = 0"
             include, exclude = twins.archived_overrides(archived)
             if include or exclude:
                 # Stage twin archived overrides in a connection-local temp table
@@ -4320,22 +4351,7 @@ def _chat_filter(
                     "INSERT INTO temp.chat_archived_overrides VALUES (?, ?)",
                     [(jid, 1) for jid in include] + [(jid, 0) for jid in exclude],
                 )
-                expr = base
-                if include:
-                    expr = (
-                        "("
-                        + expr
-                        + " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
-                    )
-                if exclude:
-                    expr = (
-                        "("
-                        + expr
-                        + " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
-                    )
-                clauses.append(expr)
-            else:
-                clauses.append(base)
+            clauses.append(_ARCHIVED_FILTER_SQL[(archived, bool(include), bool(exclude))])
     if twins.active:
         clause, hidden = twins.hidden_clause("chats.jid")
         clauses.append(clause)
