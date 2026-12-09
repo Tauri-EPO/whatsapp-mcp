@@ -203,6 +203,10 @@ func (b *Bridge) bindRuntimeClient() {
 	b.SendAppState = func(ctx context.Context, patch appstate.PatchInfo) error {
 		return b.currentClient().SendAppState(ctx, patch)
 	}
+	b.FetchAppState = func(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) error {
+		return b.currentClient().FetchAppState(ctx, name, fullSync, onlyIfNotSynced)
+	}
+	b.RequestAppStateRecovery = b.requestAppStateRecovery
 	b.PollVoteDecrypt = func(ctx context.Context, evt *events.Message) ([][]byte, error) {
 		return whatsmeowPollVoteDecrypter(b.currentClient())(ctx, evt)
 	}

@@ -666,6 +666,7 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 		StoreRoot:              storeRoot,
 		Client:                 client,
 		SendAppState:           client.SendAppState,
+		FetchAppState:          client.FetchAppState,
 		appStateGate:           make(chan struct{}, 1),
 		Store:                  ms,
 		Log:                    logger,
@@ -706,6 +707,7 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 	b.autoDownloads = newMediaJobQueue(b.ctx, autoDownloadWorkers, autoDownloadQueue, b.runAutoDownload)
 	b.LabelResyncTimeout = actionDeadline
 	b.LabelResync = func(context.Context) error { return nil }
+	b.RequestAppStateRecovery = b.requestAppStateRecovery
 	b.Connect = func() error { return nil }
 	b.Connected = func() bool { return b.Client != nil && b.Client.IsConnected() }
 	b.Send = b.sendBackend()
