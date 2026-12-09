@@ -710,6 +710,8 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.recordChatMute(v)
 	case *events.MarkChatAsRead:
 		b.recordChatMarkRead(v)
+	case *events.Star:
+		b.recordStar(v)
 	case *events.Message:
 		// Process regular messages
 		b.handleMessage(v)

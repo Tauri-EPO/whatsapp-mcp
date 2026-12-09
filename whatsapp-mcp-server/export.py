@@ -171,6 +171,7 @@ def export_messages(
             with private_open(partial, "w", encoding="utf-8", newline="\n") as handle:
                 while rows := cur.fetchmany(EXPORT_BATCH):
                     messages = [whatsapp._row_to_message(row) for row in rows]
+                    whatsapp._annotate_starred(cur, messages)
                     notes = whatsapp.fetch_media_notes(messages)
                     identities = whatsapp.fetch_sender_identities(messages)
                     mentions = whatsapp.mention_directory_for(messages)

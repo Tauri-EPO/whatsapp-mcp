@@ -12,7 +12,7 @@ reason: "quota"` and a subsequent read streams without retaining a cache copy.
 Local paths keep their existing behavior. See
 [Media storage backends](CONFIGURATION.md#media-storage-backends).
 
-With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_poll`, `send_reaction`, `send_typing`, `archive_chat`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
+With `WHATSAPP_READ_ONLY=1` the mutating tools on this page — `send_message`, `send_file`, `send_audio_message`, `send_poll`, `send_reaction`, `send_typing`, `archive_chat`, `star_message`, `delete_chat`, `block_contact`, `label_chat`, `mark_messages_read`, `delete_message`, `delete_messages_for_me`, `edit_message`, `forward_message`, `create_group`, `manage_group_participants`, `update_group`, `get_group_invite_link`, `reset_group_invite_link`, `leave_group`, `purge_media`, `request_history`, `test_webhook`, `set_profile_photo`, `remove_profile_photo`, `set_about`, `set_display_name` — are not offered at all: they are omitted from `tools/list`, refused with `denied` if called anyway, and the bridge answers `403` on the matching endpoints. Everything else keeps working, including `read_media`, `download_media`, `transcribe_audio` and the media notes. See [Read-only mode](CONFIGURATION.md#read-only-mode-recommended-for-a-personal-assistant).
 
 `WHATSAPP_ALLOW_TOOLS` / `WHATSAPP_DENY_TOOLS` cut the same way by name: the allow-list is exhaustive (only what it names is offered), the deny-list wins over it, and read-only wins over both. The names to use are the tool names on this page. Both variables go to both processes: the bridge maps the names to the endpoints those tools call and answers `403` on the rest. See [Per-tool allow/deny](CONFIGURATION.md#per-tool-allowdeny).
 
@@ -49,7 +49,7 @@ Rules worth knowing:
 
 - **`count_only` is a count, not a page.** Combining it with `fields`, `cursor` or `page` is refused with `invalid_argument` (they describe rows that are not returned); `limit`, `omit_nulls` and `max_content_chars` are simply ignored. `list_unread` returns `{"count": N, "chats_with_unread": N}` and counts *every* matching chat, not just `limit_chats` of them. The single-row tools `get_chat` and `get_message_context` have no `count_only` — there is nothing to count — and passing it is refused as an [unknown argument](#unknown-arguments).
 - **`content_truncated` survives a projection** that did not ask for it. Shortened text is never passed off as complete.
-- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_jids`, `mentioned_names`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, `archived`, `muted`, `muted_until`, `marked_unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, plus `mentions_me` and `mentions_owner` on `list_unanswered`, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
+- **The valid `fields` names are the keys the rows actually carry.** For messages: `id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_jids`, `mentioned_names`, `content_display`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `starred`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, plus `notes`, `transcript`, `content_truncated`, `original_content_truncated`, `content_display_truncated`, `matched_original` when present. `is_context` is valid only for `list_messages`; the other message tools refuse it. Selecting `fields=["is_context"]` returns `true` for neighbours and `false` for page hits (the usual `omit_nulls=true` rule may drop `false`). `list_chats`, `get_chat` and `list_unanswered` return chat rows, so their names are the chat ones: `jid`, `name`, `push_name`, `name_source`, `is_group`, `last_message_time`, `last_message`, `last_sender`, `last_is_from_me`, `last_read_time`, `has_messages`, `unread`, `archived`, `muted`, `muted_until`, `marked_unread`, plus `last_inbound_time` and `age_hours` on `list_unanswered` only, plus `mentions_me` and `mentions_owner` on `list_unanswered`, and `is_status` on `list_chats` / `get_chat` only — those are refused on the other tool rather than accepted and then dropped.
 - **The long text `max_content_chars` cuts is the row's own.** `content`, `original_content` and `content_display` on message rows (the latter two set `original_content_truncated` and `content_display_truncated`), `last_message` on the chat rows of `list_chats` / `get_chat`; the flag is `content_truncated` for `content` and `last_message`. `list_unanswered` has no `max_content_chars` — use `include_last_message=false` to drop the text.
 
 ## Unknown arguments
@@ -892,6 +892,7 @@ earlier window or look up the message ID to read the recovered row.
 - `media_type` (optional): `image`, `video`, `audio`, `document`, `sticker` (implies `has_media=true`), or `location` (no file, compatible with `has_media=false`). Conflicting combinations are refused
 - `exclude_groups` (optional, default `false`): `true` keeps [direct conversations](#direct-conversations) only — `@s.whatsapp.net` and `@lid` — dropping `@g.us` groups, `@broadcast` lists, `@newsletter` channels and `@bot` chats
 - `mentions_me` (optional, default `false`): `true` keeps only the messages that **mentioned you** — see [Mentions of you](#mentions-of-you)
+- `starred_only` (optional, default `false`): `true` keeps only messages currently starred on the phone or via [`star_message`](#star_message). Combines with `count_only`, `query`, pagination and chat filters; older archives without `starred_messages` return an empty page / count `0`. Every message row (across `list_messages`, `get_message_context`, `get_last_interaction`, `list_unread` and `export_messages`) also carries `starred` (boolean; `omit_nulls` drops `false`). Stars sync from WhatsApp's `regular_high` app-state collection, including a one-time startup full backfill so pre-existing stars arrive without re-pairing; stars for messages not yet stored locally appear once those messages sync.
 - `include_transcripts` (optional, default `false`): `true` copies the stored transcript of each voice note onto its row as `transcript`. It comes from the same batched `notes.db` lookup the rows already do, costs no extra query and **never** transcribes: audio never passed to `transcribe_audio` simply has none. `media_type="audio", include_transcripts=true` reads a conversation held by voice
 - `fields`, `omit_nulls`, `max_content_chars`, `count_only`: shape the response instead of returning every key of every row — see [Compact reads](#compact-reads). Start a bulk read with `count_only=true`
 
@@ -1153,7 +1154,7 @@ and flat memory.
 - `chat_jid` / `exclude_chat_jid` (optional): one conversation or a list of them — see [Chat filters](#chat-filters)
 - `out_path` (optional): file name, or relative path, **inside the export directory**. Default `messages-<chat>-<timestamp>.ndjson`, or `messages-all-<timestamp>.ndjson` for anything but a single chat. An existing file is overwritten
 - `format` (optional, default `"ndjson"`): one JSON object per line, UTF-8, oldest first. The only format today
-- `fields` (optional): subset of the message keys to write (`id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_names`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, `notes`). Default: all of them
+- `fields` (optional): subset of the message keys to write (`id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_names`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `starred`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, `notes`). Default: all of them
 - `sender_jid`, `from_me`, `has_media`, `media_type`, `exclude_groups`, `include_deleted`: the same predicates as `list_messages`
 
 **Returns:**
@@ -1422,6 +1423,31 @@ Hidden and refused in read-only mode.
 The LID index spelling was observed on two paired accounts (six and four direct
 chat settings, counts only). End-to-end archive on a paired phone and message
 range key matching, including group participant spelling, remain unverified.
+
+### `star_message`
+
+Star a stored WhatsApp message on the phone and linked devices, or unstar it
+with `starred=false`. **Parameters:** `chat_jid` (full direct-chat or group JID
+from `list_messages`), `message_id` (ID of the stored message), `starred`
+(optional, default `true`). Requires a connected bridge and a locally stored
+message so the bridge knows its sender and direction.
+
+A missing message returns `not_found`. Reaction and poll-vote pointer rows, or
+group messages with no usable sender, return `invalid_argument` (HTTP 422);
+status, broadcast and newsletter targets return `invalid_argument`. For another
+member's message in a group, the bridge resolves the participant slot from the
+live group roster (matching the group's addressing mode), falling back to the
+cached `group_members` table, stored `sender_server` and the LID map.
+
+Returns `{"success": true, "sent": true, "confirmed": false, "chat_jid": "...", "message_id": "...", "starred": true}`:
+`starred` is the requested state, **not confirmation from the phone**. Error
+and confirmation-warning semantics follow `archive_chat`: HTTP 408 means nothing
+was sent (safe to retry), HTTP 503 means definitely not applied (safe to retry
+after resolving the error), HTTP 502 means unknown outcome (inspect the phone
+before retrying), and a 200 with `warning` means WhatsApp accepted the patch
+while the confirmation fetch failed. Accepted mutations update `starred_messages`
+locally with the patch timestamp so immediate reads reflect the change without
+waiting for the async echo. Hidden and refused in read-only mode.
 
 ### `delete_chat`
 
