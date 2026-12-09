@@ -580,18 +580,19 @@ func TestHandleStarMessageDMAndGroup(t *testing.T) {
 
 	t.Run("group messages resolve participant slot", func(t *testing.T) {
 		for _, tc := range []struct {
-			name        string
-			sender      string
-			server      string
-			fromMe      bool
-			groupInfo   *types.GroupInfo
-			groupErr    error
-			seedMember  *groupMemberRow
-			lidByPN     map[types.JID]types.JID
-			pnByLID     map[types.JID]types.JID
-			wantSlot    string
-			wantStatus  int
-			skipInfoChk bool
+			name               string
+			sender             string
+			server             string
+			fromMe             bool
+			groupInfo          *types.GroupInfo
+			groupErr           error
+			seedMember         *groupMemberRow
+			lidByPN            map[types.JID]types.JID
+			resolveOnlyLIDByPN map[types.JID]types.JID
+			pnByLID            map[types.JID]types.JID
+			wantSlot           string
+			wantStatus         int
+			skipInfoChk        bool
 		}{
 			{
 				name:        "own message uses 0 and skips GetGroupInfo",
@@ -658,21 +659,158 @@ func TestHandleStarMessageDMAndGroup(t *testing.T) {
 				wantStatus: 200,
 			},
 			{
-				name:   "departed unmapped member in LID group uses LID server",
+				name:   "departed unmapped member in LID group rejected without proved LID",
 				sender: "100000000000002",
 				server: "",
 				groupInfo: &types.GroupInfo{
 					JID:            groupJID,
 					AddressingMode: types.AddressingModeLID,
 				},
-				wantSlot:   "100000000000002@lid",
-				wantStatus: 200,
+				wantStatus: 422,
 			},
 			{
 				name:       "missing sender in group is rejected with 422",
 				sender:     "",
 				server:     "",
 				wantStatus: 422,
+			},
+			{
+				name:       "non-user server in sender_server rejected with 422",
+				sender:     "120363000000000001",
+				server:     "newsletter",
+				wantStatus: 422,
+			},
+			{
+				name:       "broadcast server in sender_server rejected with 422",
+				sender:     "5511999999999",
+				server:     "broadcast",
+				wantStatus: 422,
+			},
+			{
+				name:       "bot server in sender_server rejected with 422",
+				sender:     "100000000000001",
+				server:     "bot",
+				wantStatus: 422,
+			},
+			{
+				name:       "group server in sender_server rejected with 422",
+				sender:     "120363000000000002",
+				server:     types.GroupServer,
+				wantStatus: 422,
+			},
+			{
+				name:       "non-user server embedded in sender rejected with 422",
+				sender:     "120363000000000001@newsletter",
+				server:     "",
+				wantStatus: 422,
+			},
+			{
+				name:       "non-numeric legacy sender rejected with 422",
+				sender:     "system",
+				server:     "",
+				wantStatus: 422,
+			},
+			{
+				name:       "non-numeric user with phone server rejected with 422",
+				sender:     "system@s.whatsapp.net",
+				server:     "",
+				wantStatus: 422,
+			},
+			{
+				name:   "PN group partial group_members row falls through to lookupAlt for PN",
+				sender: "100000000000001",
+				server: types.HiddenUserServer,
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModePN,
+				},
+				seedMember: &groupMemberRow{User: "100000000000001", Phone: "", LID: "100000000000001"},
+				pnByLID:    map[types.JID]types.JID{lidJID: pnJID},
+				wantSlot:   starTestChat,
+				wantStatus: 200,
+			},
+			{
+				name:   "PN group legacy empty sender_server does not upgrade phone to LID",
+				sender: "5511999999999",
+				server: "",
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModePN,
+				},
+				lidByPN:    map[types.JID]types.JID{pnJID: lidJID},
+				wantSlot:   starTestChat,
+				wantStatus: 200,
+			},
+			{
+				name:   "LID group legacy empty sender_server resolves via server when lookupAlt misses",
+				sender: "5511999999999",
+				server: "",
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModeLID,
+				},
+				resolveOnlyLIDByPN: map[types.JID]types.JID{pnJID: lidJID},
+				wantSlot:           starTestLID,
+				wantStatus:         200,
+			},
+			{
+				name:   "LID group peer stored under BR 8-digit matches live BR 9-digit participant",
+				sender: "551188887777",
+				server: types.DefaultUserServer,
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModeLID,
+					Participants: []types.GroupParticipant{
+						{
+							JID:         types.NewJID("100000000000003", types.HiddenUserServer),
+							LID:         types.NewJID("100000000000003", types.HiddenUserServer),
+							PhoneNumber: types.NewJID("5511988887777", types.DefaultUserServer),
+						},
+					},
+				},
+				wantSlot:   "100000000000003@lid",
+				wantStatus: 200,
+			},
+			{
+				name:   "PN group peer stored under BR 8-digit matches live BR 9-digit participant",
+				sender: "551188887777",
+				server: types.DefaultUserServer,
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModePN,
+					Participants: []types.GroupParticipant{
+						{
+							JID:         types.NewJID("5511988887777", types.DefaultUserServer),
+							LID:         types.NewJID("100000000000003", types.HiddenUserServer),
+							PhoneNumber: types.NewJID("5511988887777", types.DefaultUserServer),
+						},
+					},
+				},
+				wantSlot:   "5511988887777@s.whatsapp.net",
+				wantStatus: 200,
+			},
+			{
+				name:       "departed member stored under BR 8-digit matches group_members BR 9-digit row",
+				sender:     "551188887777",
+				server:     types.DefaultUserServer,
+				groupErr:   errors.New("not-authorized"),
+				seedMember: &groupMemberRow{User: "5511988887777", Phone: "5511988887777", LID: "100000000000003"},
+				wantSlot:   "100000000000003@lid",
+				wantStatus: 200,
+			},
+			{
+				name:   "LID group departed member stored under BR 8-digit resolves via BR 9-digit server lookup",
+				sender: "551188887777",
+				server: "",
+				groupInfo: &types.GroupInfo{
+					JID:            groupJID,
+					AddressingMode: types.AddressingModeLID,
+				},
+				resolveOnlyLIDByPN: map[types.JID]types.JID{
+					types.NewJID("5511988887777", types.DefaultUserServer): types.NewJID("100000000000003", types.HiddenUserServer),
+				},
+				wantSlot:   "100000000000003@lid",
+				wantStatus: 200,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -702,6 +840,9 @@ func TestHandleStarMessageDMAndGroup(t *testing.T) {
 								return types.EmptyJID, err
 							}
 							if lid, ok := tc.lidByPN[jid]; ok {
+								return lid, nil
+							}
+							if lid, ok := tc.resolveOnlyLIDByPN[jid]; ok {
 								return lid, nil
 							}
 							return jid, nil
@@ -919,4 +1060,503 @@ func TestStarMessageMuxGuards(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleStarMessageClockSkewAndSameMsToggle(t *testing.T) {
+	lidJID, _ := types.ParseJID(starTestLID)
+	pnJID, _ := types.ParseJID(starTestChat)
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("phone-ahead clock skew advances patch timestamp and accepts echo", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-SKEW",
+			ChatJID:   starTestChat,
+			Sender:    starTestChat,
+			Content:   "skewed",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		phoneAheadTS := fixedNow.Add(2 * time.Second).UnixMilli()
+		if err := store.SetMessageStarred(starTestChat, "M-SKEW", true, phoneAheadTS); err != nil {
+			t.Fatal(err)
+		}
+
+		client := newTestClient(&mockLIDStore{
+			pnByLID: map[types.JID]types.JID{lidJID: pnJID},
+			lidByPN: map[types.JID]types.JID{pnJID: lidJID},
+		})
+		b := testBridge(t, client, store, testLogger())
+
+		var gotPatch appstate.PatchInfo
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve:   func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) },
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					gotPatch = patch
+					return nil
+				},
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		rec := httptest.NewRecorder()
+		handleStarMessage(deps)(rec, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+starTestChat+`","message_id":"M-SKEW","starred":false}`),
+		))
+		if rec.Code != 200 {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		wantTS := phoneAheadTS + 1
+		if gotPatch.Timestamp.UnixMilli() != wantTS {
+			t.Fatalf("patch timestamp=%d, want %d", gotPatch.Timestamp.UnixMilli(), wantTS)
+		}
+		starred, updatedAt, found, err := store.GetMessageStarred(starTestChat, "M-SKEW")
+		if err != nil || !found || starred || updatedAt != wantTS {
+			t.Fatalf("local after unstar: starred=%v updatedAt=%d found=%v err=%v", starred, updatedAt, found, err)
+		}
+
+		// Simulate re-starring immediately while phone clock is still ahead of fixedNow,
+		// then verify the async WhatsApp echo carries the advanced timestamp cleanly.
+		rec2 := httptest.NewRecorder()
+		handleStarMessage(deps)(rec2, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+starTestChat+`","message_id":"M-SKEW","starred":true}`),
+		))
+		if rec2.Code != 200 {
+			t.Fatalf("re-star status=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+		if gotPatch.Timestamp.UnixMilli() != wantTS+1 {
+			t.Fatalf("re-star patch timestamp=%d, want %d", gotPatch.Timestamp.UnixMilli(), wantTS+1)
+		}
+		b.handleEvent(&events.Star{
+			ChatJID:   lidJID,
+			MessageID: "M-SKEW",
+			Timestamp: gotPatch.Timestamp,
+			Action:    &waSyncAction.StarAction{Starred: proto.Bool(true)},
+		}, nil)
+		starred, updatedAt, found, err = store.GetMessageStarred(starTestChat, "M-SKEW")
+		if err != nil || !found || !starred || updatedAt != wantTS+1 {
+			t.Fatalf("after echo: starred=%v updatedAt=%d found=%v err=%v", starred, updatedAt, found, err)
+		}
+	})
+
+	t.Run("same-millisecond toggles advance monotonically", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-TOGGLE",
+			ChatJID:   starTestChat,
+			Sender:    starTestChat,
+			Content:   "toggle",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var seenTS []int64
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve:   func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) },
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					seenTS = append(seenTS, patch.Timestamp.UnixMilli())
+					return nil
+				},
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		for i, want := range []bool{true, false, true} {
+			flag := "false"
+			if want {
+				flag = "true"
+			}
+			rec := httptest.NewRecorder()
+			handleStarMessage(deps)(rec, httptest.NewRequest(
+				http.MethodPost, "/api/star",
+				strings.NewReader(`{"chat_jid":"`+starTestChat+`","message_id":"M-TOGGLE","starred":`+flag+`}`),
+			))
+			if rec.Code != 200 {
+				t.Fatalf("toggle %d status=%d body=%s", i, rec.Code, rec.Body.String())
+			}
+			starred, updatedAt, found, err := store.GetMessageStarred(starTestChat, "M-TOGGLE")
+			wantTS := fixedNow.UnixMilli() + int64(i)
+			if err != nil || !found || starred != want || updatedAt != wantTS {
+				t.Fatalf("toggle %d: starred=%v updatedAt=%d found=%v err=%v (want starred=%v ts=%d)",
+					i, starred, updatedAt, found, err, want, wantTS)
+			}
+		}
+		wantSeq := []int64{fixedNow.UnixMilli(), fixedNow.UnixMilli() + 1, fixedNow.UnixMilli() + 2}
+		if !slices.Equal(seenTS, wantSeq) {
+			t.Fatalf("patch timestamps=%v, want %v", seenTS, wantSeq)
+		}
+	})
+
+	t.Run("phone-ahead timestamp on LID twin advances phone write", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-TWIN-SKEW",
+			ChatJID:   starTestChat,
+			Sender:    starTestChat,
+			Content:   "twin skew",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		twinAheadTS := fixedNow.Add(5 * time.Second).UnixMilli()
+		if err := store.SetMessageStarred(starTestLID, "M-TWIN-SKEW", true, twinAheadTS); err != nil {
+			t.Fatal(err)
+		}
+		var gotPatch appstate.PatchInfo
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve: func(_ context.Context, raw string) (types.JID, error) {
+					if raw == starTestChat {
+						return lidJID, nil
+					}
+					return types.ParseJID(raw)
+				},
+				twin: func(_ context.Context, jid types.JID) (types.JID, error) {
+					if jid == lidJID {
+						return pnJID, nil
+					}
+					return types.EmptyJID, nil
+				},
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					gotPatch = patch
+					return nil
+				},
+			},
+			canonical: func(_ context.Context, jid types.JID) types.JID {
+				if jid == lidJID {
+					return pnJID
+				}
+				return jid
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		rec := httptest.NewRecorder()
+		handleStarMessage(deps)(rec, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+starTestChat+`","message_id":"M-TWIN-SKEW","starred":false}`),
+		))
+		if rec.Code != 200 {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		wantTS := twinAheadTS + 1
+		if gotPatch.Timestamp.UnixMilli() != wantTS {
+			t.Fatalf("patch timestamp=%d, want %d", gotPatch.Timestamp.UnixMilli(), wantTS)
+		}
+		starred, updatedAt, found, err := store.GetMessageStarred(starTestChat, "M-TWIN-SKEW")
+		if err != nil || !found || starred || updatedAt != wantTS {
+			t.Fatalf("local canonical star=%v ts=%d found=%v err=%v", starred, updatedAt, found, err)
+		}
+	})
+}
+
+func TestHandleStarMessageBRAndLIDTwins(t *testing.T) {
+	br9 := "5511988887777@s.whatsapp.net"
+	br8 := "551188887777@s.whatsapp.net"
+	brLID := "100000000000003@lid"
+	br9JID, _ := types.ParseJID(br9)
+	br8JID, _ := types.ParseJID(br8)
+	brLIDJID, _ := types.ParseJID(brLID)
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("requested by LID mapped to BR 9-digit finds message stored under BR 8-digit", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, br8)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-LID-BR8",
+			ChatJID:   br8,
+			Sender:    br8,
+			Content:   "oi",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var gotIndex []string
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve:   func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) },
+				twin: func(_ context.Context, jid types.JID) (types.JID, error) {
+					if jid == brLIDJID {
+						return br9JID, nil
+					}
+					return types.EmptyJID, nil
+				},
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					gotIndex = patch.Mutations[0].Index
+					return nil
+				},
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		rec := httptest.NewRecorder()
+		handleStarMessage(deps)(rec, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+brLID+`","message_id":"M-LID-BR8","starred":true}`),
+		))
+		if rec.Code != 200 {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(gotIndex) < 2 || gotIndex[1] != brLID {
+			t.Fatalf("expected wire target %s, got index=%v", brLID, gotIndex)
+		}
+	})
+
+	t.Run("requested by BR 9-digit finds message stored under LID mapped to BR 8-digit", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, brLID)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-BR9-LID",
+			ChatJID:   brLID,
+			Sender:    brLID,
+			Content:   "oi",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var gotIndex []string
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve:   func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) },
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					gotIndex = patch.Mutations[0].Index
+					return nil
+				},
+			},
+			lookupAlt: func(_ context.Context, jid types.JID) (types.JID, error) {
+				if jid == br8JID {
+					return brLIDJID, nil
+				}
+				return types.EmptyJID, nil
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		rec := httptest.NewRecorder()
+		handleStarMessage(deps)(rec, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+br9+`","message_id":"M-BR9-LID","starred":true}`),
+		))
+		if rec.Code != 200 {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(gotIndex) < 2 || gotIndex[1] != brLID {
+			t.Fatalf("expected wire target %s, got index=%v", brLID, gotIndex)
+		}
+	})
+
+	t.Run("requested and stored under BR 9-digit still targets LID mapped to BR 8-digit", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, br9)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-BR9-OWN",
+			ChatJID:   br9,
+			Sender:    br9,
+			Content:   "oi",
+			Timestamp: fixedNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var gotIndex []string
+		deps := starDeps{
+			archiveDeps: archiveDeps{
+				store:     store,
+				policy:    chatPolicy{},
+				connected: func() bool { return true },
+				resolve:   func(_ context.Context, raw string) (types.JID, error) { return types.ParseJID(raw) },
+				send: func(_ context.Context, patch appstate.PatchInfo) error {
+					gotIndex = patch.Mutations[0].Index
+					return nil
+				},
+			},
+			lookupAlt: func(_ context.Context, jid types.JID) (types.JID, error) {
+				if jid == br8JID {
+					return brLIDJID, nil
+				}
+				return types.EmptyJID, nil
+			},
+			now: func() time.Time { return fixedNow },
+			log: testLogger(),
+		}
+		rec := httptest.NewRecorder()
+		handleStarMessage(deps)(rec, httptest.NewRequest(
+			http.MethodPost, "/api/star",
+			strings.NewReader(`{"chat_jid":"`+br9+`","message_id":"M-BR9-OWN","starred":true}`),
+		))
+		if rec.Code != 200 {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(gotIndex) < 2 || gotIndex[1] != brLID {
+			t.Fatalf("expected wire target %s, got index=%v", brLID, gotIndex)
+		}
+	})
+}
+
+func TestStarredMessagesDeleteCleanup(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	t3 := t1.Add(2 * time.Minute)
+
+	t.Run("deleteChatRows cleans deleted stars and keeps newer and failed-media stars", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat, starTestLID, starTestOther)
+		for _, m := range []storedMessage{
+			{ID: "OLD-TEXT", ChatJID: starTestChat, Sender: starTestChat, Content: "old", Timestamp: t1},
+			{ID: "OLD-MEDIA-GONE", ChatJID: starTestChat, Sender: starTestChat, Content: "img", Timestamp: t1, MediaType: "image"},
+			{ID: "OLD-MEDIA-KEPT", ChatJID: starTestChat, Sender: starTestChat, Content: "img2", Timestamp: t1, MediaType: "image"},
+			{ID: "NEW-TEXT", ChatJID: starTestChat, Sender: starTestChat, Content: "new", Timestamp: t3},
+			{ID: "OTHER-CHAT", ChatJID: starTestOther, Sender: starTestOther, Content: "other", Timestamp: t1},
+		} {
+			if err := store.StoreMessage(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, row := range []struct {
+			chat, id string
+			starred  bool
+		}{
+			{starTestChat, "OLD-TEXT", true},
+			{starTestLID, "OLD-TEXT", true},
+			{starTestChat, "OLD-MEDIA-GONE", true},
+			{starTestChat, "OLD-MEDIA-KEPT", true},
+			{starTestChat, "NEW-TEXT", true},
+			{starTestLID, "NEW-TEXT", false},
+			{starTestOther, "OTHER-CHAT", true},
+		} {
+			if err := store.SetMessageStarred(row.chat, row.id, row.starred, 1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Delete up to t2, with only OLD-MEDIA-GONE's media successfully removed.
+		if _, err := store.deleteChatRows(
+			context.Background(),
+			[]string{starTestChat, starTestLID},
+			t2,
+			[]mediaRow{{ID: "OLD-MEDIA-GONE", ChatJID: starTestChat}},
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		checkFound := func(chat, id string, wantFound bool) {
+			t.Helper()
+			_, _, found, err := store.GetMessageStarred(chat, id)
+			if err != nil {
+				t.Fatalf("%s/%s: %v", chat, id, err)
+			}
+			if found != wantFound {
+				t.Errorf("%s/%s: found=%v, want %v", chat, id, found, wantFound)
+			}
+		}
+		checkFound(starTestChat, "OLD-TEXT", false)
+		checkFound(starTestLID, "OLD-TEXT", false)
+		checkFound(starTestChat, "OLD-MEDIA-GONE", false)
+		checkFound(starTestChat, "OLD-MEDIA-KEPT", true)
+		checkFound(starTestChat, "NEW-TEXT", true)
+		checkFound(starTestLID, "NEW-TEXT", true)
+		checkFound(starTestOther, "OTHER-CHAT", true)
+	})
+
+	t.Run("deleteMessageRows cleans deleted-for-me stars across aliases and keeps surviving rows", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat, starTestLID)
+		for _, m := range []storedMessage{
+			{ID: "M-DEL", ChatJID: starTestChat, Sender: starTestChat, Content: "bye", Timestamp: t1},
+			{ID: "M-FAIL-MEDIA", ChatJID: starTestChat, Sender: starTestChat, Content: "img", Timestamp: t1, MediaType: "image"},
+			{ID: "M-KEEP", ChatJID: starTestChat, Sender: starTestChat, Content: "stay", Timestamp: t2},
+		} {
+			if err := store.StoreMessage(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, row := range []struct{ chat, id string }{
+			{starTestChat, "M-DEL"},
+			{starTestLID, "M-DEL"},
+			{starTestChat, "M-FAIL-MEDIA"},
+			{starTestLID, "M-FAIL-MEDIA"},
+			{starTestChat, "M-KEEP"},
+		} {
+			if err := store.SetMessageStarred(row.chat, row.id, true, 1000); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		removed := []mediaRow{{ID: "M-DEL", ChatJID: starTestChat}}
+		erased := []mediaRow{
+			{ID: "M-DEL", ChatJID: starTestChat},
+			{ID: "M-DEL", ChatJID: starTestLID},
+			{ID: "M-FAIL-MEDIA", ChatJID: starTestChat},
+			{ID: "M-FAIL-MEDIA", ChatJID: starTestLID},
+		}
+		if _, err := store.deleteMessageRows(context.Background(), removed, erased...); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			chat, id  string
+			wantFound bool
+		}{
+			{starTestChat, "M-DEL", false},
+			{starTestLID, "M-DEL", false},
+			{starTestChat, "M-FAIL-MEDIA", true},
+			{starTestLID, "M-FAIL-MEDIA", true},
+			{starTestChat, "M-KEEP", true},
+		} {
+			_, _, found, err := store.GetMessageStarred(tc.chat, tc.id)
+			if err != nil {
+				t.Fatalf("%s/%s: %v", tc.chat, tc.id, err)
+			}
+			if found != tc.wantFound {
+				t.Errorf("%s/%s: found=%v, want %v", tc.chat, tc.id, found, tc.wantFound)
+			}
+		}
+	})
+
+	t.Run("local-only DeleteMessageRow leaves starred_messages untouched", func(t *testing.T) {
+		store := newTestMessageStore(t)
+		seedChats(t, store, starTestChat)
+		if err := store.StoreMessage(storedMessage{
+			ID:        "M-LOCAL",
+			ChatJID:   starTestChat,
+			Sender:    starTestChat,
+			Content:   "local only",
+			Timestamp: t1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetMessageStarred(starTestChat, "M-LOCAL", true, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.DeleteMessageRow("M-LOCAL", starTestChat); err != nil {
+			t.Fatal(err)
+		}
+		starred, updatedAt, found, err := store.GetMessageStarred(starTestChat, "M-LOCAL")
+		if err != nil || !found || !starred || updatedAt != 1000 {
+			t.Fatalf("local-only delete should leave starred_messages intact, got starred=%v ts=%d found=%v err=%v",
+				starred, updatedAt, found, err)
+		}
+	})
 }

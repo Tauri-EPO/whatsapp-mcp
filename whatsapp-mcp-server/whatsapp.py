@@ -669,18 +669,82 @@ def _starred_messages_available(cursor: sqlite3.Cursor) -> bool:
 
 
 def _starred_chat_aliases(chat_jids: Sequence[str]) -> dict[str, list[str]]:
-    """Permitted chat JID aliases for joining starred_messages across phone/LID twins."""
+    """Permitted chat JID aliases for joining starred_messages across all phone/LID twins.
+
+    Queries whatsmeow_lid_map with fetchall() so every LID mapped to a phone
+    number (and its Brazilian ninth-digit alternate) participates in monotonic
+    star/unstar resolution, even when a phone has more than one LID entry.
+    """
     policy = CHAT_POLICY.effective()
+    unique_chats = list(dict.fromkeys(chat_jids))
     aliases_by_chat: dict[str, list[str]] = {}
-    for chat_jid in dict.fromkeys(chat_jids):
+
+    direct_chats: list[tuple[str, str, str]] = []
+    for chat_jid in unique_chats:
         if not policy.allows(chat_jid):
             aliases_by_chat[chat_jid] = [chat_jid]
             continue
+        normalized = normalize_chat_entry(chat_jid)
+        user, _, server = normalized.rpartition("@")
+        if f"@{server}" not in DIRECT_JID_SUFFIXES or not user:
+            aliases_by_chat[chat_jid] = [chat_jid]
+            continue
+        direct_chats.append((chat_jid, user, server))
+
+    if not direct_chats:
+        return aliases_by_chat
+
+    lid_to_pns: dict[str, list[str]] = {}
+    pn_to_lids: dict[str, list[str]] = {}
+    if os.path.isfile(WHATSMEOW_DB_PATH):
+        try:
+            conn = _connect_whatsmeow_db()
+            try:
+                seed_lids = sorted({user for _jid, user, server in direct_chats if server == LID_SERVER})
+                seed_pns: set[str] = set()
+                for _jid, user, server in direct_chats:
+                    if server == DEFAULT_USER_SERVER:
+                        seed_pns.add(user)
+                        if alt := br_mobile_alternate(user):
+                            seed_pns.add(alt)
+
+                for lid in seed_lids:
+                    for (pn,) in conn.execute("SELECT pn FROM whatsmeow_lid_map WHERE lid = ?", (lid,)).fetchall():
+                        if pn:
+                            lid_to_pns.setdefault(lid, []).append(pn)
+                            seed_pns.add(pn)
+                            if alt := br_mobile_alternate(pn):
+                                seed_pns.add(alt)
+
+                for pn in sorted(seed_pns):
+                    for (lid,) in conn.execute("SELECT lid FROM whatsmeow_lid_map WHERE pn = ?", (pn,)).fetchall():
+                        if lid:
+                            pn_to_lids.setdefault(pn, []).append(lid)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+    for chat_jid, user, server in direct_chats:
+        candidates: list[str] = [chat_jid]
+        pns: list[str] = []
+        if server == DEFAULT_USER_SERVER:
+            pns.append(user)
+            if alt := br_mobile_alternate(user):
+                pns.append(alt)
+        elif server == LID_SERVER:
+            for pn in lid_to_pns.get(user, ()):
+                pns.append(pn)
+                if alt := br_mobile_alternate(pn):
+                    pns.append(alt)
+        for pn in dict.fromkeys(pns):
+            candidates.append(f"{pn}@{DEFAULT_USER_SERVER}")
+            for lid in pn_to_lids.get(pn, ()):
+                candidates.append(f"{lid}@{LID_SERVER}")
         aliases_by_chat[chat_jid] = [
-            alias
-            for alias in dict.fromkeys([chat_jid, *_chat_jid_aliases(chat_jid)])
-            if alias == chat_jid or policy.allows(alias)
+            alias for alias in dict.fromkeys(candidates) if alias == chat_jid or policy.allows(alias)
         ]
+
     return aliases_by_chat
 
 

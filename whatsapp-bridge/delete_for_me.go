@@ -251,6 +251,19 @@ func (store *MessageStore) deleteMessageRows(ctx context.Context, rows []mediaRo
 	if err != nil {
 		return 0, err
 	}
+	removedIDs := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		removedIDs[row.ID] = true
+	}
+	starredKeys := make([]mediaRow, 0, len(erased))
+	for _, row := range erased {
+		if removedIDs[row.ID] {
+			starredKeys = append(starredKeys, row)
+		}
+	}
+	if err := deleteStarredKeys(ctx, tx, starredKeys); err != nil {
+		return 0, err
+	}
 	byChat := map[string][]string{}
 	for _, row := range rows {
 		byChat[row.ChatJID] = append(byChat[row.ChatJID], row.ID)

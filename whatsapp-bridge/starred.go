@@ -90,6 +90,53 @@ func (store *MessageStore) GetMessageStarred(chatJID, messageID string) (starred
 	return starredInt != 0, updatedAt, true, nil
 }
 
+func (store *MessageStore) maxStarredUpdatedAt(ctx context.Context, chats []string, messageID string) (maxTS int64, found bool, err error) {
+	if store == nil || store.db == nil || len(chats) == 0 || messageID == "" {
+		return 0, false, nil
+	}
+	args := make([]any, 0, len(chats)+1)
+	args = append(args, messageID)
+	for _, chat := range chats {
+		args = append(args, chat)
+	}
+	var raw sql.NullInt64
+	err = store.db.QueryRowContext(
+		ctx,
+		`SELECT MAX(updated_at) FROM starred_messages WHERE message_id = ? AND chat_jid IN `+placeholders(len(chats)),
+		args...,
+	).Scan(&raw)
+	if err != nil {
+		return 0, false, err
+	}
+	if !raw.Valid {
+		return 0, false, nil
+	}
+	if raw.Int64 < 0 {
+		return 0, true, nil
+	}
+	return raw.Int64, true, nil
+}
+
+// deleteStarredKeys removes starred_messages rows for the listed (id, chat_jid)
+// keys inside tx when no corresponding message row remains.
+func deleteStarredKeys(ctx context.Context, tx *sql.Tx, keys []mediaRow) error {
+	const chunkSize = 200
+	for start := 0; start < len(keys); start += chunkSize {
+		chunk := keys[start:min(start+chunkSize, len(keys))]
+		values := make([]string, 0, len(chunk))
+		args := make([]any, 0, 2*len(chunk))
+		for _, row := range chunk {
+			values = append(values, "(?,?)")
+			args = append(args, row.ChatJID, row.ID)
+		}
+		query := `DELETE FROM starred_messages WHERE (chat_jid, message_id) IN (VALUES ` + strings.Join(values, ",") + `) AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid = starred_messages.chat_jid AND m.id = starred_messages.message_id)` //nolint:gosec // Fixed side table, placeholders only; no message row is removed.
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *Bridge) recordStar(e *events.Star) {
 	if e == nil || e.Action == nil || e.Action.Starred == nil ||
 		e.ChatJID.User == "" || e.ChatJID.Server == "" {
@@ -135,9 +182,41 @@ func (store *MessageStore) lookupStarMessage(ctx context.Context, preferredChat 
 	return ref, err
 }
 
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllowedStarUserServer(server string) bool {
+	return server == types.DefaultUserServer || server == types.HiddenUserServer
+}
+
+func barePhoneCandidates(bare, server string) []string {
+	if server == types.HiddenUserServer {
+		return []string{bare}
+	}
+	if alt := brMobileAlternate(bare); alt != "" && alt != bare {
+		return []string{bare, alt}
+	}
+	return []string{bare}
+}
+
 func (store *MessageStore) lookupGroupMemberAddresses(ctx context.Context, groupJID, bare, server string) (phone, lid string, found bool, err error) {
 	if store == nil || store.db == nil || groupJID == "" || bare == "" {
 		return "", "", false, nil
+	}
+	alt := bare
+	if server != types.HiddenUserServer {
+		if candidate := brMobileAlternate(bare); candidate != "" {
+			alt = candidate
+		}
 	}
 	var row *sql.Row
 	switch server {
@@ -152,15 +231,19 @@ func (store *MessageStore) lookupGroupMemberAddresses(ctx context.Context, group
 		row = store.db.QueryRowContext(
 			ctx,
 			`SELECT COALESCE(phone, ''), COALESCE(lid, '') FROM group_members
-			WHERE group_jid = ? AND (phone = ? OR user = ?) LIMIT 1`,
-			groupJID, bare, bare,
+			WHERE group_jid = ? AND (phone IN (?, ?) OR user IN (?, ?))
+			ORDER BY CASE WHEN phone = ? OR user = ? THEN 0 ELSE 1 END
+			LIMIT 1`,
+			groupJID, bare, alt, bare, alt, bare, bare,
 		)
 	default:
 		row = store.db.QueryRowContext(
 			ctx,
 			`SELECT COALESCE(phone, ''), COALESCE(lid, '') FROM group_members
-			WHERE group_jid = ? AND (user = ? OR phone = ? OR lid = ?) LIMIT 1`,
-			groupJID, bare, bare, bare,
+			WHERE group_jid = ? AND (lid = ? OR phone IN (?, ?) OR user IN (?, ?))
+			ORDER BY CASE WHEN user = ? OR phone = ? OR lid = ? THEN 0 ELSE 1 END
+			LIMIT 1`,
+			groupJID, bare, bare, alt, bare, alt, bare, bare, bare,
 		)
 	}
 	err = row.Scan(&phone, &lid)
@@ -174,9 +257,10 @@ func (store *MessageStore) lookupGroupMemberAddresses(ctx context.Context, group
 }
 
 func participantStarJID(participants []types.GroupParticipant, bare, server string) (types.JID, bool) {
+	candidates := barePhoneCandidates(bare, server)
 	for _, p := range participants {
 		jid := p.JID.ToNonAD()
-		if jid.User == "" || jid.Server == "" || jid.Server == types.GroupServer {
+		if !isDigitsOnly(jid.User) || !isAllowedStarUserServer(jid.Server) {
 			continue
 		}
 		switch server {
@@ -185,11 +269,11 @@ func participantStarJID(participants []types.GroupParticipant, bare, server stri
 				return jid, true
 			}
 		case types.DefaultUserServer:
-			if p.PhoneNumber.User == bare || (jid.Server == types.DefaultUserServer && jid.User == bare) {
+			if slices.Contains(candidates, p.PhoneNumber.User) || (jid.Server == types.DefaultUserServer && slices.Contains(candidates, jid.User)) {
 				return jid, true
 			}
 		default:
-			if jid.User == bare || p.LID.User == bare || p.PhoneNumber.User == bare {
+			if p.LID.User == bare || slices.Contains(candidates, p.PhoneNumber.User) || slices.Contains(candidates, jid.User) {
 				return jid, true
 			}
 		}
@@ -244,7 +328,43 @@ func (b *Bridge) starDepsForClient(client *whatsmeow.Client, base archiveDeps) s
 }
 
 func usableStarSender(jid, group types.JID) bool {
-	return jid.User != "" && jid.Server != "" && jid.Server != types.GroupServer && jid.User != group.User
+	return isDigitsOnly(jid.User) && isAllowedStarUserServer(jid.Server) && jid.User != group.User
+}
+
+func (deps starDeps) lookupLIDForPhoneCandidates(ctx context.Context, bare string, group types.JID) (types.JID, error) {
+	if deps.lookupAlt == nil {
+		return types.EmptyJID, nil
+	}
+	for _, cand := range barePhoneCandidates(bare, types.DefaultUserServer) {
+		mapped, err := deps.lookupAlt(ctx, types.NewJID(cand, types.DefaultUserServer))
+		if ctx.Err() != nil {
+			return types.EmptyJID, ctx.Err()
+		}
+		if err == nil && mapped.Server == types.HiddenUserServer && usableStarSender(mapped.ToNonAD(), group) {
+			return mapped.ToNonAD(), nil
+		}
+	}
+	return types.EmptyJID, nil
+}
+
+func (deps starDeps) resolvePhoneCandidatesToLID(ctx context.Context, bare string, group types.JID) (types.JID, error) {
+	lid, err := deps.lookupLIDForPhoneCandidates(ctx, bare, group)
+	if err != nil || !lid.IsEmpty() {
+		return lid, err
+	}
+	if deps.resolve == nil {
+		return types.EmptyJID, nil
+	}
+	for _, cand := range barePhoneCandidates(bare, types.DefaultUserServer) {
+		resolved, resErr := deps.resolve(ctx, cand+"@"+types.DefaultUserServer)
+		if ctx.Err() != nil {
+			return types.EmptyJID, ctx.Err()
+		}
+		if resErr == nil && resolved.Server == types.HiddenUserServer && usableStarSender(resolved.ToNonAD(), group) {
+			return resolved.ToNonAD(), nil
+		}
+	}
+	return types.EmptyJID, nil
 }
 
 // resolveGroupStarSender resolves the participant JID required by
@@ -254,8 +374,14 @@ func usableStarSender(jid, group types.JID) bool {
 func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID, rawSender, rawServer string) (types.JID, error) {
 	trimmed := strings.TrimSpace(rawSender)
 	server := strings.TrimSpace(rawServer)
+	if server != "" && !isAllowedStarUserServer(server) {
+		return types.EmptyJID, archiveAnchorError("message has no usable group sender")
+	}
 	var bare string
 	if strings.Contains(trimmed, "@") {
+		if strings.Count(trimmed, "@") != 1 {
+			return types.EmptyJID, archiveAnchorError("message has no usable group sender")
+		}
 		parsed, err := parseRecipientJID(trimmed)
 		if err != nil || !usableStarSender(parsed.ToNonAD(), group) {
 			return types.EmptyJID, archiveAnchorError("message has no usable group sender")
@@ -264,7 +390,7 @@ func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID
 		bare, server = parsed.User, parsed.Server
 	} else {
 		bare = trimmed
-		if bare == "" || bare == group.User || server == types.GroupServer || strings.ContainsAny(bare, ":@ ") {
+		if !isDigitsOnly(bare) || bare == group.User {
 			return types.EmptyJID, archiveAnchorError("message has no usable group sender")
 		}
 	}
@@ -283,30 +409,53 @@ func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID
 		}
 	}
 
+	isPNGroup := info != nil && info.AddressingMode == types.AddressingModePN
+	isLIDGroup := info != nil && info.AddressingMode == types.AddressingModeLID
+	var cachedLID string
+
 	if deps.store != nil {
 		phone, lid, found, _ := deps.store.lookupGroupMemberAddresses(ctx, group.String(), bare, server)
 		if ctx.Err() != nil {
 			return types.EmptyJID, ctx.Err()
 		}
 		if found {
-			switch {
-			case info != nil && info.AddressingMode == types.AddressingModePN && phone != "":
-				pn := types.NewJID(phone, types.DefaultUserServer)
-				if usableStarSender(pn, group) {
-					return pn, nil
+			if isPNGroup {
+				if phone != "" {
+					if pn := types.NewJID(phone, types.DefaultUserServer); usableStarSender(pn, group) {
+						return pn, nil
+					}
 				}
-			case lid != "":
-				lidJID := types.NewJID(lid, types.HiddenUserServer)
-				if usableStarSender(lidJID, group) {
-					return lidJID, nil
+				if lid != "" && isDigitsOnly(lid) {
+					cachedLID = lid
+					if deps.lookupAlt != nil {
+						pn, err := deps.lookupAlt(ctx, types.NewJID(lid, types.HiddenUserServer))
+						if ctx.Err() != nil {
+							return types.EmptyJID, ctx.Err()
+						}
+						if err == nil && pn.Server == types.DefaultUserServer && usableStarSender(pn.ToNonAD(), group) {
+							return pn.ToNonAD(), nil
+						}
+					}
 				}
-			case phone != "":
-				resolved, err := deps.resolve(ctx, phone+"@"+types.DefaultUserServer)
-				if ctx.Err() != nil {
-					return types.EmptyJID, ctx.Err()
+			} else {
+				if lid != "" {
+					if lidJID := types.NewJID(lid, types.HiddenUserServer); usableStarSender(lidJID, group) {
+						return lidJID, nil
+					}
 				}
-				if err == nil && usableStarSender(resolved.ToNonAD(), group) {
-					return resolved.ToNonAD(), nil
+				if phone != "" && isDigitsOnly(phone) {
+					resolved, err := deps.resolvePhoneCandidatesToLID(ctx, phone, group)
+					if err != nil {
+						return types.EmptyJID, err
+					}
+					if !resolved.IsEmpty() {
+						return resolved, nil
+					}
+					if !isLIDGroup {
+						if pn := types.NewJID(phone, types.DefaultUserServer); usableStarSender(pn, group) {
+							return pn, nil
+						}
+					}
 				}
 			}
 		}
@@ -315,12 +464,12 @@ func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID
 	switch server {
 	case types.HiddenUserServer:
 		lid := types.NewJID(bare, types.HiddenUserServer)
-		if info != nil && info.AddressingMode == types.AddressingModePN && deps.lookupAlt != nil {
+		if isPNGroup && deps.lookupAlt != nil {
 			pn, err := deps.lookupAlt(ctx, lid)
 			if ctx.Err() != nil {
 				return types.EmptyJID, ctx.Err()
 			}
-			if err == nil && usableStarSender(pn.ToNonAD(), group) {
+			if err == nil && pn.Server == types.DefaultUserServer && usableStarSender(pn.ToNonAD(), group) {
 				return pn.ToNonAD(), nil
 			}
 		}
@@ -328,15 +477,15 @@ func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID
 
 	case types.DefaultUserServer:
 		pn := types.NewJID(bare, types.DefaultUserServer)
-		if info != nil && info.AddressingMode == types.AddressingModePN {
+		if isPNGroup {
 			return pn, nil
 		}
-		resolved, err := deps.resolve(ctx, pn.String())
-		if ctx.Err() != nil {
-			return types.EmptyJID, ctx.Err()
+		resolved, err := deps.resolvePhoneCandidatesToLID(ctx, bare, group)
+		if err != nil {
+			return types.EmptyJID, err
 		}
-		if err == nil && usableStarSender(resolved.ToNonAD(), group) {
-			return resolved.ToNonAD(), nil
+		if !resolved.IsEmpty() {
+			return resolved, nil
 		}
 		return pn, nil
 
@@ -348,33 +497,132 @@ func (deps starDeps) resolveGroupStarSender(ctx context.Context, group types.JID
 				return types.EmptyJID, ctx.Err()
 			}
 			if err == nil && !pn.IsEmpty() {
-				if info != nil && info.AddressingMode == types.AddressingModePN && usableStarSender(pn.ToNonAD(), group) {
+				if isPNGroup && pn.Server == types.DefaultUserServer && usableStarSender(pn.ToNonAD(), group) {
 					return pn.ToNonAD(), nil
 				}
 				return lid, nil
 			}
 		}
-		if info != nil && info.AddressingMode == types.AddressingModeLID {
-			if deps.lookupAlt != nil {
-				mappedLID, err := deps.lookupAlt(ctx, types.NewJID(bare, types.DefaultUserServer))
-				if ctx.Err() != nil {
-					return types.EmptyJID, ctx.Err()
-				}
-				if err == nil && usableStarSender(mappedLID.ToNonAD(), group) {
-					return mappedLID.ToNonAD(), nil
+		if isPNGroup {
+			if cachedLID != "" && cachedLID == bare {
+				if lidJID := types.NewJID(cachedLID, types.HiddenUserServer); usableStarSender(lidJID, group) {
+					return lidJID, nil
 				}
 			}
-			return lid, nil
+			return types.NewJID(bare, types.DefaultUserServer), nil
 		}
-		resolved, err := deps.resolve(ctx, bare)
-		if ctx.Err() != nil {
-			return types.EmptyJID, ctx.Err()
+		if isLIDGroup {
+			resolved, err := deps.resolvePhoneCandidatesToLID(ctx, bare, group)
+			if err != nil {
+				return types.EmptyJID, err
+			}
+			if !resolved.IsEmpty() {
+				return resolved, nil
+			}
+			return types.EmptyJID, archiveAnchorError("cannot resolve LID for legacy group message sender")
 		}
-		if err != nil || !usableStarSender(resolved.ToNonAD(), group) {
-			return types.EmptyJID, archiveAnchorError("cannot resolve group message sender")
+		resolved, err := deps.resolvePhoneCandidatesToLID(ctx, bare, group)
+		if err != nil {
+			return types.EmptyJID, err
 		}
-		return resolved.ToNonAD(), nil
+		if !resolved.IsEmpty() {
+			return resolved, nil
+		}
+		if deps.resolve != nil {
+			res, resErr := deps.resolve(ctx, bare)
+			if ctx.Err() != nil {
+				return types.EmptyJID, ctx.Err()
+			}
+			if resErr == nil && usableStarSender(res.ToNonAD(), group) {
+				return res.ToNonAD(), nil
+			}
+		}
+		return types.EmptyJID, archiveAnchorError("cannot resolve group message sender")
 	}
+}
+
+// expandDMStarAliases adds Brazilian ninth-digit phone alternates for every
+// phone alias in chats (including those resolved from a LID request) and looks
+// up their LID counterparts so both message lookup and wire patch targeting
+// stay consistent across BR 8/9-digit and LID spellings.
+func (deps starDeps) expandDMStarAliases(ctx context.Context, policy chatPolicy, chat, target types.JID, chats []string) (types.JID, []string, error) {
+	if chat.Server == types.GroupServer {
+		return target, chats, nil
+	}
+	addAlias := func(jid types.JID) {
+		jid = jid.ToNonAD()
+		if !jid.IsEmpty() && policy.Allows(jid.String()) && !slices.Contains(chats, jid.String()) {
+			chats = append(chats, jid.String())
+		}
+	}
+	var phones []types.JID
+	addPhone := func(pn types.JID) {
+		pn = pn.ToNonAD()
+		if pn.Server == types.DefaultUserServer && pn.User != "" {
+			addAlias(pn)
+			if !slices.Contains(phones, pn) {
+				phones = append(phones, pn)
+			}
+		}
+	}
+	for _, raw := range chats {
+		if parsed, err := types.ParseJID(raw); err == nil && parsed.Server == types.DefaultUserServer {
+			addPhone(parsed)
+		}
+	}
+	switch target.Server {
+	case types.DefaultUserServer:
+		addPhone(target)
+	case types.HiddenUserServer:
+		if deps.twin != nil {
+			if pn, err := deps.twin(ctx, target); err == nil && pn.Server == types.DefaultUserServer {
+				addPhone(pn)
+			}
+		}
+		if deps.lookupAlt != nil {
+			pn, err := deps.lookupAlt(ctx, target)
+			if ctx.Err() != nil {
+				return types.EmptyJID, nil, ctx.Err()
+			}
+			if err == nil && pn.Server == types.DefaultUserServer {
+				addPhone(pn)
+			}
+		}
+	}
+	for _, pn := range phones {
+		alt := brMobileAlternate(pn.User)
+		if alt == "" {
+			continue
+		}
+		altPN := types.NewJID(alt, types.DefaultUserServer)
+		addAlias(altPN)
+		var altLID types.JID
+		if deps.lookupAlt != nil {
+			mapped, err := deps.lookupAlt(ctx, altPN)
+			if ctx.Err() != nil {
+				return types.EmptyJID, nil, ctx.Err()
+			}
+			if err == nil && mapped.Server == types.HiddenUserServer {
+				altLID = mapped.ToNonAD()
+			}
+		}
+		if altLID.IsEmpty() && target.Server != types.HiddenUserServer && deps.resolve != nil {
+			resolved, err := deps.resolve(ctx, altPN.String())
+			if ctx.Err() != nil {
+				return types.EmptyJID, nil, ctx.Err()
+			}
+			if err == nil && resolved.Server == types.HiddenUserServer {
+				altLID = resolved.ToNonAD()
+			}
+		}
+		if !altLID.IsEmpty() {
+			addAlias(altLID)
+			if target.Server != types.HiddenUserServer {
+				target = altLID
+			}
+		}
+	}
+	return target, chats, nil
 }
 
 func handleStarMessage(deps starDeps) http.HandlerFunc {
@@ -414,13 +662,10 @@ func handleStarMessage(deps starDeps) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if chat.Server == types.DefaultUserServer {
-			if alt := brMobileAlternate(chat.User); alt != "" {
-				altJID := alt + "@" + types.DefaultUserServer
-				if policy.Allows(altJID) && !slices.Contains(chats, altJID) {
-					chats = append(chats, altJID)
-				}
-			}
+		target, chats, err := deps.expandDMStarAliases(ctx, policy, chat, target, chats)
+		if err != nil {
+			writeErrorCode(w, http.StatusRequestTimeout, "bridge_unavailable", expired)
+			return
 		}
 
 		ref, err := deps.store.lookupStarMessage(ctx, chat.String(), chats, req.MessageID)
@@ -438,16 +683,6 @@ func handleStarMessage(deps starDeps) http.HandlerFunc {
 		if ref.mediaType == "reaction" || ref.mediaType == "poll_vote" {
 			writeErrorCode(w, http.StatusUnprocessableEntity, "invalid_argument", "Reaction and poll vote rows cannot be starred")
 			return
-		}
-		// If the message was found under a Brazilian 9th-digit alternate and target
-		// is still unmapped phone form, check whether the stored spelling maps to a LID.
-		if target == chat && ref.chatJID != chat.String() && strings.HasSuffix(ref.chatJID, "@"+types.DefaultUserServer) {
-			if altTarget, altErr := deps.resolve(ctx, ref.chatJID); ctx.Err() != nil {
-				writeErrorCode(w, http.StatusRequestTimeout, "bridge_unavailable", expired)
-				return
-			} else if altErr == nil && altTarget.User != "" && altTarget.Server != "" {
-				target = altTarget
-			}
 		}
 
 		sender := target
@@ -471,22 +706,45 @@ func handleStarMessage(deps starDeps) http.HandlerFunc {
 			return
 		}
 
+		storeChat := ref.chatJID
+		if deps.canonical != nil {
+			if parsed, parseErr := types.ParseJID(ref.chatJID); parseErr == nil && !parsed.IsEmpty() {
+				if canonical := deps.canonical(ctx, parsed).String(); canonical != "" && policy.Allows(canonical) {
+					storeChat = canonical
+				}
+			}
+		}
+		starChats := append([]string(nil), chats...)
+		for _, candidate := range []string{storeChat, target.String()} {
+			if candidate != "" && policy.Allows(candidate) && !slices.Contains(starChats, candidate) {
+				starChats = append(starChats, candidate)
+			}
+		}
+		maxExisting, hasExisting, err := deps.store.maxStarredUpdatedAt(ctx, starChats, req.MessageID)
+		if err != nil {
+			if ctx.Err() != nil {
+				writeErrorCode(w, http.StatusRequestTimeout, "bridge_unavailable", expired)
+			} else {
+				writeErrorCode(w, http.StatusInternalServerError, "internal", "Cannot read starred state: "+err.Error())
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			writeErrorCode(w, http.StatusRequestTimeout, "bridge_unavailable", expired)
+			return
+		}
+
 		now := time.Now().UTC()
 		if deps.now != nil {
 			now = deps.now().UTC()
+		}
+		if hasExisting && eventTimestampMilli(now) <= maxExisting {
+			now = time.UnixMilli(maxExisting + 1).UTC()
 		}
 		patch := appstate.BuildStar(target, sender, req.MessageID, ref.isFromMe, *req.Starred)
 		patch.Timestamp = now
 		sendErr := deps.send(ctx, patch)
 		if appStateAccepted(sendErr) {
-			storeChat := ref.chatJID
-			if deps.canonical != nil {
-				if parsed, parseErr := types.ParseJID(ref.chatJID); parseErr == nil && !parsed.IsEmpty() {
-					if canonical := deps.canonical(context.WithoutCancel(r.Context()), parsed).String(); canonical != "" && policy.Allows(canonical) {
-						storeChat = canonical
-					}
-				}
-			}
 			writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
 			if storeErr := deps.store.SetMessageStarredContext(writeCtx, storeChat, req.MessageID, *req.Starred, eventTimestampMilli(now)); storeErr != nil && deps.log != nil {
 				deps.log.Warnf("Failed to store star state for %s in %s: %v", req.MessageID, storeChat, storeErr)

@@ -18,9 +18,12 @@ from tool_policy import ToolPolicy
 
 ALICE = "5511999999999@s.whatsapp.net"
 ALICE_LID = "100000000000001@lid"
+ALICE_LID_2 = "100000000000002@lid"
 BOB = "5511888888888@s.whatsapp.net"
 CAROL_9 = "5511988887777@s.whatsapp.net"
 CAROL_8 = "551188887777@s.whatsapp.net"
+CAROL_LID_9 = "100000000000003@lid"
+CAROL_LID_8 = "100000000000004@lid"
 GROUP = "120363000000000001@g.us"
 
 STARRED_SCHEMA = """
@@ -238,6 +241,66 @@ def test_starred_twin_resolution_monotonic_and_policy(starred_db, monkeypatch):
     }
     restricted_starred = main.list_messages(starred_only=True, include_context=False)["items"]
     assert [r["id"] for r in restricted_starred] == ["a4", "a2"]
+    assert main.list_messages(starred_only=True, count_only=True) == {"count": 2}
+
+
+def test_starred_multiple_lids_per_phone_and_br_alternates(starred_db, monkeypatch):
+    msg_path, wa_path = starred_db
+    with sqlite3.connect(wa_path) as wconn:
+        # Second LID mapped to Alice's phone, plus LIDs on both BR 8/9-digit spellings for Carol.
+        wconn.execute("INSERT INTO whatsmeow_lid_map VALUES ('100000000000002', '5511999999999')")
+        wconn.execute("INSERT INTO whatsmeow_lid_map VALUES ('100000000000003', '5511988887777')")
+        wconn.execute("INSERT INTO whatsmeow_lid_map VALUES ('100000000000004', '551188887777')")
+        wconn.commit()
+
+    with sqlite3.connect(msg_path) as conn:
+        # 1) Star only on Alice's second LID -> surfaces on Alice's phone-JID message a1.
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'a1', 1, 5000)", (ALICE_LID_2,))
+        # 2) Older star on Alice's first LID (2000) + phone (1000), newer unstar on second LID (6000) -> False.
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'a2', 1, 2000)", (ALICE_LID,))
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'a2', 0, 6000)", (ALICE_LID_2,))
+        # 3) Tied-timestamp unstar on second LID (3000) beats tied stars on phone (3000) and first LID (3000).
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'a4', 1, 3000)", (ALICE_LID,))
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'a4', 0, 3000)", (ALICE_LID_2,))
+        # 4) Carol's BR 8-digit message c1 (starred on CAROL_9 at 1600) unstarred via CAROL_LID_8 at 5000 -> False.
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'c1', 0, 5000)", (CAROL_LID_8,))
+        conn.commit()
+
+    alice_page = main.list_messages(chat_jid=ALICE, include_context=False, sort_by="oldest")["items"]
+    assert {r["id"]: r["starred"] for r in alice_page} == {
+        "a1": True,
+        "a2": False,
+        "a3": False,
+        "a4": False,
+    }
+    assert [r["id"] for r in main.list_messages(chat_jid=ALICE, starred_only=True, include_context=False)["items"]] == [
+        "a1"
+    ]
+    assert main.list_messages(chat_jid=ALICE, starred_only=True, count_only=True) == {"count": 1}
+
+    # Carol's c1 is unstarred after CAROL_LID_8's newer tombstone, then re-starred by CAROL_LID_9 at 7000.
+    carol_items = main.list_messages(chat_jid=CAROL_8, include_context=False)["items"]
+    assert [r["starred"] for r in carol_items] == [False]
+    assert main.list_messages(chat_jid=CAROL_8, starred_only=True, count_only=True) == {"count": 0}
+
+    with sqlite3.connect(msg_path) as conn:
+        conn.execute("INSERT INTO starred_messages VALUES (?, 'c1', 1, 7000)", (CAROL_LID_9,))
+        conn.commit()
+    assert [r["starred"] for r in main.list_messages(chat_jid=CAROL_8, include_context=False)["items"]] == [True]
+    assert [
+        r["id"] for r in main.list_messages(chat_jid=CAROL_8, starred_only=True, include_context=False)["items"]
+    ] == ["c1"]
+
+    # Allow-list admitting ALICE and ALICE_LID (excluding ALICE_LID_2) must not fold ALICE_LID_2 rows.
+    monkeypatch.setattr(whatsapp, "CHAT_POLICY", ChatPolicy.from_entries([ALICE, ALICE_LID]))
+    restricted = main.list_messages(chat_jid=ALICE, include_context=False, sort_by="oldest")["items"]
+    assert {r["id"]: r["starred"] for r in restricted} == {
+        "a1": False,
+        "a2": True,
+        "a3": False,
+        "a4": True,
+    }
+    assert [r["id"] for r in main.list_messages(starred_only=True, include_context=False)["items"]] == ["a4", "a2"]
     assert main.list_messages(starred_only=True, count_only=True) == {"count": 2}
 
 
