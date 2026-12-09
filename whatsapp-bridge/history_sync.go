@@ -166,6 +166,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 				if err := messageStore.UpdateChatEphemeralSettings(chatJID, conversation.GetEphemeralExpiration(), conversation.GetEphemeralSettingTimestamp()); err != nil {
 					logger.Warnf("Failed to store history sync ephemeral settings for %s: %v", chatJID, err)
 				}
+				b.backfillHistoryChatState(chatJID, conversation)
 			}
 			// Only request_history's phone response repairs existing LID twins.
 			// Collect already-extracted snapshots; optional discovery and writes
@@ -538,6 +539,8 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 			if len(pendingVotes) > 0 {
 				voteJobs = append(voteJobs, historyVoteJob{client: client, chat: resolved, chatJID: chatJID, votes: pendingVotes, markers: historyVoteMarkers{name: name, read: markRead}})
 			}
+		} else if !preserveExisting {
+			b.backfillHistoryChatState(chatJID, conversation)
 		}
 	}
 

@@ -172,7 +172,13 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			) AS source_last_message_time,
 			c.last_read_time AS source_last_read_time,
 			COALESCE(c.ephemeral_expiration,0) AS source_ephemeral_expiration,
-			COALESCE(c.ephemeral_setting_timestamp,0) AS source_ephemeral_setting_timestamp
+			COALESCE(c.ephemeral_setting_timestamp,0) AS source_ephemeral_setting_timestamp,
+			COALESCE(c.archived,0) AS source_archived,
+			COALESCE(c.archived_updated_at,0) AS source_archived_updated_at,
+			COALESCE(c.muted_until,0) AS source_muted_until,
+			COALESCE(c.muted_updated_at,0) AS source_muted_updated_at,
+			COALESCE(c.marked_unread,0) AS source_marked_unread,
+			COALESCE(c.marked_unread_updated_at,0) AS source_marked_unread_updated_at
 		FROM tmp_lid_to_phone m
 		LEFT JOIN chats c ON c.jid = m.lid_jid;
 	`); err != nil {
@@ -201,7 +207,16 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			MAX(c.source_last_read_time) AS source_last_read_time,
 			(SELECT c2.source_ephemeral_expiration FROM tmp_lid_chat_candidates c2
 			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_ephemeral_setting_timestamp DESC,c2.lid_jid ASC LIMIT 1) AS source_ephemeral_expiration,
-			MAX(c.source_ephemeral_setting_timestamp) AS source_ephemeral_setting_timestamp
+			MAX(c.source_ephemeral_setting_timestamp) AS source_ephemeral_setting_timestamp,
+			(SELECT c2.source_archived FROM tmp_lid_chat_candidates c2
+			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_archived_updated_at DESC,c2.source_archived DESC,c2.lid_jid ASC LIMIT 1) AS source_archived,
+			MAX(c.source_archived_updated_at) AS source_archived_updated_at,
+			(SELECT c2.source_muted_until FROM tmp_lid_chat_candidates c2
+			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_muted_updated_at DESC,CASE WHEN c2.source_muted_until < 0 THEN 2 WHEN c2.source_muted_until > 0 THEN 1 ELSE 0 END DESC,c2.source_muted_until DESC,c2.lid_jid ASC LIMIT 1) AS source_muted_until,
+			MAX(c.source_muted_updated_at) AS source_muted_updated_at,
+			(SELECT c2.source_marked_unread FROM tmp_lid_chat_candidates c2
+			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_marked_unread_updated_at DESC,c2.source_marked_unread DESC,c2.lid_jid ASC LIMIT 1) AS source_marked_unread,
+			MAX(c.source_marked_unread_updated_at) AS source_marked_unread_updated_at
 		FROM tmp_lid_chat_candidates c
 		GROUP BY c.phone_jid;
 	`); err != nil {
@@ -209,8 +224,13 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	}
 
 	if _, err := tx.Exec(`
-		INSERT OR IGNORE INTO chats (jid, name, last_message_time, last_read_time, ephemeral_expiration, ephemeral_setting_timestamp)
-		SELECT phone_jid, source_name, source_last_message_time, source_last_read_time, source_ephemeral_expiration, source_ephemeral_setting_timestamp
+		INSERT OR IGNORE INTO chats (
+			jid, name, last_message_time, last_read_time, ephemeral_expiration, ephemeral_setting_timestamp,
+			archived, archived_updated_at, muted_until, muted_updated_at, marked_unread, marked_unread_updated_at
+		)
+		SELECT
+			phone_jid, source_name, source_last_message_time, source_last_read_time, source_ephemeral_expiration, source_ephemeral_setting_timestamp,
+			source_archived, source_archived_updated_at, source_muted_until, source_muted_updated_at, source_marked_unread, source_marked_unread_updated_at
 		FROM tmp_lid_chat_meta;
 	`); err != nil {
 		return fmt.Errorf("failed to upsert destination chat rows: %w", err)
@@ -275,7 +295,31 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			 (SELECT source_ephemeral_setting_timestamp FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(ephemeral_setting_timestamp,0)
 			 THEN (SELECT source_ephemeral_expiration FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE ephemeral_expiration END,
 			ephemeral_setting_timestamp = MAX(COALESCE(ephemeral_setting_timestamp,0),
-			 (SELECT source_ephemeral_setting_timestamp FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid))
+			 (SELECT source_ephemeral_setting_timestamp FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)),
+			archived = CASE WHEN
+			 (SELECT source_archived_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(archived_updated_at,0)
+			 OR ((SELECT source_archived_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)=0 AND COALESCE(archived_updated_at,0)=0
+			     AND COALESCE(archived,0)=0 AND (SELECT source_archived FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)!=0)
+			 THEN (SELECT source_archived FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE archived END,
+			archived_updated_at = MAX(COALESCE(archived_updated_at,0),
+			 (SELECT source_archived_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)),
+			muted_until = CASE WHEN
+			 (SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(muted_updated_at,0)
+			 OR ((SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)=COALESCE(muted_updated_at,0)
+			     AND ((CASE WHEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)<0 THEN 2 WHEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>0 THEN 1 ELSE 0 END)
+			          > (CASE WHEN COALESCE(muted_until,0)<0 THEN 2 WHEN COALESCE(muted_until,0)>0 THEN 1 ELSE 0 END)
+			          OR ((SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>0 AND COALESCE(muted_until,0)>0
+			              AND (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(muted_until,0))))
+			 THEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE muted_until END,
+			muted_updated_at = MAX(COALESCE(muted_updated_at,0),
+			 (SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)),
+			marked_unread = CASE WHEN
+			 (SELECT source_marked_unread_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(marked_unread_updated_at,0)
+			 OR ((SELECT source_marked_unread_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)=0 AND COALESCE(marked_unread_updated_at,0)=0
+			     AND COALESCE(marked_unread,0)=0 AND (SELECT source_marked_unread FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)!=0)
+			 THEN (SELECT source_marked_unread FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE marked_unread END,
+			marked_unread_updated_at = MAX(COALESCE(marked_unread_updated_at,0),
+			 (SELECT source_marked_unread_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid))
 		WHERE jid IN (SELECT phone_jid FROM tmp_lid_chat_meta);
 	`); err != nil {
 		return fmt.Errorf("failed to merge destination chat metadata: %w", err)

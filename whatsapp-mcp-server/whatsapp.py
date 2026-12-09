@@ -814,6 +814,14 @@ class Chat:
     # and the `@lid` of one person into it (issue #337): [phone JID, LID JID],
     # `jid` being the first of them. Empty on a chat WhatsApp knows one way only.
     aliases: list[str] = field(default_factory=list)
+    # Phone chat state synced from WhatsApp app-state and history sync.
+    # muted_until: 0 = not muted, -1 = muted indefinitely, >0 = unix seconds.
+    archived: bool = False
+    archived_updated_at: int = 0
+    muted_until: int = 0
+    muted_updated_at: int = 0
+    marked_unread: bool = False
+    marked_unread_updated_at: int = 0
 
     @property
     def is_group(self) -> bool:
@@ -1493,6 +1501,25 @@ def msg_to_dict(
     return row
 
 
+def _format_mute_state(muted_until: int, now: float | None = None) -> tuple[bool, str | None]:
+    """Turn stored chats.muted_until into (muted, ISO-8601 UTC muted_until or None).
+
+    0 = not muted, <0 (-1) = muted indefinitely, >0 = unix seconds.
+    An expired finite timestamp reports muted=False and muted_until=None.
+    """
+    if not muted_until:
+        return False, None
+    if muted_until < 0:
+        return True, None
+    cutoff = time.time() if now is None else now
+    if muted_until <= cutoff:
+        return False, None
+    try:
+        return True, datetime.fromtimestamp(muted_until, UTC).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return True, None
+
+
 def chat_to_dict(chat: "Chat") -> dict[str, Any]:
     """Convert a Chat dataclass to a dictionary for JSON serialization.
 
@@ -1501,6 +1528,7 @@ def chat_to_dict(chat: "Chat") -> dict[str, Any]:
     `is_status` follows the same rule: it marks the one status feed row
     (issue #379) instead of adding `false` to every chat in a listing.
     """
+    muted, muted_until = _format_mute_state(chat.muted_until)
     row = {
         "jid": chat.jid,
         "name": chat.name,
@@ -1514,6 +1542,10 @@ def chat_to_dict(chat: "Chat") -> dict[str, Any]:
         "last_read_time": chat.last_read_time.isoformat() if chat.last_read_time else None,
         "has_messages": chat.has_messages,
         "unread": chat.unread,
+        "archived": bool(chat.archived),
+        "muted": muted,
+        "muted_until": muted_until,
+        "marked_unread": bool(chat.marked_unread),
     }
     if chat.aliases:
         row["aliases"] = list(chat.aliases)
@@ -1677,6 +1709,26 @@ def shape_rows(
     return shaped
 
 
+_CHAT_STATE_COLUMNS = (
+    "archived",
+    "archived_updated_at",
+    "muted_until",
+    "muted_updated_at",
+    "marked_unread",
+    "marked_unread_updated_at",
+)
+
+
+def _chat_column_names(cursor: sqlite3.Cursor) -> frozenset[str]:
+    """Column names on `chats`, memoised per DB path and SQLite schema version."""
+    return _schema_memo(
+        "chats.columns",
+        MESSAGES_DB_PATH,
+        lambda: frozenset(row[1] for row in cursor.execute("PRAGMA table_info(chats)").fetchall()),
+        schema=cursor,
+    )
+
+
 def _last_read_time_select(cursor: sqlite3.Cursor, table_alias: str) -> str:
     """SELECT expression for chats.last_read_time, or a NULL literal.
 
@@ -1684,13 +1736,57 @@ def _last_read_time_select(cursor: sqlite3.Cursor, table_alias: str) -> str:
     written by an older bridge doesn't have it yet. Reads must keep working
     against such a store — those chats simply report last_read_time = None.
     """
-    has_column = _schema_memo(
-        "chats.last_read_time",
-        MESSAGES_DB_PATH,
-        lambda: "last_read_time" in {row[1] for row in cursor.execute("PRAGMA table_info(chats)").fetchall()},
-        schema=cursor,
-    )
-    return f"{table_alias}.last_read_time" if has_column else "NULL"
+    return f"{table_alias}.last_read_time" if "last_read_time" in _chat_column_names(cursor) else "NULL"
+
+
+def _chat_state_select(cursor: sqlite3.Cursor, table_alias: str) -> str:
+    """SELECT expressions for the six phone chat-state columns, defaulting to 0 on older schemas."""
+    available = _chat_column_names(cursor)
+    return ", ".join(f"COALESCE({table_alias}.{col}, 0)" if col in available else "0" for col in _CHAT_STATE_COLUMNS)
+
+
+def _chat_state_kwargs(values: Sequence[Any]) -> dict[str, Any]:
+    """Decode the six `_chat_state_select` columns into Chat constructor kwargs."""
+    archived, archived_at, muted_until, muted_at, marked_unread, marked_unread_at = values
+    return {
+        "archived": bool(archived),
+        "archived_updated_at": int(archived_at or 0),
+        "muted_until": int(muted_until or 0),
+        "muted_updated_at": int(muted_at or 0),
+        "marked_unread": bool(marked_unread),
+        "marked_unread_updated_at": int(marked_unread_at or 0),
+    }
+
+
+def _merge_state_int(val_a: int, ts_a: int, val_b: int, ts_b: int) -> tuple[int, int]:
+    """Merge one chat-state (value, updated_at_ms) pair monotonically across twins."""
+    if ts_b > ts_a:
+        return val_b, ts_b
+    if ts_a > ts_b:
+        return val_a, ts_a
+    if ts_a == 0 and val_a == 0 and val_b != 0:
+        return val_b, 0
+    return val_a, ts_a
+
+
+def _mute_rank(muted_until: int) -> tuple[int, int]:
+    """Tie-breaker precedence for mute values: indefinite (-1) > larger finite > unmuted (0)."""
+    if muted_until < 0:
+        return (2, 0)
+    if muted_until > 0:
+        return (1, muted_until)
+    return (0, 0)
+
+
+def _merge_mute_state(val_a: int, ts_a: int, val_b: int, ts_b: int) -> tuple[int, int]:
+    """Merge mute (muted_until, muted_updated_at) across twins with indefinite-first tie-breaking."""
+    if ts_b > ts_a:
+        return val_b, ts_b
+    if ts_a > ts_b:
+        return val_a, ts_a
+    if _mute_rank(val_b) > _mute_rank(val_a):
+        return val_b, ts_b
+    return val_a, ts_a
 
 
 def _has_mentions_column(cursor: sqlite3.Cursor) -> bool:
@@ -2352,6 +2448,14 @@ class _Twin:
     name: str | None  # the absorbed row's name
     last_read_time: datetime | None
     hidden_names: tuple[str, ...] = ()
+    archived: bool = False
+    archived_updated_at: int = 0
+    muted_until: int = 0
+    muted_updated_at: int = 0
+    marked_unread: bool = False
+    marked_unread_updated_at: int = 0
+    raw_listed_archived: bool = False
+    merged_archived: bool = False
 
 
 @dataclass(frozen=True)
@@ -2472,6 +2576,19 @@ class ChatTwins:
             return f"IN ({column}, {alias}.twin_jid)"
         return f"IN ({column}, {alias}.twin_jid, {alias}.third_jid)"
 
+    def archived_overrides(self, want_archived: bool) -> tuple[list[str], list[str]]:
+        """(force_include, force_exclude) listed JIDs whose merged archived flag differs from the raw row."""
+        include: list[str] = []
+        exclude: list[str] = []
+        for listed, twin in sorted(self.by_listed.items()):
+            if twin.merged_archived == twin.raw_listed_archived:
+                continue
+            if twin.merged_archived == want_archived:
+                include.append(listed)
+            else:
+                exclude.append(listed)
+        return include, exclude
+
     def merge(self, chats: Sequence[Chat]) -> None:
         """Relabel and fill in every row that absorbed a twin.
 
@@ -2487,6 +2604,20 @@ class ChatTwins:
             chat.last_read_time = _later(chat.last_read_time, twin.last_read_time)
             if _is_placeholder_name(chat.name) and not _is_placeholder_name(twin.name):
                 chat.name = twin.name
+            arch, chat.archived_updated_at = _merge_state_int(
+                int(chat.archived), chat.archived_updated_at, int(twin.archived), twin.archived_updated_at
+            )
+            chat.archived = bool(arch)
+            chat.muted_until, chat.muted_updated_at = _merge_mute_state(
+                chat.muted_until, chat.muted_updated_at, twin.muted_until, twin.muted_updated_at
+            )
+            unread, chat.marked_unread_updated_at = _merge_state_int(
+                int(chat.marked_unread),
+                chat.marked_unread_updated_at,
+                int(twin.marked_unread),
+                twin.marked_unread_updated_at,
+            )
+            chat.marked_unread = bool(unread)
 
 
 NO_CHAT_TWINS = ChatTwins({}, {})
@@ -2605,13 +2736,14 @@ def _chat_twins(cur: sqlite3.Cursor, only: Sequence[str] | None = None, *, phone
 
     members = sorted({*candidates, *candidates.values()})
     read_time = _last_read_time_select(cur, "chats")
-    rows: dict[str, tuple[str | None, str | None, str | None]] = {}
+    state_select = _chat_state_select(cur, "chats")
+    rows: dict[str, tuple[Any, ...]] = {}
     for chunk in _in_chunks(members):
-        for jid, name, last_time, last_read in cur.execute(
-            f"SELECT jid, name, last_message_time, {read_time} FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # fixed read-marker expression and ? placeholders; chunk values are bound
+        for row in cur.execute(
+            f"SELECT jid, name, last_message_time, {read_time}, {state_select} FROM chats WHERE jid IN ({_placeholders(chunk)})",  # nosec B608 # fixed read-marker/state expressions and ? placeholders; chunk values are bound
             chunk,
         ).fetchall():
-            rows[jid] = (name, last_time, last_read)
+            rows[row[0]] = row[1:]
     newest: dict[str, str] = {}
     for chunk in _in_chunks([jid for jid in members if jid in rows]):
         for jid, stamp in cur.execute(
@@ -2669,6 +2801,16 @@ def _chat_twins(cur: sqlite3.Cursor, only: Sequence[str] | None = None, *, phone
         hidden = next((jid for jid in hidden_rows if not _is_placeholder_name(rows[jid][0])), hidden_rows[0])
         name = rows[hidden][0]
         last_reads = [parse_db_time(stamp) for jid in hidden_rows if (stamp := rows[jid][2])]
+        arch, arch_at = 0, 0
+        mute, mute_at = 0, 0
+        unread, unread_at = 0, 0
+        for jid in hidden_rows:
+            r = rows[jid]
+            arch, arch_at = _merge_state_int(arch, arch_at, int(bool(r[3])), int(r[4] or 0))
+            mute, mute_at = _merge_mute_state(mute, mute_at, int(r[5] or 0), int(r[6] or 0))
+            unread, unread_at = _merge_state_int(unread, unread_at, int(bool(r[7])), int(r[8] or 0))
+        listed_row = rows[listed]
+        merged_arch, _ = _merge_state_int(int(bool(listed_row[3])), int(listed_row[4] or 0), arch, arch_at)
         by_listed[listed] = _Twin(
             absorbed=hidden,
             jid=phone_jid,
@@ -2676,6 +2818,14 @@ def _chat_twins(cur: sqlite3.Cursor, only: Sequence[str] | None = None, *, phone
             name=name,
             last_read_time=max(last_reads) if last_reads else None,
             hidden_names=tuple(name for jid in hidden_rows if (name := rows[jid][0])),
+            archived=bool(arch),
+            archived_updated_at=arch_at,
+            muted_until=mute,
+            muted_updated_at=mute_at,
+            marked_unread=bool(unread),
+            marked_unread_updated_at=unread_at,
+            raw_listed_archived=bool(listed_row[3]),
+            merged_archived=bool(merged_arch),
         )
         listed_for.update({jid: listed for jid in hidden_rows})
     return ChatTwins(by_listed, listed_for) if by_listed else NO_CHAT_TWINS
@@ -4135,10 +4285,45 @@ def _matching_contact_chat_names(cur: sqlite3.Cursor, query: str) -> list[str]:
         return []
 
 
+_ARCHIVED_FILTER_SQL: dict[tuple[bool, bool, bool], str] = {
+    (True, False, False): "COALESCE(chats.archived, 0) = 1",
+    (True, True, False): (
+        "(COALESCE(chats.archived, 0) = 1"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+    ),
+    (True, False, True): (
+        "(COALESCE(chats.archived, 0) = 1"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (True, True, True): (
+        "((COALESCE(chats.archived, 0) = 1"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (False, False, False): "COALESCE(chats.archived, 0) = 0",
+    (False, True, False): (
+        "(COALESCE(chats.archived, 0) = 0"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+    ),
+    (False, False, True): (
+        "(COALESCE(chats.archived, 0) = 0"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+    (False, True, True): (
+        "((COALESCE(chats.archived, 0) = 0"
+        " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+        " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+    ),
+}
+
+
 def _chat_filter(
-    query: str | None, twins: ChatTwins = NO_CHAT_TWINS, cur: sqlite3.Cursor | None = None
+    query: str | None,
+    twins: ChatTwins = NO_CHAT_TWINS,
+    cur: sqlite3.Cursor | None = None,
+    archived: bool | None = None,
 ) -> tuple[list[str], list[Any]]:
-    """WHERE clauses selecting the chats a caller may see: name/JID search plus the allow-list.
+    """WHERE clauses selecting the chats a caller may see: name/JID search, archived filter, allow-list.
 
     Shared by list_chats_page and count_chats so the count is taken over exactly
     the rows the page would return — the collapsed phone/LID twins (issue #337)
@@ -4146,6 +4331,27 @@ def _chat_filter(
     """
     clauses: list[str] = []
     params: list[Any] = []
+    if archived is not None:
+        if not isinstance(archived, bool):
+            raise ToolError("invalid_argument", f"archived must be a boolean or null, got {archived!r}")
+        if cur is None or "archived" not in _chat_column_names(cur):
+            if archived:
+                clauses.append("0 = 1")
+        else:
+            include, exclude = twins.archived_overrides(archived)
+            if include or exclude:
+                # Stage twin archived overrides in a connection-local temp table
+                # (like chat_name_matches below) so archived filtering adds zero
+                # bind variables to list_chats/count_chats under SQLITE_LIMIT_VARIABLE_NUMBER=999.
+                cur.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS chat_archived_overrides (jid TEXT PRIMARY KEY, include INTEGER NOT NULL)"
+                )
+                cur.execute("DELETE FROM temp.chat_archived_overrides")
+                cur.executemany(
+                    "INSERT INTO temp.chat_archived_overrides VALUES (?, ?)",
+                    [(jid, 1) for jid in include] + [(jid, 0) for jid in exclude],
+                )
+            clauses.append(_ARCHIVED_FILTER_SQL[(archived, bool(include), bool(exclude))])
     if twins.active:
         clause, hidden = twins.hidden_clause("chats.jid")
         clauses.append(clause)
@@ -4184,12 +4390,12 @@ def _chat_filter(
     return clauses, params
 
 
-def count_chats(query: str | None = None) -> int:
+def count_chats(query: str | None = None, archived: bool | None = None) -> int:
     """How many chats match the list_chats filter, without returning any of them."""
     try:
         conn = _connect_messages_db()
         cur = conn.cursor()
-        clauses, params = _chat_filter(query, _chat_twins(cur), cur)
+        clauses, params = _chat_filter(query, _chat_twins(cur), cur, archived=archived)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         cur.execute(f"SELECT COUNT(*) FROM chats{where}", tuple(params))  # nosec B608 # _chat_filter emits internal predicates; params bind search and policy values
         row = cur.fetchone()
@@ -4208,10 +4414,16 @@ def list_chats(
     page: int = 0,
     include_last_message: bool = True,
     sort_by: str = "last_active",
+    archived: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Items of one page of list_chats_page."""
     return list_chats_page(
-        query=query, limit=limit, page=page, include_last_message=include_last_message, sort_by=sort_by
+        query=query,
+        limit=limit,
+        page=page,
+        include_last_message=include_last_message,
+        sort_by=sort_by,
+        archived=archived,
     ).items
 
 
@@ -4222,6 +4434,7 @@ def list_chats_page(
     include_last_message: bool = True,
     sort_by: str = "last_active",
     cursor: str | None = None,
+    archived: bool | None = None,
 ) -> PageResult:
     """Get chats matching the specified criteria.
 
@@ -4275,14 +4488,15 @@ def list_chats_page(
                 messages.is_from_me as last_is_from_me,
                 {_last_read_time_select(cur, "chats")},
                 messages.id IS NOT NULL as has_messages,
-                {sort_name} as sort_name
+                {sort_name} as sort_name,
+                {_chat_state_select(cur, "chats")}
             FROM chats
             {twin_join}
             {_last_message_join("chats", "messages")}
         """  # nosec B608 # fixed projections and internal twin/name/join SQL; cursor and filters are bound below
         ]
 
-        where_clauses, filter_params = _chat_filter(query, twins, cur)
+        where_clauses, filter_params = _chat_filter(query, twins, cur, archived=archived)
         params = [*twin_params, *filter_params]
 
         if where_clauses:
@@ -4349,6 +4563,7 @@ def list_chats_page(
                 last_is_from_me=chat_data[5],
                 last_read_time=parse_db_time(chat_data[6]) if chat_data[6] else None,
                 has_messages=bool(chat_data[7]),
+                **_chat_state_kwargs(chat_data[9:15]),
             )
             for chat_data in chats
         ]
@@ -4901,7 +5116,8 @@ def get_contact_chats_page(jid: str, limit: int = 20, page: int = 0, cursor: str
                 gm.is_admin,
                 gm.roster_seen_at,
                 {rank} as sort_rank,
-                {order_at} as sort_at
+                {order_at} as sort_at,
+                {_chat_state_select(cur, "c")}
             FROM candidate k
             LEFT JOIN chats c ON c.jid = k.jid
             LEFT JOIN spoke_in s ON s.chat_jid = k.jid
@@ -4933,6 +5149,7 @@ def get_contact_chats_page(jid: str, limit: int = 20, page: int = 0, cursor: str
                 last_is_from_me=chat_data[5],
                 last_read_time=parse_db_time(chat_data[6]) if chat_data[6] else None,
                 has_messages=bool(chat_data[7]),
+                **_chat_state_kwargs(chat_data[14:20]),
             )
             for chat_data in chats
         ]
@@ -5054,7 +5271,8 @@ def get_chat(chat_jid: str, include_last_message: bool = True, both_spellings: b
                 {last_message_select},
                 m.is_from_me as last_is_from_me,
                 {_last_read_time_select(cursor, "c")},
-                m.id IS NOT NULL as has_messages
+                m.id IS NOT NULL as has_messages,
+                {_chat_state_select(cursor, "c")}
             FROM chats c
             {_last_message_join("c", "m")}
             WHERE {_chat_jid_clause("c.jid", rows)} AND {policy_clause}
@@ -5077,6 +5295,7 @@ def get_chat(chat_jid: str, include_last_message: bool = True, both_spellings: b
             last_is_from_me=chat_data[5],
             last_read_time=parse_db_time(chat_data[6]) if chat_data[6] else None,
             has_messages=bool(chat_data[7]),
+            **_chat_state_kwargs(chat_data[8:14]),
         )
         twins.merge([chat])
         _apply_name_fallback([chat], phone_aliases=both_spellings)
@@ -5168,7 +5387,8 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any] | Non
                 m.sender as last_sender,
                 m.is_from_me as last_is_from_me,
                 {_last_read_time_select(cursor, "c")},
-                m.id IS NOT NULL as has_messages
+                m.id IS NOT NULL as has_messages,
+                {_chat_state_select(cursor, "c")}
             FROM chats c
             {_last_message_join("c", "m")}
             WHERE c.jid IN ({_placeholders(candidates)}) AND {policy_clause}
@@ -5218,6 +5438,7 @@ def get_direct_chat_by_contact(sender_phone_number: str) -> dict[str, Any] | Non
             last_is_from_me=chat_data[5],
             last_read_time=parse_db_time(chat_data[6]) if chat_data[6] else None,
             has_messages=bool(chat_data[7]),
+            **_chat_state_kwargs(chat_data[8:14]),
         )
         twins.merge([chat])
         _apply_name_fallback([chat])
@@ -8460,7 +8681,8 @@ def _mention_only_rows(
         SELECT chats.jid, chats.name, chats.last_message_time,
                {last_message_select},
                last_spoken.is_from_me, {read_marker},
-               1, MAX(messages.timestamp)
+               1, MAX(messages.timestamp),
+               {_chat_state_select(cur, "chats")}
         FROM chats
         JOIN messages ON messages.chat_jid = chats.jid
         {_last_message_join("chats", "last_spoken", spoken_only=True)}
@@ -8665,21 +8887,22 @@ def list_unanswered_page(
             {prefix}SELECT chats.jid, chats.name, chats.last_message_time,
                    {last_message_select},
                    messages.is_from_me, {read_marker},
-                   messages.id IS NOT NULL, messages.timestamp, {mention_column}
+                   messages.id IS NOT NULL, messages.timestamp,
+                   {_chat_state_select(cur, "chats")}, {mention_column}
             {from_where} {triage_clause} {keyset_clause}
             ORDER BY messages.timestamp DESC, chats.jid ASC
             LIMIT ?
             """,
             (*where_params, *triage_params, *keyset_params, limit + 1),
         )
-        # The historical nine columns stay the row the cursor and Chat read.
-        # Mention text and the mention-only flag travel beside them.
+        # The historical nine columns stay the row the cursor and Chat read,
+        # followed by the six chat-state columns. Mention text travels beside them.
         mention_text: dict[str, str | None] = {}
         forced_me: dict[str, bool] = {}
         rows = []
         for row in cur.fetchall():
-            rows.append(tuple(row)[:9])
-            mention_text[row[0]] = row[9]
+            rows.append(tuple(row)[:15])
+            mention_text[row[0]] = row[15]
         mentions_by_chat: dict[str, tuple[str, str]] = {}
         if include_group_mentions:
             # exclude_groups wins: it says "no groups", so no group is added back
@@ -8740,6 +8963,7 @@ def list_unanswered_page(
                 last_is_from_me=row[5],
                 last_read_time=parse_db_time(row[6]) if row[6] else None,
                 has_messages=bool(row[7]),
+                **_chat_state_kwargs(row[9:15]),
             )
             for row in rows
         ]

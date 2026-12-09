@@ -164,8 +164,9 @@ func (b *Bridge) boundedHistory(data *waHistorySync.HistorySync, now time.Time) 
 				b.Log.Infof("History age guard: dropped %d messages in chunk", dropped)
 			}
 		}
-		if len(rows) > 0 {
-			copyConversation := &waHistorySync.Conversation{ID: conversation.ID, Name: conversation.Name, DisplayName: conversation.DisplayName, UnreadCount: conversation.UnreadCount, MarkedAsUnread: conversation.MarkedAsUnread, EphemeralExpiration: conversation.EphemeralExpiration, EphemeralSettingTimestamp: conversation.EphemeralSettingTimestamp, Messages: rows}
+		hasChatState := conversation.Archived != nil || conversation.MuteEndTime != nil || conversation.MarkedAsUnread != nil
+		if len(rows) > 0 || hasChatState {
+			copyConversation := &waHistorySync.Conversation{ID: conversation.ID, Name: conversation.Name, DisplayName: conversation.DisplayName, UnreadCount: conversation.UnreadCount, MarkedAsUnread: conversation.MarkedAsUnread, Archived: conversation.Archived, MuteEndTime: conversation.MuteEndTime, EphemeralExpiration: conversation.EphemeralExpiration, EphemeralSettingTimestamp: conversation.EphemeralSettingTimestamp, Messages: rows}
 			copyData.Conversations = append(copyData.Conversations, copyConversation)
 		}
 	}

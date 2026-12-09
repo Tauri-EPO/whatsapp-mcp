@@ -704,6 +704,12 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.appStateRecovery.notify(v)
 	case *events.AppState:
 		b.handleCallLogEvent(v)
+	case *events.Archive:
+		b.recordChatArchive(v)
+	case *events.Mute:
+		b.recordChatMute(v)
+	case *events.MarkChatAsRead:
+		b.recordChatMarkRead(v)
 	case *events.Message:
 		// Process regular messages
 		b.handleMessage(v)
@@ -981,6 +987,7 @@ func (b *Bridge) streamReplacedActive() bool {
 func (b *Bridge) handleLiveConnected() {
 	b.streamReplacedUntil.Store(0)
 	b.startLabelSync()
+	b.startChatStateSync()
 	b.retryBlockedUndecryptableAccount()
 	b.restoreUndecryptableRequests()
 	b.clearConnectionProblem()
