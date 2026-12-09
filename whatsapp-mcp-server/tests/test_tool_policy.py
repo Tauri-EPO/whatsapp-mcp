@@ -39,6 +39,7 @@ EXPECTED_MUTATING = {
     "send_audio_message",
     "send_reaction",
     "send_typing",
+    "star_message",
     "mark_messages_read",
     "delete_message",
     "delete_messages_for_me",

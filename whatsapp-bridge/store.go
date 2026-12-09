@@ -232,6 +232,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureChatStateColumns(db); err != nil {
 		return err
 	}
+	if _, err := db.Exec(starredMessagesSchema); err != nil {
+		return fmt.Errorf("failed to ensure starred_messages table: %w", err)
+	}
 	if err := ensureColumn(db, "messages", "deleted_at", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("failed to ensure messages.deleted_at column: %w", err)
 	}

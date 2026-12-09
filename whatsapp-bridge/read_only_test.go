@@ -89,6 +89,7 @@ var readOnlyMutatingEndpoints = []struct {
 	{"/api/poll/send", `{"chat_jid":"5511999999999","question":"Almoço?","options":["Pizza","Sushi"],"selectable_count":1}`},
 	{"/api/react", `{"recipient":"5511999999999@s.whatsapp.net","message_id":"M1","emoji":"👍"}`},
 	{"/api/typing", `{"chat_jid":"5511999999999@s.whatsapp.net","is_typing":true}`},
+	{"/api/star", `{"chat_jid":"5511999999999@s.whatsapp.net","message_id":"M1","starred":true}`},
 	{"/api/mark-read", `{"chat_jid":"5511999999999@s.whatsapp.net","message_ids":["M1"]}`},
 	{"/api/chat/archive", `{"chat_jid":"5511999999999@s.whatsapp.net","archived":true}`},
 	{"/api/chat/delete", `{"chat_jid":"5511999999999@s.whatsapp.net","confirm":true}`},

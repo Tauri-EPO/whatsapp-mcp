@@ -76,6 +76,7 @@ TOOL_CALLS = [
     ("send_typing", lambda target: (target, True)),
     ("send_poll", lambda target: (target, "Almoço?", ["Pizza", "Sushi"], 1)),
     ("archive_chat", lambda target: (target, True)),
+    ("star_message", lambda target: (target, "MSG1", True)),
     ("delete_chat", lambda target: (target, False, True)),
     ("update_group", lambda target: (target, "Example")),
     ("mark_messages_read", lambda target: (["MSG1"], target)),

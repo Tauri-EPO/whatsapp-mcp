@@ -45,6 +45,17 @@ func chatStateSyncMarker(name appstate.WAPatchName) string {
 	return "chat_state_sync_" + string(name)
 }
 
+// chatStateSyncMarkers lists every durable full-sync backfill marker required
+// for a collection before startup sync switches to incremental fetches.
+// regular_high carries both mute and starred-message mutations, so stores that
+// synced chat state before starred-message support get one full backfill too.
+func chatStateSyncMarkers(name appstate.WAPatchName) []string {
+	if name == appstate.WAPatchRegularHigh {
+		return []string{chatStateSyncMarker(name), starredMessagesSyncMarker}
+	}
+	return []string{chatStateSyncMarker(name)}
+}
+
 func ensureChatStateColumns(db schemaWriter) error {
 	for _, col := range []struct{ name, spec string }{
 		{"archived", "BOOLEAN NOT NULL DEFAULT 0"},
@@ -487,13 +498,18 @@ func (b *Bridge) syncChatStateCollection(
 			return nil
 		}
 		fullSync := true
-		marker := chatStateSyncMarker(name)
+		var missingMarkers []string
 		if b.Store != nil && b.Store.db != nil {
-			applied, err := migrationAppliedContext(ctx, b.Store.db, marker)
-			if err != nil {
-				return err
+			for _, marker := range chatStateSyncMarkers(name) {
+				applied, err := migrationAppliedContext(ctx, b.Store.db, marker)
+				if err != nil {
+					return err
+				}
+				if !applied {
+					missingMarkers = append(missingMarkers, marker)
+				}
 			}
-			fullSync = !applied
+			fullSync = len(missingMarkers) > 0
 		}
 		attempted = true
 		if err := b.withSyncClientCallback(func() error { return fetch(ctx, name, fullSync) }); err != nil {
@@ -502,11 +518,13 @@ func (b *Bridge) syncChatStateCollection(
 		if fullSync && b.Store != nil && b.Store.db != nil {
 			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer recordCancel()
-			if err := b.retryBusy(func() error {
-				_, execErr := b.Store.db.ExecContext(recordCtx, "INSERT OR IGNORE INTO schema_migrations(name) VALUES (?)", marker)
-				return execErr
-			}); err != nil {
-				return fmt.Errorf("record chat-state sync marker %s: %w", marker, err)
+			for _, marker := range missingMarkers {
+				if err := b.retryBusy(func() error {
+					_, execErr := b.Store.db.ExecContext(recordCtx, "INSERT OR IGNORE INTO schema_migrations(name) VALUES (?)", marker)
+					return execErr
+				}); err != nil {
+					return fmt.Errorf("record chat-state sync marker %s: %w", marker, err)
+				}
 			}
 		}
 		return nil

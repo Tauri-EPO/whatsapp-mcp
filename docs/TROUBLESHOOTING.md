@@ -234,9 +234,11 @@ the event time and local admission time, so an ahead-of-time phone clock cannot
 mark later messages. A full-sync chat replay without an anchor marks nothing. Individual deletions
 match the message ID, chat aliases and direction. Sender metadata cannot
 veto that owner-authorized key when its namespace is unresolved or absent.
-The bridge does not track stars, so it cannot distinguish starred messages
-kept by "clear chat, keep starred"; those may also receive a mark within the
-range. No archive row or cached media is removed by these observations.
+Although the bridge tracks starred messages in `starred_messages` (via `events.Star`
+and `POST /api/star`), `clear_chat` phone-deletion marking does not exclude starred
+messages kept by "clear chat, keep starred"; those may still receive a
+`deleted_on_phone_at` mark within the range. No archive row or cached media is
+removed by these observations.
 
 Phone removals are logged and counted immediately when observed. Chat deletion
 and clearing produce a content-free INFO observation; individual delete-for-me

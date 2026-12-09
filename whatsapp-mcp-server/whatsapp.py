@@ -638,6 +638,8 @@ class Message:
     mentions: str | None = None
     # Structured interactive options (buttons, list rows, native flow, template buttons).
     interactive_options: dict[str, Any] | None = None
+    # True when starred on the phone or through star_message (starred_messages table).
+    starred: bool = False
 
 
 # One column list and one mapper for every query that yields Message rows.
@@ -650,6 +652,222 @@ MESSAGE_COLUMNS = (
     "messages.file_length, lower(hex(messages.file_sha256)), messages.sender_server, messages.location, messages.forwarding_score, "
     "messages.message_edit_timestamp, messages.original_content, messages.mentions, messages.interactive_options"
 )
+
+
+def _starred_messages_available(cursor: sqlite3.Cursor) -> bool:
+    """True when starred_messages exists in messages.db (memoised per file + schema_version)."""
+    return bool(
+        _schema_memo(
+            "starred_messages.exists",
+            MESSAGES_DB_PATH,
+            lambda: bool(
+                cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='starred_messages'").fetchone()
+            ),
+            schema=cursor,
+        )
+    )
+
+
+def _starred_chat_aliases(chat_jids: Sequence[str]) -> dict[str, list[str]]:
+    """Permitted chat JID aliases for joining starred_messages across all phone/LID twins.
+
+    Queries whatsmeow_lid_map with fetchall() so every LID mapped to a phone
+    number (and its Brazilian ninth-digit alternate) participates in monotonic
+    star/unstar resolution, even when a phone has more than one LID entry.
+    """
+    policy = CHAT_POLICY.effective()
+    unique_chats = list(dict.fromkeys(chat_jids))
+    aliases_by_chat: dict[str, list[str]] = {}
+
+    direct_chats: list[tuple[str, str, str]] = []
+    for chat_jid in unique_chats:
+        if not policy.allows(chat_jid):
+            aliases_by_chat[chat_jid] = [chat_jid]
+            continue
+        normalized = normalize_chat_entry(chat_jid)
+        user, _, server = normalized.rpartition("@")
+        if f"@{server}" not in DIRECT_JID_SUFFIXES or not user:
+            aliases_by_chat[chat_jid] = [chat_jid]
+            continue
+        direct_chats.append((chat_jid, user, server))
+
+    if not direct_chats:
+        return aliases_by_chat
+
+    lid_to_pns: dict[str, list[str]] = {}
+    pn_to_lids: dict[str, list[str]] = {}
+    if os.path.isfile(WHATSMEOW_DB_PATH):
+        try:
+            conn = _connect_whatsmeow_db()
+            try:
+                seed_lids = sorted({user for _jid, user, server in direct_chats if server == LID_SERVER})
+                seed_pns: set[str] = set()
+                for _jid, user, server in direct_chats:
+                    if server == DEFAULT_USER_SERVER:
+                        seed_pns.add(user)
+                        if alt := br_mobile_alternate(user):
+                            seed_pns.add(alt)
+
+                for lid in seed_lids:
+                    for (pn,) in conn.execute("SELECT pn FROM whatsmeow_lid_map WHERE lid = ?", (lid,)).fetchall():
+                        if pn:
+                            lid_to_pns.setdefault(lid, []).append(pn)
+                            seed_pns.add(pn)
+                            if alt := br_mobile_alternate(pn):
+                                seed_pns.add(alt)
+
+                for pn in sorted(seed_pns):
+                    for (lid,) in conn.execute("SELECT lid FROM whatsmeow_lid_map WHERE pn = ?", (pn,)).fetchall():
+                        if lid:
+                            pn_to_lids.setdefault(pn, []).append(lid)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+    for chat_jid, user, server in direct_chats:
+        candidates: list[str] = [chat_jid]
+        pns: list[str] = []
+        if server == DEFAULT_USER_SERVER:
+            pns.append(user)
+            if alt := br_mobile_alternate(user):
+                pns.append(alt)
+        elif server == LID_SERVER:
+            for pn in lid_to_pns.get(user, ()):
+                pns.append(pn)
+                if alt := br_mobile_alternate(pn):
+                    pns.append(alt)
+        for pn in dict.fromkeys(pns):
+            candidates.append(f"{pn}@{DEFAULT_USER_SERVER}")
+            for lid in pn_to_lids.get(pn, ()):
+                candidates.append(f"{lid}@{LID_SERVER}")
+        aliases_by_chat[chat_jid] = [
+            alias for alias in dict.fromkeys(candidates) if alias == chat_jid or policy.allows(alias)
+        ]
+
+    return aliases_by_chat
+
+
+def _annotate_starred(cursor: sqlite3.Cursor, messages: Sequence[Message]) -> None:
+    """Populate Message.starred in one batched query across permitted phone/LID twins.
+
+    Uses a dedicated cursor on the same read connection/snapshot so streaming
+    callers (export_messages) keep their outer cursor intact, and stages keys in
+    a connection-local TEMP table to avoid bind-parameter limits and keep all SQL
+    constant.
+    """
+    if not messages:
+        return
+    with closing(cursor.connection.cursor()) as lookup_cur:
+        if not _starred_messages_available(lookup_cur):
+            return
+        aliases_by_chat = _starred_chat_aliases([m.chat_jid for m in messages])
+        lookup_rows = list(
+            dict.fromkeys(
+                (m.chat_jid, alias, m.id) for m in messages for alias in aliases_by_chat.get(m.chat_jid, (m.chat_jid,))
+            )
+        )
+        if not lookup_rows:
+            return
+        lookup_cur.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS star_lookup_keys ("
+            "msg_chat_jid TEXT NOT NULL, "
+            "lookup_chat_jid TEXT NOT NULL, "
+            "message_id TEXT NOT NULL, "
+            "PRIMARY KEY (msg_chat_jid, lookup_chat_jid, message_id))"
+        )
+        lookup_cur.execute("DELETE FROM temp.star_lookup_keys")
+        lookup_cur.executemany(
+            "INSERT OR IGNORE INTO temp.star_lookup_keys (msg_chat_jid, lookup_chat_jid, message_id) VALUES (?, ?, ?)",
+            lookup_rows,
+        )
+        state: dict[tuple[str, str], bool] = {}
+        for msg_chat_jid, msg_id, starred, _updated_at in lookup_cur.execute(
+            "SELECT k.msg_chat_jid, k.message_id, s.starred, s.updated_at "
+            "FROM temp.star_lookup_keys k "
+            "JOIN starred_messages s ON s.chat_jid = k.lookup_chat_jid AND s.message_id = k.message_id "
+            "ORDER BY s.updated_at DESC, s.starred ASC"
+        ):
+            key = (msg_chat_jid, msg_id)
+            if key not in state:
+                state[key] = bool(starred)
+    for msg in messages:
+        msg.starred = state.get((msg.chat_jid, msg.id), False)
+
+
+def _stage_starred_filter(cursor: sqlite3.Cursor) -> str:
+    """Stage currently-starred (chat_jid, message_id) keys (twin-resolved) and return a constant WHERE clause."""
+    if not _starred_messages_available(cursor):
+        return "0 = 1"
+    with closing(cursor.connection.cursor()) as lookup_cur:
+        star_rows = lookup_cur.execute(
+            "SELECT chat_jid, message_id, updated_at FROM starred_messages WHERE starred = 1"
+        ).fetchall()
+        if not star_rows:
+            return "0 = 1"
+        aliases_by_chat = _starred_chat_aliases([row[0] for row in star_rows])
+        winning_keys: set[tuple[str, str]] = set()
+        target_aliases_needed: set[str] = set()
+        for star_chat, msg_id, _ts in star_rows:
+            aliases = aliases_by_chat.get(star_chat, [star_chat])
+            if len(aliases) == 1:
+                winning_keys.add((star_chat, msg_id))
+            else:
+                target_aliases_needed.update(aliases)
+        if target_aliases_needed:
+            target_aliases = _starred_chat_aliases(sorted(target_aliases_needed))
+            twin_candidates: list[tuple[str, str, str]] = []
+            for star_chat, msg_id, _ts in star_rows:
+                aliases = aliases_by_chat.get(star_chat, [star_chat])
+                if len(aliases) == 1:
+                    continue
+                for target_chat in aliases:
+                    for lookup_chat in target_aliases.get(target_chat, [target_chat]):
+                        twin_candidates.append((target_chat, lookup_chat, msg_id))
+            lookup_cur.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS star_lookup_keys ("
+                "msg_chat_jid TEXT NOT NULL, "
+                "lookup_chat_jid TEXT NOT NULL, "
+                "message_id TEXT NOT NULL, "
+                "PRIMARY KEY (msg_chat_jid, lookup_chat_jid, message_id))"
+            )
+            lookup_cur.execute("DELETE FROM temp.star_lookup_keys")
+            lookup_cur.executemany(
+                "INSERT OR IGNORE INTO temp.star_lookup_keys (msg_chat_jid, lookup_chat_jid, message_id) "
+                "VALUES (?, ?, ?)",
+                twin_candidates,
+            )
+            resolved_rows = lookup_cur.execute(
+                "SELECT k.msg_chat_jid, k.message_id, s.starred, s.updated_at "
+                "FROM temp.star_lookup_keys k "
+                "JOIN starred_messages s ON s.chat_jid = k.lookup_chat_jid AND s.message_id = k.message_id "
+                "ORDER BY s.updated_at DESC, s.starred ASC"
+            ).fetchall()
+            resolved: dict[tuple[str, str], bool] = {}
+            for target_chat, msg_id, starred, _ts in resolved_rows:
+                key = (target_chat, msg_id)
+                if key not in resolved:
+                    resolved[key] = bool(starred)
+            for key, is_starred in resolved.items():
+                if is_starred:
+                    winning_keys.add(key)
+        if not winning_keys:
+            return "0 = 1"
+        lookup_cur.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS starred_filter_keys ("
+            "chat_jid TEXT NOT NULL, "
+            "message_id TEXT NOT NULL, "
+            "PRIMARY KEY (chat_jid, message_id))"
+        )
+        lookup_cur.execute("DELETE FROM temp.starred_filter_keys")
+        lookup_cur.executemany(
+            "INSERT OR IGNORE INTO temp.starred_filter_keys (chat_jid, message_id) VALUES (?, ?)",
+            sorted(winning_keys),
+        )
+    return (
+        "EXISTS (SELECT 1 FROM temp.starred_filter_keys sf "
+        "WHERE sf.chat_jid = messages.chat_jid AND sf.message_id = messages.id)"
+    )
 
 
 def _message_column_names(cursor: sqlite3.Cursor) -> frozenset[str]:
@@ -1468,6 +1686,7 @@ def msg_to_dict(
         "edited_at": message.edited_at.isoformat() if message.edited_at else None,
         "original_content": message.original_content,
         "view_once": message.view_once,
+        "starred": bool(message.starred),
         "forwarding_score": message.forwarding_score,
         "forwarded": message.forwarding_score is not None,
         # Upstream VGP #311 documents WhatsApp "Forwarded many times" from score 5.
@@ -3175,9 +3394,12 @@ class MessageFilters:
     include_deleted: bool = True
     unread_only: bool = False
     mentions_me: bool = False
+    starred_only: bool = False
 
     def build(self, cur: sqlite3.Cursor) -> tuple[list[str], list[Any]]:
         _validate_filter_identifiers(self.chat_jid, self.exclude_chat_jid, self.sender_phone_number)
+        if not isinstance(self.starred_only, bool):
+            raise ToolError("invalid_argument", f"starred_only must be a boolean, got {self.starred_only!r}")
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -3233,6 +3455,9 @@ class MessageFilters:
             mention_clause, mention_params = mentions_me_predicate(cur, "messages")
             clauses.append(mention_clause)
             params.extend(mention_params)
+
+        if self.starred_only:
+            clauses.append(_stage_starred_filter(cur))
 
         return clauses, params
 
@@ -3543,6 +3768,7 @@ def count_messages(
     media_type: str | None = None,
     exclude_groups: bool = False,
     mentions_me: bool = False,
+    starred_only: bool = False,
 ) -> int:
     """How many messages match the list_messages filters, without returning any row."""
     # Resolve "who am I" before opening the database: it is a local read in the
@@ -3567,6 +3793,7 @@ def count_messages(
             include_deleted=include_deleted,
             unread_only=unread_only,
             mentions_me=mentions_me,
+            starred_only=starred_only,
         ).build(cur)
         if predicate.clause:
             where_clauses.append(predicate.clause)
@@ -3613,6 +3840,7 @@ def list_messages(
     media_type: str | None = None,
     exclude_groups: bool = False,
     mentions_me: bool = False,
+    starred_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Items of one page of list_messages_page (kept for callers that want a plain list)."""
     return list_messages_page(
@@ -3635,6 +3863,7 @@ def list_messages(
         media_type=media_type,
         exclude_groups=exclude_groups,
         mentions_me=mentions_me,
+        starred_only=starred_only,
     ).items
 
 
@@ -3659,6 +3888,7 @@ def list_messages_page(
     media_type: str | None = None,
     exclude_groups: bool = False,
     mentions_me: bool = False,
+    starred_only: bool = False,
 ) -> PageResult:
     """Get messages matching the specified criteria with optional context.
 
@@ -3744,6 +3974,7 @@ def list_messages_page(
             include_deleted=include_deleted,
             unread_only=unread_only,
             mentions_me=mentions_me,
+            starred_only=starred_only,
         ).build(cur)
 
         if predicate.clause:
@@ -3844,9 +4075,11 @@ def list_messages_page(
                 for ctx_msg in after_msgs:
                     _add(ctx_msg)
 
+            _annotate_starred(cur, messages_with_context)
             return PageResult(render(messages_with_context), next_cursor, has_more)
 
         # Return messages without context
+        _annotate_starred(cur, result)
         return PageResult(render(result), next_cursor, has_more)
 
     except sqlite3.Error as e:
@@ -4100,6 +4333,7 @@ def get_message_context(
 
         after_messages = [_row_to_message(msg) for msg in cursor.fetchall()]
 
+        _annotate_starred(cursor, [target_message, *before_messages, *after_messages])
         return MessageContext(message=target_message, before=before_messages, after=after_messages)
 
     except sqlite3.Error as e:
@@ -5218,7 +5452,9 @@ def get_last_interaction(jid: str) -> dict[str, Any] | None:
             _require_readable(jid)
             return None
 
-        return msg_to_dict(_row_to_message(msg_data))
+        message = _row_to_message(msg_data)
+        _annotate_starred(cursor, [message])
+        return msg_to_dict(message)
 
     except sqlite3.Error as e:
         logger.error("Database error: %s", e)
@@ -8281,6 +8517,7 @@ def list_unread(
             chats.append(chat_row)
         # One notes query for the whole call, not one per chat or per message.
         every_message = [message for chat in chats for message in chat["messages"]]
+        _annotate_starred(cursor, every_message)
         notes = fetch_media_notes(every_message)
         identities = fetch_sender_identities(every_message)
         mentions = mention_directory_for(every_message)
@@ -9146,6 +9383,22 @@ def archive_chat(chat_jid: str, archived: bool = True) -> dict[str, Any]:
         raise ToolError("invalid_argument", "chat_jid must be a full JID")
     _require_allowed(target)
     return _bridge_json(_bridge_request("POST", "/chat/archive", json={"chat_jid": target, "archived": archived}))
+
+
+def star_message(chat_jid: str, message_id: str, starred: bool = True) -> dict[str, Any]:
+    """Star or unstar a stored message through the bridge's app-state endpoint."""
+    target = (chat_jid or "").strip()
+    msg_id = (message_id or "").strip()
+    if "@" not in target or not all(target.rsplit("@", 1)):
+        raise ToolError("invalid_argument", "chat_jid must be a full JID")
+    if not msg_id:
+        raise ToolError("invalid_argument", "message_id must not be empty")
+    if not isinstance(starred, bool):
+        raise ToolError("invalid_argument", f"starred must be a boolean, got {starred!r}")
+    _require_allowed(target)
+    return _bridge_json(
+        _bridge_request("POST", "/star", json={"chat_jid": target, "message_id": msg_id, "starred": starred})
+    )
 
 
 def delete_chat(chat_jid: str, delete_media: bool = False, confirm: bool = False) -> dict[str, Any]:

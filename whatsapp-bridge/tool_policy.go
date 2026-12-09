@@ -51,6 +51,7 @@ var endpointTools = map[string][]string{
 	"/api/poll/send":            {"send_poll"},
 	"/api/react":                {"send_reaction"},
 	"/api/typing":               {"send_typing"},
+	"/api/star":                 {"star_message"},
 	"/api/mark-read":            {"mark_messages_read"},
 	"/api/chat/label":           {"label_chat"},
 	"/api/chat/archive":         {"archive_chat"},
