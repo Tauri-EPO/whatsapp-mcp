@@ -259,6 +259,8 @@ func TestRuntimeWebhookConnectionSubscriptionsAndSignatures(t *testing.T) {
 				t.Fatalf("configure=%d %s", code, data)
 			}
 			b.connectionEventWait = func(context.Context, time.Duration) bool { return true }
+			var connected atomic.Bool
+			b.Connected = connected.Load
 			lastID := ""
 			for _, transition := range []struct {
 				state, reason string
@@ -272,6 +274,7 @@ func TestRuntimeWebhookConnectionSubscriptionsAndSignatures(t *testing.T) {
 				{"paired", "pairing_succeeded", nil},
 			} {
 				if transition.event != nil {
+					connected.Store(transition.state == "connected")
 					b.handleEvent(transition.event, make(chan bool, 1))
 				} else {
 					b.notifyConnection(transition.state, transition.reason, true, false)
