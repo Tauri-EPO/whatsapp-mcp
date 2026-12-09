@@ -380,6 +380,44 @@ async def test_tools_accept_no_destination_argument(name):
             {"last_failure_status": -1},
             {},
         ),
+        (
+            {
+                "failing_since": "2026-12-09t12:00:00z",
+                "last_failure_at": "2026-12-09T12:00:00.5+23:59",
+            },
+            {
+                "failing_since": "2026-12-09t12:00:00z",
+                "last_failure_at": "2026-12-09T12:00:00.5+23:59",
+            },
+        ),
+        (
+            {"failing_since": "2026-12-09\n12:00:00Z", "last_failure_at": "2026-12-09\r12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09\x0012:00:00Z", "last_failure_at": "2026-12-09\x1b12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09\u202e12:00:00Z", "last_failure_at": "2026-12-09!12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-W50-3T12:00:00Z", "last_failure_at": "20261209T120000Z"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09T12Z", "last_failure_at": "2026-12-09T12:00:00+00:60"},
+            {},
+        ),
+        (
+            {"failing_since": "2026-12-09T12:00:00+24:00", "last_failure_at": "2026-02-30T12:00:00Z"},
+            {},
+        ),
+        (
+            {"failing_since": "٢٠٢٦-١٢-٠٩T12:00:00Z"},
+            {},
+        ),
     ],
 )
 def test_failure_period_fields_validated_and_optional(monkeypatch, period, expected):

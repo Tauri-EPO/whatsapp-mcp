@@ -165,7 +165,7 @@ accepts 1-100) consecutive failed subscribed message, connection and storage eve
 and at least 24 hours elapsed since `failing_since`. As an early cutoff, five
 consecutive HTTP 401/403 failures disable the receiver immediately with
 `reason: "auth_rejected"` regardless of the failure limit or 24-hour window (any
-2xx delivery or non-401/403 destination failure resets that auth streak). When
+subscribed-event 2xx delivery or non-401/403 destination failure resets that auth streak). When
 disabled, the receiver discards its queue. Status views (`/operator/v1/webhook`,
 `/operator/v1/health`, and `/api/webhook`) always report `failing_since`,
 `last_failure_at` and `last_failure_status` (`null` when unset; non-HTTP failures

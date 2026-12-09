@@ -199,6 +199,7 @@ type runtimeWebhook struct {
 	options                       runtimeWebhookOptions
 	state                         runtimeWebhookState
 	authFailures                  int
+	failingSinceMono              time.Time
 	generation                    *runtimeWebhookGeneration
 	lookup                        func(context.Context, string) ([]net.IPAddr, error)
 	dial                          func(context.Context, string, string) (net.Conn, error)
@@ -564,6 +565,7 @@ func (w *runtimeWebhook) configure(ctx context.Context, cfg runtimeWebhookConfig
 	u.RawQuery, u.ForceQuery = "", false
 	w.state = runtimeWebhookState{runtimeWebhookFilters: filters, URL: u.String(), Enabled: true, Events: append([]string{}, cfg.Events...), HeaderPrefix: cfg.HeaderPrefix, Fingerprint: hex.EncodeToString(sum[:8]), AuthSet: cfg.Authorization != "", AllowedChats: chatFilter}
 	w.authFailures = 0
+	w.failingSinceMono = time.Time{}
 	w.generation = g
 	if replay && w.lastConnection != nil {
 		w.enqueueLocked(g, runtimeWebhookEvent{Event: "connection.changed", connection: w.lastConnection})
@@ -587,6 +589,7 @@ func (w *runtimeWebhook) remove() {
 	w.generation = nil
 	w.state = runtimeWebhookState{}
 	w.authFailures = 0
+	w.failingSinceMono = time.Time{}
 }
 
 func webhookDelivery(event runtimeWebhookEvent) (runtimeWebhookDelivery, error) {
@@ -727,11 +730,26 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
+var retryAfterDateFormats = [...]string{
+	http.TimeFormat,
+	"Monday, 02-Jan-06 15:04:05 GMT",
+	time.ANSIC,
+}
+
+func parseHTTPDate(s string) (time.Time, bool) {
+	for _, layout := range retryAfterDateFormats {
+		if when, err := time.Parse(layout, s); err == nil {
+			return when, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // parseRetryAfter parses an RFC 9110 Retry-After value (delay-seconds or HTTP-date).
 // Overflowing ASCII digit strings cap to maxDelay; past HTTP-dates clamp to 0 so
 // callers floor the wait at exponential backoff.
 func parseRetryAfter(raw string, now time.Time, maxDelay time.Duration) (time.Duration, bool) {
-	s := strings.TrimSpace(raw)
+	s := strings.Trim(raw, " \t")
 	if s == "" {
 		return 0, false
 	}
@@ -742,8 +760,8 @@ func parseRetryAfter(raw string, now time.Time, maxDelay time.Duration) (time.Du
 		}
 		return time.Duration(secs) * time.Second, true
 	}
-	when, err := http.ParseTime(s)
-	if err != nil {
+	when, ok := parseHTTPDate(s)
+	if !ok {
 		return 0, false
 	}
 	delay := when.Sub(now)
@@ -796,7 +814,9 @@ func (w *runtimeWebhook) deliver(ctx context.Context, g *runtimeWebhookGeneratio
 			status: resp.StatusCode,
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			res.retryAfter, res.hasRetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), w.currentTime(), w.maxRetryAfter)
+			if values := resp.Header.Values("Retry-After"); len(values) == 1 {
+				res.retryAfter, res.hasRetryAfter = parseRetryAfter(values[0], w.currentTime(), w.maxRetryAfter)
+			}
 		}
 		return res
 	}
@@ -830,6 +850,7 @@ func (w *runtimeWebhook) attempt(ctx context.Context, g *runtimeWebhookGeneratio
 			w.state.LastSuccess = &now
 			w.state.Failures = 0
 			w.state.FailingSince = nil
+			w.failingSinceMono = time.Time{}
 			w.state.Reason = ""
 			w.authFailures = 0
 		}
@@ -855,6 +876,7 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 			reason := "expired"
 			destinationFailure := ""
 			destinationStatus := 0
+			hadNonAuthFailure := false
 			for attempt := range 5 {
 				if ctx.Err() != nil {
 					break
@@ -870,6 +892,9 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 				}
 				destinationFailure = reason
 				destinationStatus = res.status
+				if res.status != http.StatusUnauthorized && res.status != http.StatusForbidden {
+					hadNonAuthFailure = true
+				}
 				if attempt == 4 || (res.status >= 300 && res.status < 500 && res.status != http.StatusRequestTimeout && res.status != http.StatusTooManyRequests) {
 					break
 				}
@@ -896,14 +921,16 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 				w.dropLocked(reason, 1)
 				if active && destinationFailure != "" {
 					w.failures.Add(1)
-					now := w.currentTime().UTC()
+					rawNow := w.currentTime()
+					nowUTC := rawNow.UTC()
 					w.state.Failures++
 					w.state.Reason = reason
 					if w.state.FailingSince == nil {
-						since := now
+						since := nowUTC
 						w.state.FailingSince = &since
+						w.failingSinceMono = rawNow
 					}
-					failedAt := now
+					failedAt := nowUTC
 					w.state.LastFailureAt = &failedAt
 					if destinationStatus != 0 {
 						status := destinationStatus
@@ -912,7 +939,11 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 						w.state.LastFailureStatus = nil
 					}
 					if destinationStatus == http.StatusUnauthorized || destinationStatus == http.StatusForbidden {
-						w.authFailures++
+						if hadNonAuthFailure {
+							w.authFailures = 1
+						} else {
+							w.authFailures++
+						}
 					} else {
 						w.authFailures = 0
 					}
@@ -922,7 +953,7 @@ func (w *runtimeWebhook) run(g *runtimeWebhookGeneration) {
 						g.cancel()
 						w.log.Errorf("Runtime webhook automatically disabled after %d consecutive auth failures", w.authFailures)
 						w.drainLocked(g, "disabled")
-					} else if w.state.Failures >= w.options.FailureLimit && now.Sub(*w.state.FailingSince) >= w.failureWindow {
+					} else if w.state.Failures >= w.options.FailureLimit && rawNow.Sub(w.failingSinceMono) >= w.failureWindow {
 						w.state.Enabled = false
 						g.cancel()
 						w.log.Errorf("Runtime webhook automatically disabled after %d failed events", w.state.Failures)

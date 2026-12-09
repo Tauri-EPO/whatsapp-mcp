@@ -455,6 +455,154 @@ func TestRuntimeWebhookAuthRejectedEarlyCutoff(t *testing.T) {
 			t.Fatalf("49x500 + 1x401 wrong disable reason: %+v", s)
 		}
 	})
+
+	t.Run("intervening non-auth retry breaks prior auth streak", func(t *testing.T) {
+		var mu sync.Mutex
+		var script []int
+		b, server, destination, receipts, _ := runtimeWebhookFixture(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			code := http.StatusInternalServerError
+			if len(script) > 0 {
+				code = script[0]
+				script = script[1:]
+			}
+			mu.Unlock()
+			w.WriteHeader(code)
+		})
+		rw := b.RuntimeWebhook
+		clock := newFakeWebhookClock(t0)
+		rw.options.FailureLimit = 50
+		rw.now = clock.Now
+		rw.wait = func(context.Context, time.Duration) bool { return true }
+		configureWebhookHTTP(t, server, destination)
+
+		enqueueScript := func(codes []int, step uint64) {
+			t.Helper()
+			mu.Lock()
+			script = append([]int{}, codes...)
+			mu.Unlock()
+			clock.Set(clock.Now().Add(time.Second))
+			failOneWebhookEvent(t, rw, receipts, len(codes), step)
+		}
+
+		// (a) 4x 401 events + 1 event getting [500, 401] stays enabled with failures=5 and authFailures=1.
+		var total uint64
+		for range 4 {
+			total++
+			enqueueScript([]int{http.StatusUnauthorized}, total)
+		}
+		total++
+		enqueueScript([]int{http.StatusInternalServerError, http.StatusUnauthorized}, total)
+		s := rw.snapshot()
+		rw.mu.Lock()
+		authStreak := rw.authFailures
+		rw.mu.Unlock()
+		if !s.Enabled || s.Failures != 5 || s.Reason != "http_401" || authStreak != 1 {
+			t.Fatalf("4x401 + [500,401] did not break streak: state=%+v authFailures=%d", s, authStreak)
+		}
+
+		// (b) Alternating [500, 401] across 5 events stays enabled with authFailures=1 each time.
+		configureWebhookHTTP(t, server, destination)
+		for range 5 {
+			total++
+			enqueueScript([]int{http.StatusInternalServerError, http.StatusUnauthorized}, total)
+			s = rw.snapshot()
+			rw.mu.Lock()
+			authStreak = rw.authFailures
+			rw.mu.Unlock()
+			if !s.Enabled || s.Reason == "auth_rejected" || authStreak != 1 {
+				t.Fatalf("alternating [500,401] triggered auth_rejected: state=%+v authFailures=%d", s, authStreak)
+			}
+		}
+
+		// (c) [500, 401] followed by 4x 401 disables with auth_rejected (5 consecutive 401 responses).
+		configureWebhookHTTP(t, server, destination)
+		total++
+		enqueueScript([]int{http.StatusInternalServerError, http.StatusUnauthorized}, total)
+		for i := range 3 {
+			total++
+			enqueueScript([]int{http.StatusUnauthorized}, total)
+			if s = rw.snapshot(); !s.Enabled {
+				t.Fatalf("disabled early on follow-up 401 #%d: %+v", i+1, s)
+			}
+		}
+		total++
+		enqueueScript([]int{http.StatusUnauthorized}, total)
+		s = rw.snapshot()
+		if s.Enabled || s.Reason != "auth_rejected" || s.Failures != 5 || s.LastFailureStatus == nil || *s.LastFailureStatus != http.StatusUnauthorized {
+			t.Fatalf("[500,401] + 4x401 did not disable with auth_rejected: %+v", s)
+		}
+	})
+}
+
+func TestRuntimeWebhookFailureWindowUsesMonotonicClock(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusBadRequest)
+	b, server, destination, receipts, _ := runtimeWebhookFixture(t, &status)
+	rw := b.RuntimeWebhook
+	rw.options.FailureLimit = 2
+	rw.failureWindow = 24 * time.Hour
+	configureWebhookHTTP(t, server, destination)
+
+	// Failure 1 under production time.Now(): failingSinceMono retains Go's monotonic reading (m=).
+	failOneWebhookEvent(t, rw, receipts, 1, 1)
+	rw.mu.Lock()
+	mono := rw.failingSinceMono
+	rw.mu.Unlock()
+	if mono.IsZero() || !strings.Contains(mono.String(), "m=") {
+		t.Fatalf("failingSinceMono lost monotonic reading: %q", mono.String())
+	}
+	s := rw.snapshot()
+	if s.FailingSince == nil || s.FailingSince.Location() != time.UTC || strings.Contains(s.FailingSince.String(), "m=") {
+		t.Fatalf("FailingSince must be UTC wall time without monotonic reading: %v", s.FailingSince)
+	}
+
+	// Simulate a forward wall-clock jump by backdating serialized FailingSince 48h while
+	// failingSinceMono keeps its real monotonic origin: failure 2 must NOT disable.
+	rw.mu.Lock()
+	past := rw.state.FailingSince.Add(-48 * time.Hour)
+	rw.state.FailingSince = &past
+	rw.mu.Unlock()
+	failOneWebhookEvent(t, rw, receipts, 1, 2)
+	if s = rw.snapshot(); !s.Enabled || s.Failures != 2 {
+		t.Fatalf("forward wall-clock jump bypassed monotonic failure window: %+v", s)
+	}
+
+	// 2xx subscribed delivery resets failingSinceMono.
+	status.Store(http.StatusNoContent)
+	rw.enqueue(runtimeWebhookEvent{Event: "message.received", Type: "text"}, true)
+	_ = receiveWebhook(t, receipts)
+	waitWebhookCondition(t, "2xx resets failingSinceMono", func() bool {
+		return rw.snapshot().LastSuccess != nil
+	})
+	rw.mu.Lock()
+	mono = rw.failingSinceMono
+	rw.mu.Unlock()
+	if !mono.IsZero() {
+		t.Fatalf("2xx did not reset failingSinceMono: %v", mono)
+	}
+
+	// PUT configure and DELETE remove both reset failingSinceMono.
+	status.Store(http.StatusBadRequest)
+	failOneWebhookEvent(t, rw, receipts, 1, 3)
+	configureWebhookHTTP(t, server, destination)
+	rw.mu.Lock()
+	mono = rw.failingSinceMono
+	rw.mu.Unlock()
+	if !mono.IsZero() {
+		t.Fatalf("configure did not reset failingSinceMono: %v", mono)
+	}
+
+	failOneWebhookEvent(t, rw, receipts, 1, 4)
+	if code, _ := webhookOperatorRequest(t, server, http.MethodDelete, "/operator/v1/webhook", ""); code != http.StatusNoContent {
+		t.Fatalf("delete=%d", code)
+	}
+	rw.mu.Lock()
+	mono = rw.failingSinceMono
+	rw.mu.Unlock()
+	if !mono.IsZero() {
+		t.Fatalf("remove did not reset failingSinceMono: %v", mono)
+	}
 }
 
 func httpStatusText(code int32) string {
@@ -663,6 +811,9 @@ func TestRuntimeWebhookRetryAfterParsingAndBackoff(t *testing.T) {
 		{"whitespace only", "   \t ", 0, false},
 		{"zero seconds", "0", 0, true},
 		{"trimmed integer", "  15  ", 15 * time.Second, true},
+		{"OWS tab trimmed", "\t15\t", 15 * time.Second, true},
+		{"vertical tab and form feed", "\v30\f", 0, false},
+		{"nbsp whitespace", "\u00a030", 0, false},
 		{"large integer", "120", 120 * time.Second, true},
 		{"leading zeros", "007", 7 * time.Second, true},
 		{"duration overflow integer", "9223372037", maxDelay, true},
@@ -672,10 +823,14 @@ func TestRuntimeWebhookRetryAfterParsingAndBackoff(t *testing.T) {
 		{"float", "1.5", 0, false},
 		{"trailing unit", "5s", 0, false},
 		{"trailing junk", "5 seconds", 0, false},
+		{"comma combined", "10, 45", 0, false},
 		{"non-ascii digits", "٥", 0, false},
 		{"garbage", "soon", 0, false},
 		{"future IMF-fixdate", now.Add(25 * time.Second).Format(http.TimeFormat), 25 * time.Second, true},
-		{"future RFC850", now.Add(18 * time.Second).Format(time.RFC850), 18 * time.Second, true},
+		{"future RFC850 GMT", now.Add(18 * time.Second).Format("Monday, 02-Jan-06 15:04:05 GMT"), 18 * time.Second, true},
+		{"non-GMT RFC850 numeric offset", "Wednesday, 09-Dec-26 15:00:30 -03", 0, false},
+		{"non-GMT RFC850 EST", "Wednesday, 09-Dec-26 18:00:30 EST", 0, false},
+		{"non-GMT RFC850 UTC", "Wednesday, 09-Dec-26 18:00:30 UTC", 0, false},
 		{"future ANSIC", now.Add(12 * time.Second).Format(time.ANSIC), 12 * time.Second, true},
 		{"exact now date", now.Format(http.TimeFormat), 0, true},
 		{"past date", now.Add(-30 * time.Second).Format(http.TimeFormat), 0, true},
@@ -692,74 +847,92 @@ func TestRuntimeWebhookRetryAfterParsingAndBackoff(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		statusCode int
-		header     string
+		headers    []string
 		wantDelays []time.Duration
 	}{
 		{
 			name:       "429 integer overrides smaller backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     "15",
+			headers:    []string{"15"},
 			wantDelays: []time.Duration{15 * time.Second, 15 * time.Second, 15 * time.Second, 15 * time.Second},
 		},
 		{
 			name:       "429 small integer floored at exponential backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     "3",
+			headers:    []string{"3"},
 			wantDelays: []time.Duration{3 * time.Second, 3 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "429 HTTP-date",
 			statusCode: http.StatusTooManyRequests,
-			header:     now.Add(25 * time.Second).Format(http.TimeFormat),
+			headers:    []string{now.Add(25 * time.Second).Format(http.TimeFormat)},
 			wantDelays: []time.Duration{25 * time.Second, 25 * time.Second, 25 * time.Second, 25 * time.Second},
 		},
 		{
 			name:       "429 huge integer capped at maxRetryAfter",
 			statusCode: http.StatusTooManyRequests,
-			header:     "999999999999999999999999999999",
+			headers:    []string{"999999999999999999999999999999"},
 			wantDelays: []time.Duration{60 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second},
 		},
 		{
 			name:       "429 zero stays floored at exponential backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     "0",
+			headers:    []string{"0"},
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "429 past date stays floored at exponential backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     now.Add(-10 * time.Second).Format(http.TimeFormat),
+			headers:    []string{now.Add(-10 * time.Second).Format(http.TimeFormat)},
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "429 invalid header falls back to exponential backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     "-10",
+			headers:    []string{"-10"},
+			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
+		},
+		{
+			name:       "429 duplicate valid headers fall back to exponential backoff",
+			statusCode: http.StatusTooManyRequests,
+			headers:    []string{"10", "45"},
+			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
+		},
+		{
+			name:       "429 duplicate valid and garbage headers fall back to exponential backoff",
+			statusCode: http.StatusTooManyRequests,
+			headers:    []string{"10", "garbage"},
+			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
+		},
+		{
+			name:       "429 duplicate empty and valid headers fall back to exponential backoff",
+			statusCode: http.StatusTooManyRequests,
+			headers:    []string{"", "45"},
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "429 missing header uses exponential backoff",
 			statusCode: http.StatusTooManyRequests,
-			header:     "",
+			headers:    nil,
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "503 ignores Retry-After",
 			statusCode: http.StatusServiceUnavailable,
-			header:     "45",
+			headers:    []string{"45"},
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 		{
 			name:       "408 ignores Retry-After",
 			statusCode: http.StatusRequestTimeout,
-			header:     "45",
+			headers:    []string{"45"},
 			wantDelays: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
 		},
 	} {
 		t.Run("backoff/"+tc.name, func(t *testing.T) {
 			b, server, destination, receipts, _ := runtimeWebhookFixture(t, nil, func(w http.ResponseWriter, _ *http.Request) {
-				if tc.header != "" {
-					w.Header().Set("Retry-After", tc.header)
+				for _, value := range tc.headers {
+					w.Header().Add("Retry-After", value)
 				}
 				w.WriteHeader(tc.statusCode)
 			})

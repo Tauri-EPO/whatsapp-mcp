@@ -8145,6 +8145,9 @@ WEBHOOK_FILTER_FIELDS = (
 )
 WEBHOOK_CHAT_FILTER_MODES = ("all", "list")
 WEBHOOK_FAILURE_PERIOD_TIME_FIELDS = ("failing_since", "last_failure_at")
+WEBHOOK_RFC3339_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
 
 
 def _safe_webhook_reason(reason: Any) -> str:
@@ -8173,13 +8176,13 @@ def _safe_webhook_reason(reason: Any) -> str:
 
 
 def _valid_webhook_timestamp(value: Any) -> bool:
-    if not isinstance(value, str) or not value or len(value) > 64:
+    if not isinstance(value, str) or not value.isascii() or WEBHOOK_RFC3339_RE.fullmatch(value) is None:
         return False
     try:
-        parsed = datetime.fromisoformat(value)
+        datetime.fromisoformat(value.upper())
     except ValueError:
         return False
-    return parsed.tzinfo is not None
+    return True
 
 
 def _webhook_status(
