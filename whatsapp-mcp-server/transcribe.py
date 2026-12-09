@@ -14,20 +14,22 @@ import asyncio
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import wave
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 import httpx
 
@@ -52,6 +54,18 @@ HTTP_UPLOAD_LIMIT = 25_000_000
 HTTP_RESPONSE_LIMIT = 1024 * 1024
 MAX_HTTP_AUDIO_BYTES = 256 * 1024 * 1024
 MAX_HTTP_AUDIO_SECONDS = 24 * 60 * 60
+CHAT_CONTEXT_BEFORE = 12
+CHAT_CONTEXT_AFTER = 4
+CHAT_CONTEXT_MAX_TERMS = 16
+CHAT_CONTEXT_MAX_CHARS = 240
+CHAT_CONTEXT_MAX_TERM_CHARS = 48
+CHAT_CONTEXT_MAX_MESSAGE_CHARS = 4096
+_URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+_EMAIL_OR_JID_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@\S+")
+_NUMERIC_MENTION_RE = re.compile(r"(?<!\w)@\d+\b")
+_SENTENCE_SPLIT_RE = re.compile(r"(?:[\n!?;:]+|\.(?:\s+|$))")
+_WORD_RE = re.compile(r"[^\W\d_](?:[^\W_]|[-'.](?=[^\W_]))*")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _activity_lock = threading.Lock()
 _activity: OrderedDict[tuple[str, str | None, str | None], dict[str, datetime]] = OrderedDict()
 
@@ -343,10 +357,139 @@ def convert_to_wav16k(input_file: str, output_file: str) -> str:
     return output_file
 
 
-def _transcribe_via_server(wav_path: str, config: WhisperConfig, language: str) -> str:
+def _clean_context_text(text: str) -> str:
+    text = unicodedata.normalize("NFC", text[:CHAT_CONTEXT_MAX_MESSAGE_CHARS])
+    text = text.replace("\u2019", "'").replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(ch if ch in ("\n", "\t") or unicodedata.category(ch)[0] != "C" else " " for ch in text)
+    return _NUMERIC_MENTION_RE.sub(" ", _EMAIL_OR_JID_RE.sub(" ", _URL_RE.sub(" ", text)))
+
+
+def _normalize_term(word: str) -> str:
+    return word[:-2] if len(word) > 3 and word.endswith(("'s", "'S")) else word
+
+
+_I_CONTRACTIONS = frozenset({"i'm", "i'll", "i've", "i'd"})
+
+
+def _is_standalone_term(word: str) -> bool:
+    """Acronyms and mixed-case, alphanumeric or dotted technical names kept at any position."""
+    if not (2 <= len(word) <= CHAT_CONTEXT_MAX_TERM_CHARS) or word.casefold() in _I_CONTRACTIONS:
+        return False
+    letters = [ch for ch in word if ch.isalpha()]
+    if len(word) <= 12 and len(letters) >= 2 and all(ch.isupper() for ch in letters):
+        return True
+    return (any(ch.isupper() for ch in word[1:]) and any(ch.islower() for ch in word)) or (
+        word[0].isupper() and (any(ch.isdigit() for ch in word) or "." in word)
+    )
+
+
+def _is_plain_title_word(word: str) -> bool:
+    return (
+        2 <= len(word) <= CHAT_CONTEXT_MAX_TERM_CHARS
+        and word[0].isupper()
+        and any(ch.islower() for ch in word[1:])
+        and word.casefold() not in _I_CONTRACTIONS
+        and not _is_standalone_term(word)
+    )
+
+
+def extract_chat_glossary(
+    messages: Sequence[str],
+    *,
+    max_terms: int = CHAT_CONTEXT_MAX_TERMS,
+    max_chars: int = CHAT_CONTEXT_MAX_CHARS,
+) -> str:
+    """Extract a short, bounded glossary of likely proper names and acronyms."""
+    if max_terms <= 0 or max_chars <= 0:
+        return ""
+    terms: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+
+    def add_term(candidate: str) -> None:
+        nonlocal total_chars
+        term = candidate.strip()
+        key = term.casefold()
+        added = len(term) + (2 if terms else 0)
+        if (
+            not term
+            or len(term) > CHAT_CONTEXT_MAX_TERM_CHARS
+            or key in seen
+            or len(terms) >= max_terms
+            or total_chars + added > max_chars
+        ):
+            return
+        seen.add(key)
+        terms.append(term)
+        total_chars += added
+
+    for raw in messages:
+        if len(terms) >= max_terms:
+            break
+        for sentence in _SENTENCE_SPLIT_RE.split(_clean_context_text(raw)):
+            matches = list(_WORD_RE.finditer(sentence))
+            if not matches:
+                continue
+            alpha = [m.group(0) for m in matches if any(ch.isalpha() for ch in m.group(0))]
+            if len(alpha) >= 4 and sum(1 for tok in alpha if tok.isupper()) >= len(alpha) * 0.75:
+                continue
+            idx = 0
+            while idx < len(matches) and len(terms) < max_terms:
+                tok = _normalize_term(matches[idx].group(0))
+                if idx > 0 and _is_plain_title_word(tok):
+                    end = idx + 1
+                    while end < len(matches) and not sentence[matches[end - 1].end() : matches[end].start()].strip():
+                        if not _is_plain_title_word(_normalize_term(matches[end].group(0))):
+                            break
+                        end += 1
+                    if end - idx >= 2:
+                        if end - idx <= 3:
+                            add_term(" ".join(_normalize_term(matches[p].group(0)) for p in range(idx, end)))
+                        idx = end
+                        continue
+                if _is_standalone_term(tok) or (idx > 0 and _is_plain_title_word(tok)):
+                    add_term(tok)
+                idx += 1
+    return ", ".join(terms)
+
+
+def _redact_prompt(message: str, prompt: str | None) -> str:
+    """Scrub chat glossary text, encoded variants and terms from backend error strings."""
+    clean = unicodedata.normalize("NFC", (prompt or "").strip())
+    if not clean or not message:
+        return message
+    message = _ANSI_ESCAPE_RE.sub("", unicodedata.normalize("NFC", message))
+    parts = [part.strip() for part in clean.split(",") if part.strip()]
+    words = [word for part in parts if " " in part for word in part.split() if len(word) >= 3]
+    targets = sorted(dict.fromkeys([clean, *parts, *words]), key=len, reverse=True)
+    for target in targets:
+        encoded: list[str] = []
+        for variant in dict.fromkeys((target, target.lower())):
+            json_form = json.dumps(variant)[1:-1]
+            if json_form != variant:
+                encoded.append(r"(?:\s|\\[nrt])+".join(re.escape(piece) for piece in json_form.split()))
+            for url_form in (quote(variant, safe=""), quote_plus(variant)):
+                if url_form != variant:
+                    encoded.append(re.escape(url_form))
+        if "'" in target:
+            repr_form = target.replace("'", r"\'")
+            encoded.append(r"\s+".join(re.escape(piece) for piece in repr_form.split()))
+        for pattern in dict.fromkeys(encoded):
+            message = re.sub(pattern, "[redacted]", message, flags=re.IGNORECASE)
+        body = r"\s+".join(re.escape(piece) for piece in target.split())
+        prefix = r"(?<![^\W_])" if target[0].isalnum() else ""
+        suffix = r"(?![^\W_])" if target[-1].isalnum() else ""
+        message = re.sub(prefix + body + suffix, "[redacted]", message, flags=re.IGNORECASE)
+    return message
+
+
+def _transcribe_via_server(wav_path: str, config: WhisperConfig, language: str, prompt: str | None = None) -> str:
     data = {"response_format": "json", "temperature": "0.0"}
     if language and language != "auto":
         data["language"] = language
+    clean_prompt = (prompt or "").strip()
+    if clean_prompt:
+        data["prompt"] = clean_prompt
     if not config.url:
         raise BackendUnavailableError("WHISPER_URL is not set")
     try:
@@ -368,23 +511,26 @@ def _transcribe_via_server(wav_path: str, config: WhisperConfig, language: str) 
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise BackendUnavailableError(f"whisper server request failed: {exc}") from None
     if response.status_code in OUTAGE_STATUSES:
-        raise BackendUnavailableError(f"whisper server returned HTTP {response.status_code}: {response.text[:300]}")
+        detail = _redact_prompt(response.text, clean_prompt)[:300]
+        raise BackendUnavailableError(f"whisper server returned HTTP {response.status_code}: {detail}")
     if response.status_code != 200:
-        raise TranscriptionError(f"whisper server returned HTTP {response.status_code}: {response.text[:300]}")
+        detail = _redact_prompt(response.text, clean_prompt)[:300]
+        raise TranscriptionError(f"whisper server returned HTTP {response.status_code}: {detail}")
     try:
         payload = response.json()
     except (json.JSONDecodeError, ValueError):
         # Some builds answer text/plain for response_format=text; accept that too.
         return response.text.strip()
     if isinstance(payload, dict) and "error" in payload:
-        raise TranscriptionError(f"whisper server error: {payload['error']}")
+        raise TranscriptionError(f"whisper server error: {_redact_prompt(str(payload['error']), clean_prompt)}")
     text = payload.get("text") if isinstance(payload, dict) else None
     if text is None:
-        raise TranscriptionError(f"whisper server returned no text: {str(payload)[:300]}")
+        detail = _redact_prompt(str(payload), clean_prompt)[:300]
+        raise TranscriptionError(f"whisper server returned no text: {detail}")
     return str(text).strip()
 
 
-def _transcribe_via_cli(wav_path: str, config: WhisperConfig, language: str) -> str:
+def _transcribe_via_cli(wav_path: str, config: WhisperConfig, language: str, prompt: str | None = None) -> str:
     # Half a CLI backend (no model, no binary) is a broken deployment, not a
     # file this machine cannot read: BackendUnavailableError, so nothing is parked.
     if not config.model:
@@ -399,6 +545,9 @@ def _transcribe_via_cli(wav_path: str, config: WhisperConfig, language: str) -> 
     cmd = [binary, "-m", config.model, "-f", wav_path, "-otxt", "-of", out_prefix, "-np", "-nt"]
     if language and language != "auto":
         cmd += ["-l", language]
+    clean_prompt = (prompt or "").strip()
+    if clean_prompt:
+        cmd += ["--prompt", clean_prompt]
     try:
         subprocess.run(
             cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=config.timeout_s
@@ -406,7 +555,8 @@ def _transcribe_via_cli(wav_path: str, config: WhisperConfig, language: str) -> 
     except subprocess.TimeoutExpired:
         raise TranscriptionError(f"whisper-cli timed out after {config.timeout_s}s") from None
     except subprocess.CalledProcessError as exc:
-        raise TranscriptionError(f"whisper-cli failed (exit {exc.returncode}): {exc.stderr.strip()[:500]}") from None
+        stderr = _redact_prompt((exc.stderr or "").strip(), clean_prompt)[:500]
+        raise TranscriptionError(f"whisper-cli failed (exit {exc.returncode}): {stderr}") from None
 
     txt_path = out_prefix + ".txt"
     try:
@@ -668,16 +818,26 @@ async def _transcribe_http_request(source: Path, config: WhisperConfig, language
 
 
 def transcribe_file(
-    audio_path: str, language: str | None = None, config: WhisperConfig | None = None, *, source: str = "tool"
+    audio_path: str,
+    language: str | None = None,
+    config: WhisperConfig | None = None,
+    *,
+    source: str = "tool",
+    prompt: str | None = None,
 ) -> dict:
     config = config or load_config()
-    result = _metered_transcribe_file(audio_path, language, config, source=source)
+    result = _metered_transcribe_file(audio_path, language, config, source=source, prompt=prompt)
     _transcription_activity(config, "last_success_at")
     return result
 
 
 def _metered_transcribe_file(
-    audio_path: str, language: str | None = None, config: WhisperConfig | None = None, *, source: str = "tool"
+    audio_path: str,
+    language: str | None = None,
+    config: WhisperConfig | None = None,
+    *,
+    source: str = "tool",
+    prompt: str | None = None,
 ) -> dict:
     from transcription_usage import admission
 
@@ -694,14 +854,19 @@ def _metered_transcribe_file(
         if duration <= 0:
             raise TranscriptionError("Audio contains no decoded samples")
         with admission(duration, config.provider, model, source):
-            result = _transcribe_wav(prepared, config, (language or "").strip() or config.language)
+            result = _transcribe_wav(prepared, config, (language or "").strip() or config.language, prompt=prompt)
             if not isinstance(result.get("text"), str) or not result["text"].strip():
                 raise TranscriptionError("Whisper backend returned no non-empty transcript")
     return {**result, "duration_s": duration, "provider": config.provider, "model": model}
 
 
 def _transcribe_file(
-    audio_path: str, language: str | None = None, config: WhisperConfig | None = None, *, source: str = "tool"
+    audio_path: str,
+    language: str | None = None,
+    config: WhisperConfig | None = None,
+    *,
+    source: str = "tool",
+    prompt: str | None = None,
 ) -> dict:
     """Transcribe an audio file with the configured whisper backend.
 
@@ -736,13 +901,19 @@ def _transcribe_file(
 
     with tempfile.TemporaryDirectory(prefix="wa-whisper-") as tmp:
         wav_path = convert_to_wav16k(audio_path, os.path.join(tmp, "audio.wav"))
-        return _transcribe_wav(wav_path, config, lang)
+        return _transcribe_wav(wav_path, config, lang, prompt=prompt)
 
 
-def _transcribe_wav(wav_path: str, config: WhisperConfig, lang: str) -> dict:
-    if config.backend == "server":
-        text = _transcribe_via_server(wav_path, config, lang)
-    else:
-        text = _transcribe_via_cli(wav_path, config, lang)
+def _transcribe_wav(wav_path: str, config: WhisperConfig, lang: str, prompt: str | None = None) -> dict:
+    clean_prompt = (prompt or "").strip() or None
+    try:
+        if config.backend == "server":
+            text = _transcribe_via_server(wav_path, config, lang, prompt=clean_prompt)
+        else:
+            text = _transcribe_via_cli(wav_path, config, lang, prompt=clean_prompt)
+    except TranscriptionError as exc:
+        if clean_prompt:
+            raise type(exc)(_redact_prompt(str(exc), clean_prompt)) from None
+        raise
 
     return {"text": text, "language": lang, "backend": config.backend}
