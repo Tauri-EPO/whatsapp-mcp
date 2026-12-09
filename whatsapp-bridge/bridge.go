@@ -363,6 +363,8 @@ type Bridge struct {
 	storageWarningTicks <-chan time.Time // nil uses the production five-minute ticker.
 	// metrics feeds GET /metrics (metrics.go).
 	metrics *metricsRegistry
+	// callLogSkipped bounds metadata-only logs for unattributable call_log records.
+	callLogSkipped atomic.Int64
 }
 
 // newBridge wires the production dependencies from a live client and store.

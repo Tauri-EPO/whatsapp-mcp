@@ -167,6 +167,7 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			duration_sec INTEGER,
 			ended_at TIMESTAMP,
 			reason TEXT,
+			source TEXT NOT NULL DEFAULT 'live',
 			PRIMARY KEY (call_id, chat_jid)
 		);
 	`)

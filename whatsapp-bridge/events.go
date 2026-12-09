@@ -696,6 +696,8 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.recordLabel(v)
 	case *events.LabelAssociationChat:
 		b.recordChatLabel(v)
+	case *events.AppState:
+		b.handleCallLogEvent(v)
 	case *events.Message:
 		// Process regular messages
 		b.handleMessage(v)
