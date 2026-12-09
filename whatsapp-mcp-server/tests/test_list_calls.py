@@ -599,3 +599,181 @@ class TestMCPContract:
         with pytest.raises(ToolError) as exc:
             whatsapp.list_calls(jid=BOB)
         assert exc.value.code == "denied"
+
+
+class TestReviewRegressions:
+    def test_adhoc_multiparty_call_does_not_leak_unlisted_phone_in_from_jid(self, calls_db, monkeypatch):
+        with calls_db.whatsmeow() as conn:
+            conn.execute("INSERT INTO whatsmeow_lid_map VALUES (?, ?)", (BR_LID, BR_SHORT))
+        whatsapp._reset_name_cache()
+
+        _insert_call(
+            calls_db,
+            "adhoc-self",
+            BOB_LID_JID,
+            from_jid=BOB_LID_JID,
+            is_group=True,
+            timestamp="2026-09-04 10:00:00+00:00",
+        )
+        _insert_call(
+            calls_db,
+            "adhoc-peer",
+            BOB_LID_JID,
+            from_jid=BR_LID_JID,
+            is_group=True,
+            timestamp="2026-09-04 10:05:00+00:00",
+        )
+        _insert_call(
+            calls_db,
+            "real-group",
+            FAMILY,
+            from_jid=BOB_LID_JID,
+            is_group=True,
+            timestamp="2026-09-04 10:10:00+00:00",
+        )
+
+        # Under LID-only policies, ad-hoc multi-party calls (is_group=1, non-@g.us) must not leak unlisted phone JIDs.
+        for allowed in ([BOB_LID_JID], ["*@lid"]):
+            _allow(monkeypatch, *allowed)
+            rows = {r["call_id"]: r for r in whatsapp.list_calls()}
+            assert set(rows) == {"adhoc-self", "adhoc-peer"}
+            assert rows["adhoc-self"]["chat_jid"] == BOB_LID_JID
+            assert rows["adhoc-self"]["from_jid"] == BOB_LID_JID
+            assert rows["adhoc-peer"]["chat_jid"] == BOB_LID_JID
+            assert rows["adhoc-peer"]["from_jid"] == BR_LID_JID
+
+        # Genuine @g.us group calls still resolve caller LIDs inside an allowed group.
+        _allow(monkeypatch, FAMILY)
+        group_rows = whatsapp.list_calls()
+        assert len(group_rows) == 1
+        assert group_rows[0]["chat_jid"] == FAMILY
+        assert group_rows[0]["from_jid"] == BOB
+
+    def test_null_pk_columns_do_not_crash_or_break_cursor_pagination(self, calls_db, monkeypatch):
+        ts = "2026-09-04 12:00:00+00:00"
+        with calls_db.messages() as conn:
+            conn.executemany(
+                "INSERT INTO calls "
+                "(call_id, chat_jid, from_jid, timestamp, is_from_me, call_type, is_group, result, source) "
+                "VALUES (?, ?, ?, ?, 0, 'voice', 0, 'missed', 'live')",
+                [
+                    ("c2", ALICE, ALICE, ts),
+                    ("c1", None, None, ts),
+                    (None, ALICE, ALICE, ts),
+                    (None, None, None, ts),
+                ],
+            )
+
+        seen: list[tuple[str | None, str | None]] = []
+        cursor = None
+        pages = 0
+        while True:
+            page = main.list_calls(limit=1, cursor=cursor)
+            assert "error" not in page, page
+            pages += 1
+            for row in page["items"]:
+                seen.append((row["call_id"], row["chat_jid"]))
+                if row["chat_jid"] is None:
+                    assert row["contact_name"] is None
+                else:
+                    assert row["contact_name"] == "Alice"
+            if not page["has_more"]:
+                assert page["next_cursor"] is None
+                break
+            cursor = page["next_cursor"]
+            assert pages < 10
+
+        assert seen == [("c2", ALICE), ("c1", None), (None, ALICE), (None, None)]
+
+        _allow(monkeypatch, ALICE)
+        restricted = [(r["call_id"], r["chat_jid"]) for r in whatsapp.list_calls()]
+        assert restricted == [("c2", ALICE), (None, ALICE)]
+
+    def test_legacy_go_timestamps_subsecond_precision_and_low_years(self, calls_db):
+        _insert_call(calls_db, "low-year", ALICE, timestamp="0999-01-02 03:04:05+00:00")
+        _insert_call(calls_db, "whole-sec", ALICE, timestamp="2026-09-04 11:00:00+00:00")
+        _insert_call(calls_db, "subsec", ALICE, timestamp="2026-09-04 11:00:00.500+00:00")
+        _insert_call(calls_db, "go-utc", ALICE, timestamp="2026-09-04 12:00:00 +0000 UTC")
+        _insert_call(
+            calls_db,
+            "go-mono-offset",
+            ALICE,
+            timestamp="2026-09-04 09:30:00.250000000 -0300 -03 m=+123.456",
+        )
+
+        expected_order = ["go-mono-offset", "go-utc", "subsec", "whole-sec", "low-year"]
+        assert [r["call_id"] for r in whatsapp.list_calls()] == expected_order
+
+        # Sub-second timestamp after whole-second bound is included, not truncated away.
+        assert [r["call_id"] for r in whatsapp.list_calls(after="2026-09-04T11:00:00")] == [
+            "go-mono-offset",
+            "go-utc",
+            "subsec",
+        ]
+        assert [
+            r["call_id"] for r in whatsapp.list_calls(after="2026-09-04T12:00:00", before="2026-09-04T12:30:00.500")
+        ] == ["go-mono-offset"]
+
+        # Keyset cursor walk covers every timestamp format and low year cleanly.
+        walked: list[str] = []
+        cursor = None
+        while True:
+            page = main.list_calls(limit=2, cursor=cursor)
+            walked.extend(r["call_id"] for r in page["items"])
+            if not page["has_more"]:
+                break
+            cursor = page["next_cursor"]
+        assert walked == expected_order
+
+    def test_joined_jid_error_does_not_suggest_list(self, calls_db):
+        for bad in (f"{ALICE},{BOB}", f"{ALICE} {BOB}", f"{ALICE};{BOB}"):
+            res = main.list_calls(jid=bad)
+            assert res["error"]["code"] == "invalid_argument"
+            assert "single" in res["error"]["message"]
+            assert "[" not in res["error"]["message"]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"k": "calls", "i": "c1", "c": ALICE},
+            {"k": "calls", "t": None, "c": ALICE},
+            {"k": "calls", "t": None, "i": "c1"},
+            {"k": "calls", "t": "", "i": "c1", "c": ALICE},
+            {"k": "calls", "t": "2026-09-04 12:00:00", "i": "c1", "c": ALICE},
+            {"k": "calls", "t": "2026-99-99 00:00:00.000000", "i": "c1", "c": ALICE},
+            {"k": "calls", "t": 123, "i": "c1", "c": ALICE},
+            {"k": "calls", "t": None, "i": None, "c": ALICE},
+            {"k": "calls", "t": None, "i": "c1", "c": None},
+        ],
+    )
+    def test_malformed_and_tampered_cursors_are_rejected(self, calls_db, payload):
+        bad_cursor = whatsapp.encode_cursor(payload)
+        res = main.list_calls(cursor=bad_cursor)
+        assert res["error"]["code"] == "invalid_argument"
+
+    def test_reason_and_unparseable_timestamps_are_sanitized(self, calls_db):
+        _insert_call(
+            calls_db,
+            "hostile-1",
+            ALICE,
+            timestamp="bad\u202ets\x07\n",
+            ended_at="end\u202e\x07\n" + "z" * 400,
+            reason="time\u202eout\x07\nforged",
+            source="call_log",
+            duration_sec=10,
+        )
+        _insert_call(
+            calls_db,
+            "hostile-2",
+            ALICE,
+            timestamp="2026-09-04 12:00:00+00:00",
+            reason="\x07\u200b\n",
+            source="live",
+        )
+        rows = {r["call_id"]: r for r in main.list_calls()["items"]}
+        assert rows["hostile-1"]["reason"] == "timeoutforged"
+        assert rows["hostile-1"]["timestamp"] == "badts"
+        assert rows["hostile-1"]["ended_at"] is not None
+        assert len(rows["hostile-1"]["ended_at"]) == NAME_MAX_CHARS
+        assert "\u202e" not in rows["hostile-1"]["ended_at"] and "\x07" not in rows["hostile-1"]["ended_at"]
+        assert rows["hostile-2"]["reason"] is None

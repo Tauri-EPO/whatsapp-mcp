@@ -3391,15 +3391,18 @@ CREATE TABLE calls (
 
 ### Caveats
 
-- **Outbound calls are not captured.** WhatsApp's primary device handles
-  calls it initiates without notifying linked devices, so the bridge never
-  sees an event for them.
-- **Call results only reflect what the bridge saw.** If the bridge is
-  offline when a call happens, the events are lost.
-- **1:1 calls default to `call_type='voice'`.** `CallOffer` events don't
-  expose media type directly (it's buried in the binary call data). Group
-  calls via `CallOfferNotice` include a `Media` field and are recorded
-  accurately as voice or video.
+- **Live events (`source='live'`) cover inbound calls only while the bridge is online.**
+  WhatsApp's primary device does not send live call events for calls it places, and events
+  while the bridge is offline are missed. Live terminate timestamps mark ring time rather
+  than talk time, so `list_calls` returns `duration_sec: null` and `ended_at: null` for
+  `source='live'` rows.
+- **Synced call logs (`source='call_log'`) depend on what the phone syncs.** When the
+  bridge ingests phone `call_log` records, outgoing and inbound calls carry talk duration
+  in `duration_sec` and `ended_at`. Availability depends on phone sync, so do not assume
+  every outbound call is present.
+- **1:1 live calls default to `call_type='voice'`.** `CallOffer` events do not expose
+  media type directly (it is buried in the binary call data). Group calls via
+  `CallOfferNotice` and phone `call_log` records carry `voice` or `video` directly.
 
 Outbound sends share the bridge's instance budget (text, file/audio, forwards and
 group participant additions). A `rate_limited` tool error includes

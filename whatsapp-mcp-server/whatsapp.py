@@ -8995,17 +8995,20 @@ _CALLS_SELECT_WITH_SOURCE = (
     "SELECT calls.call_id, calls.chat_jid, calls.from_jid, calls.timestamp, "
     "calls.is_from_me, calls.call_type, calls.is_group, calls.result, "
     "calls.duration_sec, calls.ended_at, calls.reason, "
-    "COALESCE(NULLIF(calls.source, ''), 'live'), datetime(calls.timestamp) "
+    "COALESCE(NULLIF(calls.source, ''), 'live'), _call_ts_key(calls.timestamp) "
     "FROM calls"
 )
 _CALLS_SELECT_LEGACY = (
     "SELECT calls.call_id, calls.chat_jid, calls.from_jid, calls.timestamp, "
     "calls.is_from_me, calls.call_type, calls.is_group, calls.result, "
     "calls.duration_sec, calls.ended_at, calls.reason, "
-    "'live', datetime(calls.timestamp) "
+    "'live', _call_ts_key(calls.timestamp) "
     "FROM calls"
 )
-_CALLS_ORDER_BY = "ORDER BY datetime(calls.timestamp) DESC, calls.call_id DESC, calls.chat_jid DESC"
+_CALLS_ORDER_BY = (
+    "ORDER BY _call_ts_key(calls.timestamp) DESC, COALESCE(calls.call_id, '') DESC, COALESCE(calls.chat_jid, '') DESC"
+)
+_CALL_TS_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$")
 
 
 def _calls_column_names(cursor: sqlite3.Cursor) -> frozenset[str]:
@@ -9017,17 +9020,42 @@ def _calls_column_names(cursor: sqlite3.Cursor) -> frozenset[str]:
     )
 
 
+def _format_call_sort_key(moment: datetime) -> str:
+    dt = moment.astimezone(UTC)
+    return (
+        f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d} {dt.hour:02d}:{dt.minute:02d}:{dt.second:02d}.{dt.microsecond:06d}"
+    )
+
+
+def _call_timestamp_sort_key(stored: Any) -> str | None:
+    """Canonical zero-padded UTC sort key for calls.timestamp, or None."""
+    if stored is None:
+        return None
+    text = str(stored).strip()
+    if not text:
+        return None
+    try:
+        return _format_call_sort_key(parse_db_time(text))
+    except ValueError:
+        return None
+
+
 def _parse_call_time_bound(value: str | None, field: str) -> str | None:
     if not value:
         return None
     try:
-        return _parse_filter_date(value, field)[:19]
-    except ValueError as exc:
-        raise ToolError("invalid_argument", str(exc)) from None
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ToolError(
+            "invalid_argument", f"Invalid date format for '{field}': {value}. Please use ISO-8601 format."
+        ) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return _format_call_sort_key(moment)
 
 
-def _format_call_time(stored: str | None) -> str | None:
-    if not stored:
+def _format_call_time(stored: Any) -> str | None:
+    if stored is None:
         return None
     text = str(stored).strip()
     if not text:
@@ -9035,7 +9063,26 @@ def _format_call_time(stored: str | None) -> str | None:
     try:
         return parse_db_time(text).astimezone(UTC).isoformat()
     except ValueError:
-        return text
+        return sanitize_name(text) or None
+
+
+def _validate_call_cursor(cursor_state: dict[str, Any]) -> tuple[str | None, str, str]:
+    invalid = "cursor is not valid; pass next_cursor from the previous page"
+    if "t" not in cursor_state or "i" not in cursor_state or "c" not in cursor_state:
+        raise ToolError("invalid_argument", invalid)
+    raw_ts = cursor_state["t"]
+    raw_id = cursor_state["i"]
+    raw_chat = cursor_state["c"]
+    if not isinstance(raw_id, str) or not isinstance(raw_chat, str):
+        raise ToolError("invalid_argument", invalid)
+    if raw_ts is not None:
+        if not isinstance(raw_ts, str) or not _CALL_TS_KEY_RE.fullmatch(raw_ts):
+            raise ToolError("invalid_argument", invalid)
+        try:
+            datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            raise ToolError("invalid_argument", invalid) from None
+    return raw_ts, raw_id, raw_chat
 
 
 def _call_chat_names(cursor: sqlite3.Cursor, jids: Sequence[str]) -> dict[str, str]:
@@ -9085,30 +9132,27 @@ def list_calls_page(
 
     jid_clean = (jid or "").strip() or None
     if jid_clean is not None:
-        _validate_chat_filter_entry(jid_clean, "jid")
+        if _JID_SEPARATORS.search(jid_clean):
+            raise ToolError(
+                "invalid_argument",
+                f"jid takes a single phone number or JID, not multiple joined values (got {jid_clean!r})",
+            )
+        _require_unambiguous_identifier(jid_clean)
 
     cursor_ts: str | None = None
     cursor_id: str | None = None
     cursor_chat: str | None = None
     if cursor_state is not None:
-        raw_ts = cursor_state.get("t")
-        raw_id = cursor_state.get("i")
-        raw_chat = cursor_state.get("c")
-        if (
-            not isinstance(raw_id, str)
-            or not isinstance(raw_chat, str)
-            or (raw_ts is not None and not isinstance(raw_ts, str))
-        ):
-            raise ToolError("invalid_argument", "cursor is not valid; pass next_cursor from the previous page")
-        cursor_ts, cursor_id, cursor_chat = raw_ts, raw_id, raw_chat
+        cursor_ts, cursor_id, cursor_chat = _validate_call_cursor(cursor_state)
 
-    staged: list[tuple[tuple[Any, ...], str, str | None, list[str]]] = []
+    staged: list[tuple[tuple[Any, ...], str | None, str | None, list[str]]] = []
     chat_names: dict[str, str] = {}
     has_more = False
     next_cursor: str | None = None
 
     try:
         conn = _connect_messages_db()
+        conn.create_function("_call_ts_key", 1, _call_timestamp_sort_key, deterministic=True)
         cur = conn.cursor()
         policy = CHAT_POLICY.effective()
         jid_aliases: list[str] = []
@@ -9137,11 +9181,11 @@ def list_calls_page(
             params.extend(jid_aliases)
 
         if after_utc is not None:
-            where_clauses.append("datetime(calls.timestamp) > ?")
+            where_clauses.append("_call_ts_key(calls.timestamp) > ?")
             params.append(after_utc)
 
         if before_utc is not None:
-            where_clauses.append("datetime(calls.timestamp) < ?")
+            where_clauses.append("_call_ts_key(calls.timestamp) < ?")
             params.append(before_utc)
 
         if norm_result is not None:
@@ -9161,13 +9205,17 @@ def list_calls_page(
             offset = 0
             if cursor_ts is not None:
                 where_clauses.append(
-                    "(datetime(calls.timestamp) < ? "
-                    "OR (datetime(calls.timestamp) = ? AND (calls.call_id, calls.chat_jid) < (?, ?)) "
-                    "OR datetime(calls.timestamp) IS NULL)"
+                    "(_call_ts_key(calls.timestamp) < ? "
+                    "OR (_call_ts_key(calls.timestamp) = ? "
+                    "AND (COALESCE(calls.call_id, ''), COALESCE(calls.chat_jid, '')) < (?, ?)) "
+                    "OR _call_ts_key(calls.timestamp) IS NULL)"
                 )
                 params.extend([cursor_ts, cursor_ts, cursor_id, cursor_chat])
             else:
-                where_clauses.append("(datetime(calls.timestamp) IS NULL AND (calls.call_id, calls.chat_jid) < (?, ?))")
+                where_clauses.append(
+                    "(_call_ts_key(calls.timestamp) IS NULL "
+                    "AND (COALESCE(calls.call_id, ''), COALESCE(calls.chat_jid, '')) < (?, ?))"
+                )
                 params.extend([cursor_id, cursor_chat])
 
         select_sql = _CALLS_SELECT_WITH_SOURCE if has_source else _CALLS_SELECT_LEGACY
@@ -9179,19 +9227,33 @@ def list_calls_page(
         rows = rows[:limit]
         if has_more and rows:
             last = rows[-1]
-            next_cursor = encode_cursor({"k": "calls", "t": last[12], "i": last[0], "c": last[1]})
+            next_cursor = encode_cursor(
+                {
+                    "k": "calls",
+                    "t": last[12],
+                    "i": last[0] if isinstance(last[0], str) else ("" if last[0] is None else str(last[0])),
+                    "c": last[1] if isinstance(last[1], str) else ("" if last[1] is None else str(last[1])),
+                }
+            )
 
         if not rows:
             return PageResult([], None, False)
 
         lid_users = sorted(
-            {raw.split("@", 1)[0] for row in rows for raw in (row[1], row[2]) if raw and raw.endswith("@lid")}
+            {
+                raw.split("@", 1)[0]
+                for row in rows
+                for raw in (row[1], row[2])
+                if isinstance(raw, str) and raw.endswith("@lid")
+            }
         )
         counterparts = _cached_lid_counterparts(lid_users) if lid_users else {}
 
-        def _resolve_lid_jid(raw: str | None, *, require_policy: bool) -> str | None:
+        def _resolve_lid_jid(raw: Any, *, require_policy: bool) -> str | None:
             if not raw:
                 return None
+            if not isinstance(raw, str):
+                raw = str(raw)
             if raw.endswith("@lid"):
                 pn = counterparts.get(raw.split("@", 1)[0])
                 if pn:
@@ -9204,15 +9266,18 @@ def list_calls_page(
         for row in rows:
             raw_chat = row[1]
             raw_from = row[2]
-            is_group_flag = bool(row[6])
-            resolved_chat = _resolve_lid_jid(raw_chat, require_policy=True) or raw_chat
-            resolved_from = _resolve_lid_jid(raw_from, require_policy=not is_group_flag)
-            keys = [resolved_chat]
-            if raw_chat and raw_chat not in keys and policy.allows(raw_chat):
+            resolved_chat = _resolve_lid_jid(raw_chat, require_policy=True)
+            is_group_chat = bool(resolved_chat) and resolved_chat.endswith("@g.us")
+            resolved_from = _resolve_lid_jid(raw_from, require_policy=not is_group_chat)
+            keys: list[str] = []
+            if resolved_chat:
+                keys.append(resolved_chat)
+            if isinstance(raw_chat, str) and raw_chat and raw_chat not in keys and policy.allows(raw_chat):
                 keys.append(raw_chat)
-            alt = other_phone_spelling(resolved_chat)
-            if alt and alt not in keys and policy.allows(alt):
-                keys.append(alt)
+            if resolved_chat:
+                alt = other_phone_spelling(resolved_chat)
+                if alt and alt not in keys and policy.allows(alt):
+                    keys.append(alt)
             name_candidates.extend(keys)
             staged.append((row, resolved_chat, resolved_from, keys))
 
@@ -9229,7 +9294,7 @@ def list_calls_page(
     direct_needing_profile = [
         resolved_chat
         for _, resolved_chat, _, keys in staged
-        if not any(key in chat_names for key in keys) and not resolved_chat.endswith("@g.us")
+        if resolved_chat and not any(key in chat_names for key in keys) and not resolved_chat.endswith("@g.us")
     ]
     profiles: dict[str, ContactProfile] = {}
     if direct_needing_profile:
@@ -9250,7 +9315,7 @@ def list_calls_page(
     for row, resolved_chat, resolved_from, keys in staged:
         call_id, _, _, ts, is_from_me, row_call_type, is_group, res, duration_sec, ended_at, reason, source, _ = row
         raw_name = next((chat_names[key] for key in keys if key in chat_names), None)
-        if raw_name is None and not resolved_chat.endswith("@g.us"):
+        if raw_name is None and resolved_chat and not resolved_chat.endswith("@g.us"):
             raw_name = profiles.get(resolved_chat, _NO_PROFILE).name
         clean_name = sanitize_name(raw_name) if raw_name else None
         if not clean_name or _is_placeholder_name(clean_name):
@@ -9270,7 +9335,7 @@ def list_calls_page(
                 "source": source,
                 "duration_sec": int(duration_sec) if is_call_log and duration_sec is not None else None,
                 "ended_at": _format_call_time(ended_at) if is_call_log else None,
-                "reason": reason or None,
+                "reason": (sanitize_name(str(reason)) or None) if reason else None,
             }
         )
     return PageResult(items, next_cursor, has_more)
