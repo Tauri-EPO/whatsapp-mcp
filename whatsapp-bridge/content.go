@@ -88,8 +88,14 @@ func fullerText(fallback, richer string) string {
 	return fallback
 }
 
-// Extract text content from a message
+// Extract text content from a message, appending structured interactive options
+// when present so live messages, history sync, quotes, FTS5 and webhooks all
+// surface them.
 func extractTextContent(msg *waE2E.Message) string {
+	return appendInteractiveOptionsText(extractBodyText(msg), extractInteractiveOptionsFromLayer(msg))
+}
+
+func extractBodyText(msg *waE2E.Message) string {
 	if msg == nil {
 		return ""
 	}
@@ -237,6 +243,9 @@ func extractTextContent(msg *waE2E.Message) string {
 		if text := tpl.GetInteractiveMessageTemplate().GetBody().GetText(); text != "" {
 			return text
 		}
+		if text := legacy.GetInteractiveMessageTemplate().GetBody().GetText(); text != "" {
+			return text
+		}
 	}
 	if btn := msg.GetButtonsMessage(); btn != nil {
 		if t := btn.GetContentText(); t != "" {
@@ -260,6 +269,9 @@ func extractTextContent(msg *waE2E.Message) string {
 	}
 	if lst := msg.GetListMessage(); lst != nil {
 		if t := lst.GetDescription(); t != "" {
+			return t
+		}
+		if t := lst.GetTitle(); t != "" {
 			return t
 		}
 	}

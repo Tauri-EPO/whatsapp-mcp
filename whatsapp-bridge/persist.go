@@ -58,6 +58,7 @@ type extractedMessage struct {
 	forwardingScore                       *uint32
 	mentions                              []string
 	location                              *messageLocation
+	interactiveOptions                    *interactiveOptions
 	edit                                  *waE2E.ProtocolMessage
 	retryChat, retrySender                string
 	unhandledType                         string
@@ -95,7 +96,8 @@ func extractMessage(m *waE2E.Message, ts time.Time, id string) extractedMessage 
 		e.edit = p
 		return e
 	}
-	e.content = extractTextContent(e.inner)
+	e.interactiveOptions = extractInteractiveOptionsFromLayer(e.inner)
+	e.content = appendInteractiveOptionsText(extractBodyText(e.inner), e.interactiveOptions)
 	e.mediaType, e.filename, e.url, e.mediaKey, e.fileSHA, e.fileEnc, e.fileLen = extractMediaInfo(e.inner, ts, id)
 	// Keep an absent document name absent: a replay must not replace an
 	// original name with extractMediaInfo's generated cache fallback.
@@ -376,6 +378,7 @@ func storedMessageSnapshot(id, chatJID, sender string, ts time.Time, fromMe bool
 		QuotedMessageID:    quotedID,
 		ForwardingScore:    e.forwardingScore,
 		Mentions:           mentionsColumn(e.mentions),
+		InteractiveOptions: e.interactiveOptions,
 		Media:              messageMediaOptions{directPath: e.directPath, presentation: mediaPresentationOf(e.inner), location: e.location, retryChat: e.retryChat, retrySender: e.retrySender},
 	}
 }

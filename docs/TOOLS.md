@@ -1016,6 +1016,8 @@ when a live share's position changes. Rows archived before typed locations retai
 only their original text and empty media type; no ambiguous text is parsed for a
 backfill. Neither version has a downloadable map thumbnail or other media file.
 
+**Interactive options.** The bridge extracts options from `ButtonsMessage`, `ListMessage`, `InteractiveMessage` native-flow buttons, and `TemplateMessage` hydrated or interactive buttons. It appends a readable `[Options: 1) ...]` line to `content`, even when the message has no body text, so live reads, history sync, quotes, FTS5 search, and webhooks all show the offered choices. Links appear as `(link: URL)`, call buttons as `(call: phone)`, WhatsApp Flow forms (`galaxy_message`) as `(form, cannot be answered)`, and other native-flow buttons as `(<name>, cannot be answered)`. Structured options are stored in nullable `messages.interactive_options`, left NULL for plain messages, and returned read-only on message rows as `interactive_options`. The field holds `{"message_type": ..., "options": [...]}` or `null`, works with `fields`, and is dropped by `omit_nulls=true`. Archives written before this column existed return `null`.
+
 **Other message kinds.** The bridge stores these in `content`, so text searches
 find their labels and the fields the sender supplied; a sparse envelope still
 keeps its type label. Thumbnails are not archived for these text-only kinds.
@@ -1151,7 +1153,7 @@ and flat memory.
 - `chat_jid` / `exclude_chat_jid` (optional): one conversation or a list of them — see [Chat filters](#chat-filters)
 - `out_path` (optional): file name, or relative path, **inside the export directory**. Default `messages-<chat>-<timestamp>.ndjson`, or `messages-all-<timestamp>.ndjson` for anything but a single chat. An existing file is overwritten
 - `format` (optional, default `"ndjson"`): one JSON object per line, UTF-8, oldest first. The only format today
-- `fields` (optional): subset of the message keys to write (`id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_names`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, `notes`). Default: all of them
+- `fields` (optional): subset of the message keys to write (`id`, `timestamp`, `sender_jid`, `sender_phone`, `sender_lid`, `sender_name`, `sender_name_unknown`, `sender_push_name`, `sender_display`, `content`, `mentions_me`, `mentions_owner`, `mentioned_names`, `is_from_me`, `chat_jid`, `chat_name`, `media_type`, `location`, `interactive_options`, `filename`, `target_message_id`, `reaction_to_message_id`, `poll_message_id`, `quoted_message_id`, `deleted_at`, `deleted_on_phone_at`, `edited_at`, `original_content`, `view_once`, `forwarded`, `frequently_forwarded`, `forwarding_score`, `bytes`, `sha256`, `notes`). Default: all of them
 - `sender_jid`, `from_me`, `has_media`, `media_type`, `exclude_groups`, `include_deleted`: the same predicates as `list_messages`
 
 **Returns:**

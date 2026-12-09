@@ -277,6 +277,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "location", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.location: %w", err)
 	}
+	if err := ensureColumn(db, "messages", "interactive_options", "TEXT"); err != nil {
+		return fmt.Errorf("failed to ensure messages.interactive_options: %w", err)
+	}
 	for column, spec := range map[string]string{
 		"message_edit_timestamp": "INTEGER NOT NULL DEFAULT 0",
 		"original_content":       "TEXT",

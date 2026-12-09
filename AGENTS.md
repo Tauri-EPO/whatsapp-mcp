@@ -95,6 +95,7 @@ whatsapp-mcp/
 │   ├── store_failures.go       # a row that cannot be written: bounded retry on a busy database, one ERROR with ID + chat, a counter
 │   ├── content.go              # extract text/quotes/mentions/media/ephemeral from waE2E.Message
 │   ├── unhandled.go            # fallback readable text and WARN logging metadata for unparsed message types
+│   ├── interactive.go          # structured interactive message options (buttons, lists, native flow, templates)
 │   ├── location.go             # typed non-file locations and exact-key live position updates
 │   ├── history_share.go        # bounded shared-group history download/decode into canonical history sync
 │   ├── history_share_budget.go # one background shared-history import and one waiting job
