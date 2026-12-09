@@ -722,7 +722,7 @@ func testBridge(t *testing.T, client *whatsmeow.Client, ms *MessageStore, logger
 		b.ResetAppStateVersion = func(context.Context, appstate.WAPatchName) error { return nil }
 	}
 	b.ChatStateResyncTimeout = actionDeadline
-	b.ChatStateResync = func(context.Context, appstate.WAPatchName) error { return nil }
+	b.ChatStateResync = func(context.Context, appstate.WAPatchName, bool) error { return nil }
 	b.Connect = func() error { return nil }
 	b.Connected = func() bool { return b.Client != nil && b.Client.IsConnected() }
 	b.Send = b.sendBackend()

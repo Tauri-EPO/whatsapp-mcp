@@ -2942,10 +2942,10 @@ Caveats:
 ### Phone chat state (`archived` / `muted` / `muted_until` / `marked_unread`)
 
 The bridge syncs archive, mute and mark-unread state from WhatsApp app-state
-events (`regular_low` and `regular_high`), backfills them from history sync,
-and runs one bounded startup full sync per client so state set before an
-upgrade appears without re-pairing. Each flag updates monotonically by mutation
-timestamp.
+events (`regular_low` and `regular_high`) onto stored chats, backfills them
+from history sync, and runs a one-time durable full backfill per collection
+followed by incremental startup syncs so state set before an upgrade appears
+without re-pairing. Each flag updates monotonically by mutation timestamp.
 
 - `archived`: `true` when the chat is archived on the phone.
 - `muted`: `true` when muted indefinitely or until a future timestamp; `false`

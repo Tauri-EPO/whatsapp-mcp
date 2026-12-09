@@ -120,6 +120,7 @@ func (b *Bridge) withSyncClientCallback(fn func() error) error {
 func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect chan bool) bool {
 	b.clientHandoffPending.Add(1)
 	b.appStateRecovery.abortAll()
+	b.cancelChatStateSync()
 	b.clientGate.Lock()
 	b.clientHandoffPending.Add(-1)
 	defer b.clientGate.Unlock()

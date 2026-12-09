@@ -312,3 +312,180 @@ def test_wal_chat_state_migration_becomes_visible(tmp_path, monkeypatch):
         writer.close()
         whatsapp._reset_schema_cache()
         whatsapp._reset_name_cache()
+
+
+def test_list_chats_archived_sort_by_name_under_sqlite_999_variable_limit(tmp_path, monkeypatch):
+    mdb = tmp_path / "messages.db"
+    wdb = tmp_path / "whatsapp.db"
+    pair_count = 150
+    with sqlite3.connect(wdb) as conn:
+        conn.execute("CREATE TABLE whatsmeow_lid_map (lid TEXT PRIMARY KEY, pn TEXT)")
+        conn.execute(
+            "CREATE TABLE whatsmeow_contacts (their_jid TEXT PRIMARY KEY, first_name TEXT, full_name TEXT, push_name TEXT, business_name TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO whatsmeow_lid_map VALUES (?, ?)",
+            [(str(100000000000100 + idx), f"5511{60000000 + idx:08d}") for idx in range(pair_count)],
+        )
+    with sqlite3.connect(mdb) as conn:
+        conn.executescript(MESSAGES_SCHEMA)
+        conn.executescript(CHAT_STATE_ALTER)
+        chat_rows = []
+        msg_rows = []
+        for idx in range(pair_count):
+            phone = f"5511{60000000 + idx:08d}"
+            phone_jid = f"{phone}@s.whatsapp.net"
+            lid = str(100000000000100 + idx)
+            lid_jid = f"{lid}@lid"
+            ts_phone = f"2026-09-04 12:{idx // 60:02d}:{idx % 60:02d}+00:00"
+            ts_lid = f"2026-09-04 11:{idx // 60:02d}:{idx % 60:02d}+00:00"
+            # Alternate flipped archived overrides so both include and exclude lists are large.
+            if idx % 2 == 0:
+                # Listed phone row unarchived (older), hidden LID twin archived (newer) -> merged archived=True
+                chat_rows.append((phone_jid, f"Contact {idx:03d}", ts_phone, 0, 100, 0, 0, 0, 0))
+                chat_rows.append((lid_jid, f"Contact {idx:03d}", ts_lid, 1, 400, 0, 0, 0, 0))
+            else:
+                # Listed phone row archived (older), hidden LID twin unarchived (newer) -> merged archived=False
+                chat_rows.append((phone_jid, f"Contact {idx:03d}", ts_phone, 1, 100, 0, 0, 0, 0))
+                chat_rows.append((lid_jid, f"Contact {idx:03d}", ts_lid, 0, 400, 0, 0, 0, 0))
+            msg_rows.append((f"mp-{idx}", phone_jid, phone, "hi", ts_phone, 0))
+            msg_rows.append((f"ml-{idx}", lid_jid, lid, "hi", ts_lid, 0))
+        conn.executemany(
+            """
+            INSERT INTO chats (
+                jid, name, last_message_time,
+                archived, archived_updated_at,
+                muted_until, muted_updated_at,
+                marked_unread, marked_unread_updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            chat_rows,
+        )
+        conn.executemany(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?, ?, ?, ?, ?, ?)",
+            msg_rows,
+        )
+
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(mdb))
+    monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(wdb))
+    original_connect = whatsapp._connect_messages_db
+
+    def connect_with_999_limit():
+        conn = original_connect()
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        return conn
+
+    monkeypatch.setattr(whatsapp, "_connect_messages_db", connect_with_999_limit)
+    whatsapp._reset_schema_cache()
+    whatsapp._reset_name_cache()
+
+    try:
+        for query in (None, "Contact"):
+            for want_archived in (True, False):
+                found = []
+                cursor = None
+                while True:
+                    page = whatsapp.list_chats_page(
+                        sort_by="name",
+                        archived=want_archived,
+                        query=query,
+                        limit=60,
+                        cursor=cursor,
+                    )
+                    found.extend(page.items)
+                    if not page.has_more:
+                        break
+                    cursor = page.next_cursor
+                assert found
+                assert all(row["archived"] is want_archived for row in found)
+                assert whatsapp.count_chats(query=query, archived=want_archived) == len(found)
+    finally:
+        whatsapp._reset_schema_cache()
+        whatsapp._reset_name_cache()
+
+
+def test_chat_twins_mute_tie_breaking_indefinite_beats_finite(tmp_path, monkeypatch):
+    future_early = int(time.time()) + 3600
+    future_late = int(time.time()) + 7200
+    expired = int(time.time()) - 3600
+
+    # Unit check of _merge_mute_state tie-breaking semantics.
+    assert whatsapp._merge_mute_state(future_late, 0, -1, 0) == (-1, 0)
+    assert whatsapp._merge_mute_state(-1, 0, future_late, 0) == (-1, 0)
+    assert whatsapp._merge_mute_state(expired, 500, -1, 500) == (-1, 500)
+    assert whatsapp._merge_mute_state(future_early, 500, future_late, 500) == (future_late, 500)
+    assert whatsapp._merge_mute_state(expired, 0, future_early, 0) == (future_early, 0)
+    assert whatsapp._merge_mute_state(0, 0, future_early, 0) == (future_early, 0)
+    assert whatsapp._merge_mute_state(-1, 500, 0, 900) == (0, 900)
+
+    # End-to-end twin merging on tied/zero muted_updated_at.
+    mdb = tmp_path / "messages.db"
+    wdb = tmp_path / "whatsapp.db"
+    carol_lid = "100000000000002@lid"
+    dave_lid = "100000000000003@lid"
+    with sqlite3.connect(wdb) as conn:
+        conn.execute("CREATE TABLE whatsmeow_lid_map (lid TEXT PRIMARY KEY, pn TEXT)")
+        conn.execute(
+            "CREATE TABLE whatsmeow_contacts (their_jid TEXT PRIMARY KEY, first_name TEXT, full_name TEXT, push_name TEXT, business_name TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO whatsmeow_lid_map VALUES (?, ?)",
+            [
+                ("100000000000001", "5511888888888"),
+                ("100000000000002", "5511777777777"),
+                ("100000000000003", "5511666666666"),
+            ],
+        )
+    with sqlite3.connect(mdb) as conn:
+        conn.executescript(MESSAGES_SCHEMA)
+        conn.executescript(CHAT_STATE_ALTER)
+        conn.executemany(
+            """
+            INSERT INTO chats (
+                jid, name, last_message_time,
+                archived, archived_updated_at,
+                muted_until, muted_updated_at,
+                marked_unread, marked_unread_updated_at
+            ) VALUES (?, ?, ?, 0, 0, ?, ?, 0, 0)
+            """,
+            [
+                # Bob: listed phone has finite mute, hidden LID has indefinite (-1) at tied ts=0 -> indefinite wins.
+                (BOB, "Bob", "2026-09-04 12:00:00+00:00", future_late, 0),
+                (BOB_LID, "Bob", "2026-09-04 11:00:00+00:00", -1, 0),
+                # Carol: listed phone has expired mute, hidden LID has future mute at tied ts=500 -> future wins.
+                (CAROL, "Carol", "2026-09-04 12:00:00+00:00", expired, 500),
+                (carol_lid, "Carol", "2026-09-04 11:00:00+00:00", future_late, 500),
+                # Dave: listed phone has newer unmute (ts=900), hidden LID has older indefinite (-1, ts=500) -> unmuted wins.
+                (DAVE, "Dave", "2026-09-04 12:00:00+00:00", 0, 900),
+                (dave_lid, "Dave", "2026-09-04 11:00:00+00:00", -1, 500),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?, ?, ?, 'hi', ?, 0)",
+            [
+                ("mb1", BOB, "5511888888888", "2026-09-04 12:00:00+00:00"),
+                ("mb2", BOB_LID, "100000000000001", "2026-09-04 11:00:00+00:00"),
+                ("mc1", CAROL, "5511777777777", "2026-09-04 12:00:00+00:00"),
+                ("mc2", carol_lid, "100000000000002", "2026-09-04 11:00:00+00:00"),
+                ("md1", DAVE, "5511666666666", "2026-09-04 12:00:00+00:00"),
+                ("md2", dave_lid, "100000000000003", "2026-09-04 11:00:00+00:00"),
+            ],
+        )
+
+    monkeypatch.setattr(whatsapp, "MESSAGES_DB_PATH", str(mdb))
+    monkeypatch.setattr(whatsapp, "WHATSMEOW_DB_PATH", str(wdb))
+    whatsapp._reset_schema_cache()
+    whatsapp._reset_name_cache()
+
+    try:
+        bob = main.get_chat(BOB)
+        assert bob["muted"] is True and bob["muted_until"] is None
+
+        carol = main.get_chat(CAROL)
+        assert carol["muted"] is True and carol["muted_until"] == datetime.fromtimestamp(future_late, UTC).isoformat()
+
+        dave = main.get_chat(DAVE)
+        assert dave["muted"] is False and dave["muted_until"] is None
+    finally:
+        whatsapp._reset_schema_cache()
+        whatsapp._reset_name_cache()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,16 +28,27 @@ import (
 
 type chatStateSnapshotStore struct {
 	store.AppStateStore
-	mu    sync.Mutex
-	names []string
-	err   error
+	mu          sync.Mutex
+	deleted     []string
+	version     uint64
+	deleteErr   error
+	versionErr  error
+	getVersions []string
 }
 
 func (s *chatStateSnapshotStore) DeleteAppStateVersion(_ context.Context, name string) error {
 	s.mu.Lock()
-	s.names = append(s.names, name)
+	s.deleted = append(s.deleted, name)
 	s.mu.Unlock()
-	return s.err
+	return s.deleteErr
+}
+
+func (s *chatStateSnapshotStore) GetAppStateVersion(_ context.Context, name string) (uint64, [128]byte, error) {
+	s.mu.Lock()
+	s.getVersions = append(s.getVersions, name)
+	v, err := s.version, s.versionErr
+	s.mu.Unlock()
+	return v, [128]byte{}, err
 }
 
 func TestChatStateSchemaMigrationIdempotent(t *testing.T) {
@@ -137,7 +149,7 @@ func TestChatStateArchiveMonotonicAndPreservesMetadata(t *testing.T) {
 		t.Fatalf("equal timestamp did not apply: %+v err=%v", state, err)
 	}
 
-	// Newer archive applies and preserves chat name/last_message_time.
+	// Newer archive applies and preserves chat name/last_message_time; later StoreChat keeps archive state.
 	t3 := time.UnixMilli(1770000003000)
 	b.handleEvent(&events.Archive{
 		JID:       chatJID,
@@ -151,27 +163,50 @@ func TestChatStateArchiveMonotonicAndPreservesMetadata(t *testing.T) {
 	if name != "Alice" || lastMsg != dbTime(msgTime) {
 		t.Fatalf("chat metadata overwritten: name=%q last_message_time=%q", name, lastMsg)
 	}
-
-	// Event arriving before StoreChat leaves name/last_message_time NULL; StoreChat preserves archive state.
-	unseen := types.NewJID("5511888888888", types.DefaultUserServer)
-	b.handleEvent(&events.Archive{
-		JID:       unseen,
-		Timestamp: t3,
-		Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
-	}, nil)
-	var nullName, nullTime *string
-	if err := ms.db.QueryRow(`SELECT name, last_message_time FROM chats WHERE jid = ?`, unseen.String()).Scan(&nullName, &nullTime); err != nil {
+	laterTime := msgTime.Add(time.Hour)
+	if err := ms.StoreChat(chatJID.String(), "Alice", laterTime); err != nil {
 		t.Fatal(err)
 	}
-	if nullName != nil || nullTime != nil {
-		t.Fatalf("unseen chat fabricated metadata: name=%v time=%v", nullName, nullTime)
-	}
-	if err := ms.StoreChat(unseen.String(), "Bob", msgTime); err != nil {
-		t.Fatal(err)
-	}
-	state, err = ms.GetChatState(unseen.String())
+	state, err = ms.GetChatState(chatJID.String())
 	if err != nil || !state.Archived || state.ArchivedUpdatedAt != t3.UnixMilli() {
 		t.Fatalf("StoreChat clobbered archive state: %+v err=%v", state, err)
+	}
+}
+
+func TestChatStateEventsNeverFabricateOrResurrectChats(t *testing.T) {
+	ms := newTestMessageStore(t)
+	b := testBridge(t, newTestClient(nil), ms, testLogger())
+
+	// Unseen chats receiving active or inactive app-state events must not fabricate rows.
+	unseenActive := types.NewJID("5511888888888", types.DefaultUserServer)
+	unseenInactive := types.NewJID("5511777777777", types.DefaultUserServer)
+	ts := time.UnixMilli(1770000050000)
+	b.handleEvent(&events.Archive{JID: unseenActive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}}, nil)
+	b.handleEvent(&events.Mute{JID: unseenActive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MuteAction{Muted: proto.Bool(true), MuteEndTimestamp: proto.Int64(-1)}}, nil)
+	b.handleEvent(&events.MarkChatAsRead{JID: unseenActive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(false)}}, nil)
+	b.handleEvent(&events.Archive{JID: unseenInactive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(false)}}, nil)
+	b.handleEvent(&events.Mute{JID: unseenInactive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MuteAction{Muted: proto.Bool(false)}}, nil)
+	b.handleEvent(&events.MarkChatAsRead{JID: unseenInactive, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(true)}}, nil)
+
+	// Locally deleted chat must not be resurrected by app-state replay.
+	deletedJID := types.NewJID("5511999999999", types.DefaultUserServer)
+	msgTime := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
+	if err := ms.StoreChat(deletedJID.String(), "Alice", msgTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreMessage(storedMessage{ID: "m1", ChatJID: deletedJID.String(), Sender: deletedJID.User, Content: "hello", Timestamp: msgTime}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.deleteChatLocal(context.Background(), []string{deletedJID.String()}, msgTime); err != nil {
+		t.Fatal(err)
+	}
+	b.handleEvent(&events.Archive{JID: deletedJID, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)}}, nil)
+	b.handleEvent(&events.Mute{JID: deletedJID, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MuteAction{Muted: proto.Bool(true), MuteEndTimestamp: proto.Int64(-1)}}, nil)
+	b.handleEvent(&events.MarkChatAsRead{JID: deletedJID, Timestamp: ts, FromFullSync: true, Action: &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(true)}}, nil)
+
+	var total int
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM chats`).Scan(&total); err != nil || total != 0 {
+		t.Fatalf("app-state events fabricated or resurrected chat rows: count=%d err=%v", total, err)
 	}
 }
 
@@ -179,6 +214,9 @@ func TestChatStateMuteSemanticsAndMonotonicity(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, newTestClient(nil), ms, testLogger())
 	chatJID := types.NewJID("5511999999999", types.DefaultUserServer)
+	if err := ms.StoreChat(chatJID.String(), "Alice", time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
 
 	t1 := time.UnixMilli(1770000010000)
 	// Indefinite mute via -1.
@@ -259,6 +297,20 @@ func TestChatStateMarkChatAsRead(t *testing.T) {
 	ms := newTestMessageStore(t)
 	b := testBridge(t, newTestClient(nil), ms, testLogger())
 	chatJID := types.NewJID("5511999999999", types.DefaultUserServer)
+	if err := ms.StoreChat(chatJID.String(), "Alice", time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil Action.Read must be ignored instead of flipping marked_unread=true.
+	b.handleEvent(&events.MarkChatAsRead{
+		JID:       chatJID,
+		Timestamp: time.Date(2026, 9, 4, 11, 59, 0, 0, time.UTC),
+		Action:    &waSyncAction.MarkChatAsReadAction{},
+	}, nil)
+	state, err := ms.GetChatState(chatJID.String())
+	if err != nil || state.MarkedUnread || state.MarkedUnreadUpdatedAt != 0 {
+		t.Fatalf("nil Read modified state: %+v err=%v", state, err)
+	}
 
 	// Mark unread leaves last_read_time NULL.
 	t1 := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
@@ -267,7 +319,7 @@ func TestChatStateMarkChatAsRead(t *testing.T) {
 		Timestamp: t1,
 		Action:    &waSyncAction.MarkChatAsReadAction{Read: proto.Bool(false)},
 	}, nil)
-	state, err := ms.GetChatState(chatJID.String())
+	state, err = ms.GetChatState(chatJID.String())
 	if err != nil || !state.MarkedUnread || state.MarkedUnreadUpdatedAt != t1.UnixMilli() {
 		t.Fatalf("mark unread: %+v err=%v", state, err)
 	}
@@ -356,6 +408,9 @@ func TestChatStateResolvesLIDChat(t *testing.T) {
 	lidAD.Device = 2
 
 	ms := newTestMessageStore(t)
+	if err := ms.StoreChat(pn.String(), "Alice", time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
 	client := newTestClient(&mockLIDStore{
 		pnByLID: map[types.JID]types.JID{lid: pn},
 		lidByPN: map[types.JID]types.JID{pn: lid},
@@ -389,9 +444,14 @@ func TestChatStateHistorySyncBackfillAndBoundedHistory(t *testing.T) {
 	chatA := "5511999999999@s.whatsapp.net"
 	chatB := "5511888888888@s.whatsapp.net"
 	chatC := "5511777777777@s.whatsapp.net"
+	chatAged := "5511666666666@s.whatsapp.net"
+	chatUnknown := "5511555555555@s.whatsapp.net"
 	futureMute := uint64(1893456000) // unix seconds
 
 	// Seed chatB with an authoritative app-state event first so history sync cannot clobber it.
+	if err := ms.StoreChat(chatB, "Bob", now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	appTS := time.UnixMilli(1770000200000)
 	b.handleEvent(&events.Archive{
 		JID:       types.NewJID("5511888888888", types.DefaultUserServer),
@@ -399,8 +459,11 @@ func TestChatStateHistorySyncBackfillAndBoundedHistory(t *testing.T) {
 		Action:    &waSyncAction.ArchiveChatAction{Archived: proto.Bool(false)},
 	}, nil)
 
-	// Seed chatC as an existing chat to verify message-less metadata backfill.
+	// Seed existing chatC (message-less metadata) and chatAged (all messages older than MaxAge).
 	if err := ms.StoreChat(chatC, "Carol", now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.StoreChat(chatAged, "Dave", now.Add(-40*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -436,9 +499,24 @@ func TestChatStateHistorySyncBackfillAndBoundedHistory(t *testing.T) {
 					Messages:       []*waHistorySync.HistorySyncMsg{makeMsg("recent-b", chatB, now.Add(-time.Hour))},
 				},
 				{
-					// Message-less conversation for existing chatC (only runs when MaxAge is disabled, tested below).
-					ID:       proto.String(chatC),
+					// Message-less metadata conversation for existing chatC must survive boundedHistory.
+					ID:             proto.String(chatC),
+					Archived:       proto.Bool(true),
+					MarkedAsUnread: proto.Bool(true),
+				},
+				{
+					// All messages aged out under MaxAge: messages drop, chat state still backfills onto existing chatAged.
+					ID:             proto.String(chatAged),
+					Archived:       proto.Bool(true),
+					MuteEndTime:    proto.Uint64(math.MaxUint64),
+					MarkedAsUnread: proto.Bool(true),
+					Messages:       []*waHistorySync.HistorySyncMsg{makeMsg("old-aged", chatAged, now.Add(-30*24*time.Hour))},
+				},
+				{
+					// All-aged-out conversation for an unknown chat must NOT create a chat row.
+					ID:       proto.String(chatUnknown),
 					Archived: proto.Bool(true),
+					Messages: []*waHistorySync.HistorySyncMsg{makeMsg("old-unknown", chatUnknown, now.Add(-30*24*time.Hour))},
 				},
 			},
 		},
@@ -461,6 +539,24 @@ func TestChatStateHistorySyncBackfillAndBoundedHistory(t *testing.T) {
 	}
 	if stateB.MutedUntil != int64(futureMute) || stateB.MutedUpdatedAt != 0 {
 		t.Fatalf("chatB mute backfill failed: %+v", stateB)
+	}
+
+	stateC, err := ms.GetChatState(chatC)
+	if err != nil || !stateC.Archived || !stateC.MarkedUnread {
+		t.Fatalf("message-less metadata conversation dropped by boundedHistory: %+v err=%v", stateC, err)
+	}
+
+	stateAged, err := ms.GetChatState(chatAged)
+	if err != nil || !stateAged.Archived || stateAged.MutedUntil != -1 || !stateAged.MarkedUnread {
+		t.Fatalf("all-aged-out conversation did not backfill chatAged: %+v err=%v", stateAged, err)
+	}
+	if got := queryMessageCount(ms, chatAged); got != 0 {
+		t.Fatalf("aged-out message should have been dropped, got %d messages", got)
+	}
+
+	var countUnknown int
+	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid = ?`, chatUnknown).Scan(&countUnknown); err != nil || countUnknown != 0 {
+		t.Fatalf("all-aged-out conversation fabricated unknown chat: count=%d err=%v", countUnknown, err)
 	}
 
 	// Sparse chunk omitting Archived/MuteEndTime/MarkedAsUnread must preserve existing backfill.
@@ -506,27 +602,6 @@ func TestChatStateHistorySyncBackfillAndBoundedHistory(t *testing.T) {
 	if err != nil || stateA.Archived || stateA.ArchivedUpdatedAt != appTS.UnixMilli() {
 		t.Fatalf("app-state event did not supersede backfill: %+v err=%v", stateA, err)
 	}
-
-	// Message-less conversation updates existing chatC without fabricating unknown chatD.
-	b.HistoryLimits.MaxAge = 0
-	chatD := "5511666666666@s.whatsapp.net"
-	b.handleHistorySync(&events.HistorySync{
-		Data: &waHistorySync.HistorySync{
-			SyncType: waHistorySync.HistorySync_INITIAL_BOOTSTRAP.Enum(),
-			Conversations: []*waHistorySync.Conversation{
-				{ID: proto.String(chatC), Archived: proto.Bool(true), MarkedAsUnread: proto.Bool(true)},
-				{ID: proto.String(chatD), Archived: proto.Bool(true)},
-			},
-		},
-	})
-	stateC, err := ms.GetChatState(chatC)
-	if err != nil || !stateC.Archived || !stateC.MarkedUnread {
-		t.Fatalf("message-less backfill missed existing chatC: %+v err=%v", stateC, err)
-	}
-	var countD int
-	if err := ms.db.QueryRow(`SELECT COUNT(*) FROM chats WHERE jid = ?`, chatD).Scan(&countD); err != nil || countD != 0 {
-		t.Fatalf("message-less conversation fabricated unknown chatD: count=%d err=%v", countD, err)
-	}
 }
 
 func chatStateLIDMapDB(t *testing.T, pairs map[string]string) string {
@@ -555,6 +630,10 @@ func TestChatStateLIDChatMigrationMerge(t *testing.T) {
 		"100000000000001": "5511999999999",
 		"100000000000002": "5511888888888",
 		"100000000000003": "5511888888888",
+		"100000000000004": "5511777777777",
+		"100000000000008": "5511777777777",
+		"100000000000006": "5511666666666",
+		"100000000000007": "5511555555555",
 	})
 
 	// Case 1: LID-only chat moves all chat-state columns onto a brand-new phone row.
@@ -565,13 +644,29 @@ func TestChatStateLIDChatMigrationMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Case 2 & 3: Existing phone chat plus two LID rows with mixed timestamps and backfill.
+	// Case 2: Existing phone chat plus two LID rows with mixed timestamps and backfill.
 	if _, err := ms.db.Exec(`
 		INSERT INTO chats (jid, name, archived, archived_updated_at, muted_until, muted_updated_at, marked_unread, marked_unread_updated_at)
 		VALUES
 			('5511888888888@s.whatsapp.net', 'Bob', 0, 2000, 1893456000, 9000, 0, 0),
 			('100000000000002@lid', 'Bob LID1', 1, 4000, -1, 3000, 0, 0),
 			('100000000000003@lid', 'Bob LID2', 0, 1000, 0, 1000, 1, 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 3: Tied/zero muted_updated_at across two LIDs: indefinite (-1) beats finite (1893456000).
+	// Case 4: Existing phone has finite mute, LID has indefinite (-1) on tied timestamp (5000) -> -1 wins.
+	// Case 5: Existing phone has smaller/expired finite mute (1577836800), LID has larger finite (1893456000) on tied zero timestamp -> larger wins.
+	if _, err := ms.db.Exec(`
+		INSERT INTO chats (jid, name, archived, archived_updated_at, muted_until, muted_updated_at, marked_unread, marked_unread_updated_at)
+		VALUES
+			('100000000000004@lid', 'Carol LID1', 0, 0, 1893456000, 0, 0, 0),
+			('100000000000008@lid', 'Carol LID2', 0, 0, -1, 0, 0, 0),
+			('5511666666666@s.whatsapp.net', 'Dave', 0, 0, 1893456000, 5000, 0, 0),
+			('100000000000006@lid', 'Dave LID', 0, 0, -1, 5000, 0, 0),
+			('5511555555555@s.whatsapp.net', 'Eve', 0, 0, 1577836800, 0, 0, 0),
+			('100000000000007@lid', 'Eve LID', 0, 0, 1893456000, 0, 0, 0);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -592,9 +687,6 @@ func TestChatStateLIDChatMigrationMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Archived: LID1 (4000, true) beats phone (2000, false) and LID2 (1000, false).
-	// Muted: phone (9000, 1893456000) beats LID1 (3000, -1) and LID2 (1000, 0).
-	// MarkedUnread: all timestamps 0 -> LID2 backfill (true) is preserved over default false.
 	if !state2.Archived || state2.ArchivedUpdatedAt != 4000 {
 		t.Fatalf("archived merge mismatch: %+v", state2)
 	}
@@ -604,12 +696,29 @@ func TestChatStateLIDChatMigrationMerge(t *testing.T) {
 	if !state2.MarkedUnread || state2.MarkedUnreadUpdatedAt != 0 {
 		t.Fatalf("marked_unread backfill merge mismatch: %+v", state2)
 	}
+
+	state3, err := ms.GetChatState("5511777777777@s.whatsapp.net")
+	if err != nil || state3.MutedUntil != -1 || state3.MutedUpdatedAt != 0 {
+		t.Fatalf("multi-LID tied mute did not prefer indefinite (-1): %+v err=%v", state3, err)
+	}
+	state4, err := ms.GetChatState("5511666666666@s.whatsapp.net")
+	if err != nil || state4.MutedUntil != -1 || state4.MutedUpdatedAt != 5000 {
+		t.Fatalf("LID-into-phone tied mute did not prefer indefinite (-1): %+v err=%v", state4, err)
+	}
+	state5, err := ms.GetChatState("5511555555555@s.whatsapp.net")
+	if err != nil || state5.MutedUntil != 1893456000 || state5.MutedUpdatedAt != 0 {
+		t.Fatalf("LID-into-phone tied finite mute did not prefer larger timestamp: %+v err=%v", state5, err)
+	}
 }
 
 func TestChatStateProductionWiringAndClientHandoff(t *testing.T) {
 	first, second := newTestClient(nil), newTestClient(nil)
-	oldStore := &chatStateSnapshotStore{err: errors.New("retired store")}
-	activeStore := &chatStateSnapshotStore{err: errors.New("active store")}
+	oldStore := &chatStateSnapshotStore{deleteErr: errors.New("retired store")}
+	activeStore := &chatStateSnapshotStore{
+		version:    5,
+		deleteErr:  errors.New("active delete called"),
+		versionErr: errors.New("active incremental checked"),
+	}
 	first.Store.AppState, second.Store.AppState = oldStore, activeStore
 
 	b := newBridge(first, newTestMessageStore(t), testLogger(), "", nil, testSwitches())
@@ -620,86 +729,301 @@ func TestChatStateProductionWiringAndClientHandoff(t *testing.T) {
 	}
 
 	b.installClient(second, true, make(chan bool, 1))
+	// fullSync=true reaches DeleteAppStateVersion on the active client only.
 	for _, col := range []appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh} {
-		if err := b.ChatStateResync(context.Background(), col); !errors.Is(err, activeStore.err) {
-			t.Fatalf("resync %s did not target active client: err=%v", col, err)
+		if err := b.ChatStateResync(context.Background(), col, true); !errors.Is(err, activeStore.deleteErr) {
+			t.Fatalf("full resync %s did not target active client: err=%v", col, err)
 		}
 	}
-	if len(oldStore.names) != 0 || !slices.Equal(activeStore.names, []string{string(appstate.WAPatchRegularLow), string(appstate.WAPatchRegularHigh)}) {
-		t.Fatalf("old=%v active=%v", oldStore.names, activeStore.names)
+	if len(oldStore.deleted) != 0 || !slices.Equal(activeStore.deleted, []string{string(appstate.WAPatchRegularLow), string(appstate.WAPatchRegularHigh)}) {
+		t.Fatalf("old=%v active=%v", oldStore.deleted, activeStore.deleted)
+	}
+
+	// fullSync=false reads GetAppStateVersion without calling DeleteAppStateVersion.
+	activeStore.deleted = nil
+	for _, col := range []appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh} {
+		if err := b.ChatStateResync(context.Background(), col, false); !errors.Is(err, activeStore.versionErr) {
+			t.Fatalf("incremental resync %s did not read version: err=%v", col, err)
+		}
+	}
+	if len(activeStore.deleted) != 0 || !slices.Equal(activeStore.getVersions, []string{string(appstate.WAPatchRegularLow), string(appstate.WAPatchRegularHigh)}) {
+		t.Fatalf("incremental resync wiped version: deleted=%v getVersions=%v", activeStore.deleted, activeStore.getVersions)
 	}
 }
 
-func TestChatStateStartupSyncLifecycle(t *testing.T) {
+func TestChatStateStartupSyncLifecycleAndDurableMarkers(t *testing.T) {
+	type syncCall struct {
+		name     appstate.WAPatchName
+		fullSync bool
+	}
+
+	ms := newTestMessageStore(t)
 	client := newTestClientWithSelf(nil, types.NewJID("5511999999999", types.DefaultUserServer))
 	log := &recordingLogger{}
-	b := testBridge(t, client, newTestMessageStore(t), log)
+	b := testBridge(t, client, ms, log)
 	b.Connected = func() bool { return true }
 
 	var mu sync.Mutex
-	var synced []appstate.WAPatchName
-	done := make(chan struct{})
-	b.ChatStateResync = func(_ context.Context, name appstate.WAPatchName) error {
+	var calls []syncCall
+	var failLow atomic.Bool
+	failLow.Store(true)
+	b.ChatStateResync = func(_ context.Context, name appstate.WAPatchName, fullSync bool) error {
 		mu.Lock()
-		synced = append(synced, name)
-		n := len(synced)
+		calls = append(calls, syncCall{name: name, fullSync: fullSync})
 		mu.Unlock()
-		if n == 2 {
-			close(done)
-		}
-		if name == appstate.WAPatchRegularLow {
+		if name == appstate.WAPatchRegularLow && failLow.Load() {
 			return errors.New("transient low error")
 		}
 		return nil
 	}
 
-	b.handleEvent(&events.Connected{}, nil)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("startup chat-state sync did not run both collections")
-	}
-	b.chatStateSyncWait.Wait()
-
-	// Second Connected for the same client does not re-trigger full sync.
+	// First Connected: regular_low fails (no marker), regular_high succeeds (marker recorded).
 	b.handleEvent(&events.Connected{}, nil)
 	b.chatStateSyncWait.Wait()
 
 	mu.Lock()
-	got := append([]appstate.WAPatchName(nil), synced...)
+	firstRun := append([]syncCall(nil), calls...)
+	calls = nil
 	mu.Unlock()
-	if !slices.Equal(got, []appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh}) {
-		t.Fatalf("unexpected sync sequence: %v", got)
+	wantFirst := []syncCall{
+		{name: appstate.WAPatchRegularLow, fullSync: true},
+		{name: appstate.WAPatchRegularHigh, fullSync: true},
+	}
+	if !slices.Equal(firstRun, wantFirst) {
+		t.Fatalf("first run=%+v, want %+v", firstRun, wantFirst)
 	}
 	if !strings.Contains(log.String(), "Startup chat-state sync (regular_low) failed") {
 		t.Fatalf("missing WARN on collection failure: %s", log.String())
 	}
+	lowMarked, err := migrationApplied(ms.db, chatStateSyncMarker(appstate.WAPatchRegularLow))
+	highMarked, err2 := migrationApplied(ms.db, chatStateSyncMarker(appstate.WAPatchRegularHigh))
+	if err != nil || err2 != nil || lowMarked || !highMarked {
+		t.Fatalf("unexpected markers after partial failure: low=%v high=%v errs=%v/%v", lowMarked, highMarked, err, err2)
+	}
 
-	// Installing a new paired client gets its own single startup sync.
+	// Second Connected on the SAME client retries ONLY the failed regular_low with fullSync=true.
+	failLow.Store(false)
+	b.handleEvent(&events.Connected{}, nil)
+	b.chatStateSyncWait.Wait()
+
+	mu.Lock()
+	retryRun := append([]syncCall(nil), calls...)
+	calls = nil
+	mu.Unlock()
+	wantRetry := []syncCall{{name: appstate.WAPatchRegularLow, fullSync: true}}
+	if !slices.Equal(retryRun, wantRetry) {
+		t.Fatalf("retry run=%+v, want %+v", retryRun, wantRetry)
+	}
+	lowMarked, err = migrationApplied(ms.db, chatStateSyncMarker(appstate.WAPatchRegularLow))
+	if err != nil || !lowMarked {
+		t.Fatalf("regular_low marker not recorded after retry: marked=%v err=%v", lowMarked, err)
+	}
+	if !strings.Contains(log.String(), "Startup chat-state sync completed") {
+		t.Fatalf("missing completion log after retry: %s", log.String())
+	}
+
+	// Third Connected on the SAME client is a no-op once both collections succeeded.
+	b.handleEvent(&events.Connected{}, nil)
+	b.chatStateSyncWait.Wait()
+	mu.Lock()
+	noopCalls := len(calls)
+	mu.Unlock()
+	if noopCalls != 0 {
+		t.Fatalf("expected no-op after both collections succeeded, got %d calls", noopCalls)
+	}
+
+	// Disconnecting while queued on appStateGate must not latch the client; reconnect retries cleanly.
 	nextClient := newTestClientWithSelf(nil, types.NewJID("5511888888888", types.DefaultUserServer))
 	b.installClient(nextClient, true, make(chan bool, 1))
-	var nextCalls atomic.Int32
-	nextDone := make(chan struct{})
-	b.ChatStateResync = func(_ context.Context, _ appstate.WAPatchName) error {
-		if nextCalls.Add(1) == 2 {
-			close(nextDone)
-		}
-		return nil
-	}
+	var connected atomic.Bool
+	connected.Store(true)
+	b.Connected = connected.Load
+	b.appStateGate <- struct{}{} // hold gate so startup sync queues
 	b.handleEvent(&events.Connected{}, nil)
-	select {
-	case <-nextDone:
-	case <-time.After(time.Second):
-		t.Fatal("replacement paired client did not sync")
-	}
+	// Disconnect before releasing appStateGate; sync sees !active() and exits without latching.
+	connected.Store(false)
+	<-b.appStateGate
 	b.chatStateSyncWait.Wait()
-	if nextCalls.Load() != 2 {
-		t.Fatalf("expected 2 collections for replacement client, got %d", nextCalls.Load())
+	mu.Lock()
+	disconnectedCalls := len(calls)
+	mu.Unlock()
+	if disconnectedCalls != 0 {
+		t.Fatalf("disconnected client should not run FetchAppState, got %d calls", disconnectedCalls)
+	}
+
+	// Reconnecting on the SAME nextClient runs incremental (fullSync=false) because markers exist.
+	connected.Store(true)
+	b.handleEvent(&events.Connected{}, nil)
+	b.chatStateSyncWait.Wait()
+	mu.Lock()
+	restartRun := append([]syncCall(nil), calls...)
+	mu.Unlock()
+	wantIncremental := []syncCall{
+		{name: appstate.WAPatchRegularLow, fullSync: false},
+		{name: appstate.WAPatchRegularHigh, fullSync: false},
+	}
+	if !slices.Equal(restartRun, wantIncremental) {
+		t.Fatalf("post-marker sync=%+v, want incremental %+v", restartRun, wantIncremental)
 	}
 }
 
+func TestChatStateSyncDoesNotDeadlockBehindQueuedInstallClient(t *testing.T) {
+	t.Run("synchronous event dispatch while installClient queues clientGate.Lock", func(t *testing.T) {
+		ms := newTestMessageStore(t)
+		chatJID := types.NewJID("5511999999999", types.DefaultUserServer)
+		if err := ms.StoreChat(chatJID.String(), "Alice", time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		first := newTestClientWithSelf(nil, chatJID)
+		second := newTestClientWithSelf(nil, types.NewJID("5511888888888", types.DefaultUserServer))
+		b := testBridge(t, first, ms, testLogger())
+		reconnect := make(chan bool, 1)
+		b.installClient(first, true, reconnect)
+		b.Connected = func() bool { return true }
+
+		enteredFetch := make(chan struct{})
+		releaseFetch := make(chan struct{})
+		var fetched []appstate.WAPatchName
+		var fetchedMu sync.Mutex
+		b.ChatStateResync = func(_ context.Context, name appstate.WAPatchName, _ bool) error {
+			fetchedMu.Lock()
+			fetched = append(fetched, name)
+			fetchedMu.Unlock()
+			close(enteredFetch)
+			<-releaseFetch
+			// Mirrors whatsmeow.Client.FetchAppState synchronously calling cli.dispatchEvent
+			// on the caller's goroutine while syncChatStateCollection holds clientGate.RLock().
+			b.handleClientEvent(first, &events.Archive{
+				JID:          chatJID,
+				Timestamp:    time.UnixMilli(1770000300000),
+				FromFullSync: true,
+				Action:       &waSyncAction.ArchiveChatAction{Archived: proto.Bool(true)},
+			}, reconnect)
+			return nil
+		}
+
+		b.startChatStateSync()
+		select {
+		case <-enteredFetch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("chat-state sync did not enter FetchAppState")
+		}
+
+		handoffDone := make(chan struct{})
+		go func() {
+			b.installClient(second, true, reconnect)
+			close(handoffDone)
+		}()
+
+		// Prove installClient's clientGate.Lock() writer is genuinely queued on sync.RWMutex.
+		deadline := time.Now().Add(2 * time.Second)
+		for b.clientGate.TryRLock() {
+			b.clientGate.RUnlock()
+			if time.Now().After(deadline) {
+				close(releaseFetch)
+				t.Fatal("installClient writer did not queue on clientGate")
+			}
+			runtime.Gosched()
+		}
+
+		close(releaseFetch)
+
+		select {
+		case <-handoffDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("synchronous FetchAppState dispatch deadlocked behind queued installClient writer")
+		}
+		b.chatStateSyncWait.Wait()
+
+		state, err := ms.GetChatState(chatJID.String())
+		if err != nil || !state.Archived || state.ArchivedUpdatedAt != 1770000300000 {
+			t.Fatalf("synchronous archive callback was not applied: state=%+v err=%v", state, err)
+		}
+		if b.currentClient() != second {
+			t.Fatal("installClient did not publish replacement client")
+		}
+		fetchedMu.Lock()
+		gotFetched := append([]appstate.WAPatchName(nil), fetched...)
+		fetchedMu.Unlock()
+		if !slices.Equal(gotFetched, []appstate.WAPatchName{appstate.WAPatchRegularLow}) {
+			t.Fatalf("expected sync to stop after handoff before regular_high, got %v", gotFetched)
+		}
+	})
+
+	t.Run("bounded by ChatStateResyncTimeout and retries on reconnect", func(t *testing.T) {
+		ms := newTestMessageStore(t)
+		client := newTestClientWithSelf(nil, types.NewJID("5511999999999", types.DefaultUserServer))
+		b := testBridge(t, client, ms, testLogger())
+		b.Connected = func() bool { return true }
+		b.ChatStateResyncTimeout = 40 * time.Millisecond
+
+		var attempts atomic.Int32
+		b.ChatStateResync = func(ctx context.Context, _ appstate.WAPatchName, _ bool) error {
+			if attempts.Add(1) <= 2 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}
+
+		start := time.Now()
+		b.startChatStateSync()
+		b.chatStateSyncWait.Wait()
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("timed-out sync took too long: %v", elapsed)
+		}
+		if attempts.Load() != 2 {
+			t.Fatalf("expected 2 timed-out attempts, got %d", attempts.Load())
+		}
+
+		// Next Connected retries and succeeds cleanly.
+		b.handleEvent(&events.Connected{}, nil)
+		b.chatStateSyncWait.Wait()
+		if attempts.Load() != 4 {
+			t.Fatalf("expected retry of both collections on reconnect, got %d total attempts", attempts.Load())
+		}
+	})
+
+	t.Run("installClient cancels blocked FetchAppState without waiting for full timeout", func(t *testing.T) {
+		ms := newTestMessageStore(t)
+		first := newTestClientWithSelf(nil, types.NewJID("5511999999999", types.DefaultUserServer))
+		second := newTestClientWithSelf(nil, types.NewJID("5511888888888", types.DefaultUserServer))
+		b := testBridge(t, first, ms, testLogger())
+		reconnect := make(chan bool, 1)
+		b.installClient(first, true, reconnect)
+		b.Connected = func() bool { return true }
+		b.ChatStateResyncTimeout = 10 * time.Second
+
+		entered := make(chan struct{})
+		b.ChatStateResync = func(ctx context.Context, _ appstate.WAPatchName, _ bool) error {
+			close(entered)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+
+		b.startChatStateSync()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("chat-state sync did not start")
+		}
+
+		handoffDone := make(chan struct{})
+		go func() {
+			b.installClient(second, true, reconnect)
+			close(handoffDone)
+		}()
+		select {
+		case <-handoffDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("installClient stalled behind blocked FetchAppState")
+		}
+		b.chatStateSyncWait.Wait()
+	})
+}
+
 func TestChatStateStartupSyncEligibilityShutdownAndSerialization(t *testing.T) {
-	// Unpaired and disconnected clients are skipped without consuming their one-shot slot.
+	// Unpaired and disconnected clients are skipped without consuming their slot.
 	for _, tc := range []struct {
 		name              string
 		paired, connected bool
@@ -714,7 +1038,7 @@ func TestChatStateStartupSyncEligibilityShutdownAndSerialization(t *testing.T) {
 			}
 			b := testBridge(t, client, newTestMessageStore(t), testLogger())
 			b.Connected = func() bool { return tc.connected }
-			b.ChatStateResync = func(context.Context, appstate.WAPatchName) error {
+			b.ChatStateResync = func(context.Context, appstate.WAPatchName, bool) error {
 				t.Error("ineligible client ran chat-state sync")
 				return nil
 			}
@@ -728,7 +1052,7 @@ func TestChatStateStartupSyncEligibilityShutdownAndSerialization(t *testing.T) {
 	b := testBridge(t, client, newTestMessageStore(t), testLogger())
 	b.Connected = func() bool { return true }
 	entered, finished := make(chan struct{}), make(chan struct{})
-	b.ChatStateResync = func(ctx context.Context, _ appstate.WAPatchName) error {
+	b.ChatStateResync = func(ctx context.Context, _ appstate.WAPatchName, _ bool) error {
 		close(entered)
 		<-ctx.Done()
 		close(finished)

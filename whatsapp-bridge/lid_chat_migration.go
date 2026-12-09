@@ -212,7 +212,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_archived_updated_at DESC,c2.source_archived DESC,c2.lid_jid ASC LIMIT 1) AS source_archived,
 			MAX(c.source_archived_updated_at) AS source_archived_updated_at,
 			(SELECT c2.source_muted_until FROM tmp_lid_chat_candidates c2
-			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_muted_updated_at DESC,CASE WHEN c2.source_muted_until != 0 THEN 1 ELSE 0 END DESC,c2.source_muted_until DESC,c2.lid_jid ASC LIMIT 1) AS source_muted_until,
+			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_muted_updated_at DESC,CASE WHEN c2.source_muted_until < 0 THEN 2 WHEN c2.source_muted_until > 0 THEN 1 ELSE 0 END DESC,c2.source_muted_until DESC,c2.lid_jid ASC LIMIT 1) AS source_muted_until,
 			MAX(c.source_muted_updated_at) AS source_muted_updated_at,
 			(SELECT c2.source_marked_unread FROM tmp_lid_chat_candidates c2
 			 WHERE c2.phone_jid=c.phone_jid ORDER BY c2.source_marked_unread_updated_at DESC,c2.source_marked_unread DESC,c2.lid_jid ASC LIMIT 1) AS source_marked_unread,
@@ -305,8 +305,11 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			 (SELECT source_archived_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)),
 			muted_until = CASE WHEN
 			 (SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(muted_updated_at,0)
-			 OR ((SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)=0 AND COALESCE(muted_updated_at,0)=0
-			     AND COALESCE(muted_until,0)=0 AND (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)!=0)
+			 OR ((SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)=COALESCE(muted_updated_at,0)
+			     AND ((CASE WHEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)<0 THEN 2 WHEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>0 THEN 1 ELSE 0 END)
+			          > (CASE WHEN COALESCE(muted_until,0)<0 THEN 2 WHEN COALESCE(muted_until,0)>0 THEN 1 ELSE 0 END)
+			          OR ((SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>0 AND COALESCE(muted_until,0)>0
+			              AND (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)>COALESCE(muted_until,0))))
 			 THEN (SELECT source_muted_until FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid) ELSE muted_until END,
 			muted_updated_at = MAX(COALESCE(muted_updated_at,0),
 			 (SELECT source_muted_updated_at FROM tmp_lid_chat_meta WHERE phone_jid=chats.jid)),

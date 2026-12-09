@@ -1769,6 +1769,26 @@ def _merge_state_int(val_a: int, ts_a: int, val_b: int, ts_b: int) -> tuple[int,
     return val_a, ts_a
 
 
+def _mute_rank(muted_until: int) -> tuple[int, int]:
+    """Tie-breaker precedence for mute values: indefinite (-1) > larger finite > unmuted (0)."""
+    if muted_until < 0:
+        return (2, 0)
+    if muted_until > 0:
+        return (1, muted_until)
+    return (0, 0)
+
+
+def _merge_mute_state(val_a: int, ts_a: int, val_b: int, ts_b: int) -> tuple[int, int]:
+    """Merge mute (muted_until, muted_updated_at) across twins with indefinite-first tie-breaking."""
+    if ts_b > ts_a:
+        return val_b, ts_b
+    if ts_a > ts_b:
+        return val_a, ts_a
+    if _mute_rank(val_b) > _mute_rank(val_a):
+        return val_b, ts_b
+    return val_a, ts_a
+
+
 def _has_mentions_column(cursor: sqlite3.Cursor) -> bool:
     """Whether the bridge that wrote this store records messages.mentions."""
     return _schema_memo(
@@ -2588,7 +2608,7 @@ class ChatTwins:
                 int(chat.archived), chat.archived_updated_at, int(twin.archived), twin.archived_updated_at
             )
             chat.archived = bool(arch)
-            chat.muted_until, chat.muted_updated_at = _merge_state_int(
+            chat.muted_until, chat.muted_updated_at = _merge_mute_state(
                 chat.muted_until, chat.muted_updated_at, twin.muted_until, twin.muted_updated_at
             )
             unread, chat.marked_unread_updated_at = _merge_state_int(
@@ -2787,7 +2807,7 @@ def _chat_twins(cur: sqlite3.Cursor, only: Sequence[str] | None = None, *, phone
         for jid in hidden_rows:
             r = rows[jid]
             arch, arch_at = _merge_state_int(arch, arch_at, int(bool(r[3])), int(r[4] or 0))
-            mute, mute_at = _merge_state_int(mute, mute_at, int(r[5] or 0), int(r[6] or 0))
+            mute, mute_at = _merge_mute_state(mute, mute_at, int(r[5] or 0), int(r[6] or 0))
             unread, unread_at = _merge_state_int(unread, unread_at, int(bool(r[7])), int(r[8] or 0))
         listed_row = rows[listed]
         merged_arch, _ = _merge_state_int(int(bool(listed_row[3])), int(listed_row[4] or 0), arch, arch_at)
@@ -4282,21 +4302,37 @@ def _chat_filter(
     if archived is not None:
         if not isinstance(archived, bool):
             raise ToolError("invalid_argument", f"archived must be a boolean or null, got {archived!r}")
-        has_archived = cur is not None and "archived" in _chat_column_names(cur)
-        if not has_archived:
+        if cur is None or "archived" not in _chat_column_names(cur):
             if archived:
                 clauses.append("0 = 1")
         else:
             base = "COALESCE(chats.archived, 0) = 1" if archived else "COALESCE(chats.archived, 0) = 0"
             include, exclude = twins.archived_overrides(archived)
             if include or exclude:
+                # Stage twin archived overrides in a connection-local temp table
+                # (like chat_name_matches below) so archived filtering adds zero
+                # bind variables to list_chats/count_chats under SQLITE_LIMIT_VARIABLE_NUMBER=999.
+                cur.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS chat_archived_overrides (jid TEXT PRIMARY KEY, include INTEGER NOT NULL)"
+                )
+                cur.execute("DELETE FROM temp.chat_archived_overrides")
+                cur.executemany(
+                    "INSERT INTO temp.chat_archived_overrides VALUES (?, ?)",
+                    [(jid, 1) for jid in include] + [(jid, 0) for jid in exclude],
+                )
                 expr = base
                 if include:
-                    expr = f"({expr} OR {_chat_jid_clause('chats.jid', include)})"
-                    params.extend(include)
+                    expr = (
+                        "("
+                        + expr
+                        + " OR chats.jid IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 1))"
+                    )
                 if exclude:
-                    expr = f"({expr} AND {_chat_jid_clause('chats.jid', exclude, negated=True)})"
-                    params.extend(exclude)
+                    expr = (
+                        "("
+                        + expr
+                        + " AND chats.jid NOT IN (SELECT jid FROM temp.chat_archived_overrides WHERE include = 0))"
+                    )
                 clauses.append(expr)
             else:
                 clauses.append(base)

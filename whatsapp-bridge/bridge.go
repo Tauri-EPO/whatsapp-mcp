@@ -211,12 +211,17 @@ type Bridge struct {
 	LabelResyncTimeout time.Duration
 	labelSyncOnce      sync.Once
 	labelSyncWait      sync.WaitGroup
-	// ChatStateResync fetches startup regular_low and regular_high snapshots;
-	// startChatStateSync owns its gate and runs at most once per client.
-	ChatStateResync        func(context.Context, appstate.WAPatchName) error
+	// ChatStateResync fetches startup regular_low and regular_high app-state
+	// collections; startChatStateSync owns its single-flight gate and retries
+	// incomplete collections until both succeed for the active client.
+	ChatStateResync        func(context.Context, appstate.WAPatchName, bool) error
 	ChatStateResyncTimeout time.Duration
 	chatStateSyncMu        sync.Mutex
 	chatStateSyncClient    *whatsmeow.Client
+	chatStateSyncRunning   bool
+	chatStateSyncRun       uint64
+	chatStateSyncDone      map[appstate.WAPatchName]bool
+	chatStateSyncCancel    context.CancelFunc
 	chatStateSyncStopped   bool
 	chatStateSyncWait      sync.WaitGroup
 	// SendAppState is the raw client call; sendAppState serializes writers.
@@ -444,8 +449,8 @@ func newBridge(client *whatsmeow.Client, store *MessageStore, logger waLog.Logge
 	b.RequestAppStateRecovery = b.requestAppStateRecovery
 	b.ResetAppStateVersion = b.resetAppStateVersion
 	b.ChatStateResyncTimeout = actionDeadline
-	b.ChatStateResync = func(ctx context.Context, name appstate.WAPatchName) error {
-		return b.currentClient().FetchAppState(ctx, name, true, false)
+	b.ChatStateResync = func(ctx context.Context, name appstate.WAPatchName, fullSync bool) error {
+		return b.currentClient().FetchAppState(ctx, name, fullSync, false)
 	}
 	deploy.warnInvalidEntries(logger)
 	b.Policy = b.runtimeChatPolicy(deploy)
@@ -511,7 +516,11 @@ func (b *Bridge) Shutdown(timeout time.Duration) {
 	b.labelSyncOnce.Do(func() {})
 	b.chatStateSyncMu.Lock()
 	b.chatStateSyncStopped = true
+	cancelChatState := b.chatStateSyncCancel
 	b.chatStateSyncMu.Unlock()
+	if cancelChatState != nil {
+		cancelChatState()
+	}
 	b.cancel()
 	b.undecryptableRequests.mu.Lock()
 	b.undecryptableRequests.stopped = true

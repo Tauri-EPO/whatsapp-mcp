@@ -2,8 +2,9 @@ package main
 
 // Phone chat state: archived, muted (until timestamp or indefinitely) and
 // explicitly marked unread. Fed by WhatsApp app-state events (Archive, Mute,
-// MarkChatAsRead), HistorySync backfill, and a single bounded startup full
-// sync of regular_low and regular_high so state set before upgrade arrives
+// MarkChatAsRead) onto stored chats, HistorySync backfill, and a bounded
+// startup sync of regular_low and regular_high (one-time durable full backfill
+// per collection, then incremental syncs) so state set before upgrade arrives
 // without re-pairing.
 
 import (
@@ -38,6 +39,10 @@ type ChatState struct {
 
 func chatStateCollections() [2]appstate.WAPatchName {
 	return [2]appstate.WAPatchName{appstate.WAPatchRegularLow, appstate.WAPatchRegularHigh}
+}
+
+func chatStateSyncMarker(name appstate.WAPatchName) string {
+	return "chat_state_sync_" + string(name)
 }
 
 func ensureChatStateColumns(db schemaWriter) error {
@@ -145,9 +150,9 @@ func markReadTime(action *waSyncAction.MarkChatAsReadAction, eventTime time.Time
 	return time.Time{}
 }
 
-// UpdateChatArchive persists the chat's archived state monotonically by unix
-// millisecond mutation timestamp. Like UpdateChatEphemeralSettings, it leaves
-// name and last_message_time NULL when inserting a previously unseen chat.
+// UpdateChatArchive persists an existing chat's archived state monotonically
+// by unix millisecond mutation timestamp without creating unseen chats or
+// resurrecting locally deleted ones.
 func (store *MessageStore) UpdateChatArchive(jid string, archived bool, updatedAtMs int64) error {
 	if jid == "" {
 		return nil
@@ -156,19 +161,17 @@ func (store *MessageStore) UpdateChatArchive(jid string, archived bool, updatedA
 		updatedAtMs = 0
 	}
 	_, err := store.db.Exec(
-		`INSERT INTO chats (jid, archived, archived_updated_at)
-		VALUES (?, ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET
-			archived = excluded.archived,
-			archived_updated_at = excluded.archived_updated_at
-		WHERE excluded.archived_updated_at >= chats.archived_updated_at`,
-		jid, archived, updatedAtMs,
+		`UPDATE chats
+		SET archived = ?, archived_updated_at = ?
+		WHERE jid = ? AND archived_updated_at <= ?`,
+		archived, updatedAtMs, jid, updatedAtMs,
 	)
 	return err
 }
 
-// UpdateChatMute persists the chat's mute state (0 = unmuted, -1 = indefinite,
-// >0 = unix seconds until unmuted) monotonically by mutation timestamp.
+// UpdateChatMute persists an existing chat's mute state (0 = unmuted, -1 =
+// indefinite, >0 = unix seconds until unmuted) monotonically by mutation
+// timestamp without creating unseen chats or resurrecting deleted ones.
 func (store *MessageStore) UpdateChatMute(jid string, mutedUntil, updatedAtMs int64) error {
 	if jid == "" {
 		return nil
@@ -177,20 +180,17 @@ func (store *MessageStore) UpdateChatMute(jid string, mutedUntil, updatedAtMs in
 		updatedAtMs = 0
 	}
 	_, err := store.db.Exec(
-		`INSERT INTO chats (jid, muted_until, muted_updated_at)
-		VALUES (?, ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET
-			muted_until = excluded.muted_until,
-			muted_updated_at = excluded.muted_updated_at
-		WHERE excluded.muted_updated_at >= chats.muted_updated_at`,
-		jid, mutedUntil, updatedAtMs,
+		`UPDATE chats
+		SET muted_until = ?, muted_updated_at = ?
+		WHERE jid = ? AND muted_updated_at <= ?`,
+		mutedUntil, updatedAtMs, jid, updatedAtMs,
 	)
 	return err
 }
 
-// UpdateChatMarkedUnread persists the chat's explicit marked-unread flag
-// monotonically by mutation timestamp and, when readAt is non-zero, advances
-// chats.last_read_time monotonically using the canonical UTC format.
+// UpdateChatMarkedUnread persists an existing chat's explicit marked-unread
+// flag monotonically by mutation timestamp and, when readAt is non-zero,
+// advances chats.last_read_time monotonically using the canonical UTC format.
 func (store *MessageStore) UpdateChatMarkedUnread(jid string, markedUnread bool, updatedAtMs int64, readAt time.Time) error {
 	if jid == "" {
 		return nil
@@ -203,75 +203,35 @@ func (store *MessageStore) UpdateChatMarkedUnread(jid string, markedUnread bool,
 		readMarker = dbTime(readAt)
 	}
 	_, err := store.db.Exec(
-		`INSERT INTO chats (jid, marked_unread, marked_unread_updated_at, last_read_time)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(jid) DO UPDATE SET
+		`UPDATE chats SET
 			marked_unread = CASE
-				WHEN excluded.marked_unread_updated_at >= chats.marked_unread_updated_at
-				THEN excluded.marked_unread
-				ELSE chats.marked_unread
+				WHEN ? >= marked_unread_updated_at THEN ?
+				ELSE marked_unread
 			END,
 			marked_unread_updated_at = CASE
-				WHEN excluded.marked_unread_updated_at >= chats.marked_unread_updated_at
-				THEN excluded.marked_unread_updated_at
-				ELSE chats.marked_unread_updated_at
+				WHEN ? >= marked_unread_updated_at THEN ?
+				ELSE marked_unread_updated_at
 			END,
 			last_read_time = CASE
-				WHEN excluded.last_read_time IS NULL THEN chats.last_read_time
-				WHEN chats.last_read_time IS NULL THEN excluded.last_read_time
-				WHEN excluded.last_read_time > chats.last_read_time THEN excluded.last_read_time
-				ELSE chats.last_read_time
-			END`,
-		jid, markedUnread, updatedAtMs, readMarker,
+				WHEN ? IS NULL THEN last_read_time
+				WHEN last_read_time IS NULL THEN ?
+				WHEN ? > last_read_time THEN ?
+				ELSE last_read_time
+			END
+		WHERE jid = ?`,
+		updatedAtMs, markedUnread,
+		updatedAtMs, updatedAtMs,
+		readMarker, readMarker, readMarker, readMarker,
+		jid,
 	)
 	return err
 }
 
-// BackfillHistoryChatState writes explicit HistorySync flags only when no
-// authoritative app-state mutation timestamp (*_updated_at > 0) has been
-// recorded for that flag yet. Nil fields are left untouched.
+// BackfillHistoryChatState applies explicit HistorySync flags to an already
+// stored chat row only when no authoritative app-state mutation timestamp
+// (*_updated_at > 0) has been recorded for that flag yet. Nil fields are left
+// untouched and unknown chats are never fabricated.
 func (store *MessageStore) BackfillHistoryChatState(jid string, archived *bool, mutedUntil *int64, markedUnread *bool) error {
-	if jid == "" || (archived == nil && mutedUntil == nil && markedUnread == nil) {
-		return nil
-	}
-	var archVal, muteVal, unreadVal any
-	if archived != nil {
-		archVal = *archived
-	}
-	if mutedUntil != nil {
-		muteVal = *mutedUntil
-	}
-	if markedUnread != nil {
-		unreadVal = *markedUnread
-	}
-	_, err := store.db.Exec(
-		`INSERT INTO chats (jid, archived, muted_until, marked_unread)
-		VALUES (?, COALESCE(?, 0), COALESCE(?, 0), COALESCE(?, 0))
-		ON CONFLICT(jid) DO UPDATE SET
-			archived = CASE
-				WHEN ? IS NOT NULL AND chats.archived_updated_at = 0 THEN ?
-				ELSE chats.archived
-			END,
-			muted_until = CASE
-				WHEN ? IS NOT NULL AND chats.muted_updated_at = 0 THEN ?
-				ELSE chats.muted_until
-			END,
-			marked_unread = CASE
-				WHEN ? IS NOT NULL AND chats.marked_unread_updated_at = 0 THEN ?
-				ELSE chats.marked_unread
-			END`,
-		jid, archVal, muteVal, unreadVal,
-		archVal, archVal,
-		muteVal, muteVal,
-		unreadVal, unreadVal,
-	)
-	return err
-}
-
-// BackfillExistingHistoryChatState applies HistorySync state only to an
-// already-stored chat row, used for message-less metadata conversations so
-// they never fabricate empty chat rows.
-func (store *MessageStore) BackfillExistingHistoryChatState(jid string, archived *bool, mutedUntil *int64, markedUnread *bool) error {
 	if jid == "" || (archived == nil && mutedUntil == nil && markedUnread == nil) {
 		return nil
 	}
@@ -360,7 +320,7 @@ func (b *Bridge) recordChatMute(e *events.Mute) {
 }
 
 func (b *Bridge) recordChatMarkRead(e *events.MarkChatAsRead) {
-	if e == nil || e.Action == nil || e.JID.User == "" || e.JID.Server == "" {
+	if e == nil || e.Action == nil || e.Action.Read == nil || e.JID.User == "" || e.JID.Server == "" {
 		return
 	}
 	chatJID := b.resolveChatStateJID(e.JID)
@@ -372,7 +332,7 @@ func (b *Bridge) recordChatMarkRead(e *events.MarkChatAsRead) {
 	})
 }
 
-func (b *Bridge) backfillHistoryChatState(chatJID string, conv *waHistorySync.Conversation, createIfMissing bool) {
+func (b *Bridge) backfillHistoryChatState(chatJID string, conv *waHistorySync.Conversation) {
 	if conv == nil {
 		return
 	}
@@ -394,35 +354,68 @@ func (b *Bridge) backfillHistoryChatState(chatJID string, conv *waHistorySync.Co
 	if archived == nil && mutedUntil == nil && markedUnread == nil {
 		return
 	}
-	var err error
-	if createIfMissing {
-		err = b.Store.BackfillHistoryChatState(chatJID, archived, mutedUntil, markedUnread)
-	} else {
-		err = b.Store.BackfillExistingHistoryChatState(chatJID, archived, mutedUntil, markedUnread)
-	}
-	if err != nil {
+	if err := b.Store.BackfillHistoryChatState(chatJID, archived, mutedUntil, markedUnread); err != nil {
 		b.Log.Warnf("Failed to store history sync chat state for %s: %v", chatJID, err)
 	}
 }
 
-// startChatStateSync schedules one bounded startup full sync of regular_low
-// and regular_high per connected client so pre-existing archive, mute and
-// marked-unread state (and future regular_high collections) arrives without
-// re-pairing. It serializes each collection with outbound app-state writes.
+func (b *Bridge) cancelChatStateSync() {
+	b.chatStateSyncMu.Lock()
+	cancel := b.chatStateSyncCancel
+	b.chatStateSyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// startChatStateSync schedules bounded startup sync of regular_low and
+// regular_high so pre-existing archive, mute and marked-unread state (and
+// future regular_high collections) arrives without re-pairing. Each collection
+// performs a full reset once, tracked durably in schema_migrations, and uses
+// incremental fetches thereafter. Incomplete collections retry on the next
+// Connected event for the same client.
 func (b *Bridge) startChatStateSync() {
-	if b.ChatStateResync == nil || !b.isPaired() || !b.Connected() || b.operatorLogout.Load() {
+	if b.ChatStateResync == nil || !b.isPaired() || !b.socketConnected() || b.operatorLogout.Load() || b.clientHandoffPending.Load() > 0 {
 		return
 	}
 	client := b.currentClient()
 	if client == nil {
 		return
 	}
+	baseCtx := b.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	b.chatStateSyncMu.Lock()
-	if b.chatStateSyncStopped || b.chatStateSyncClient == client {
+	if b.chatStateSyncStopped || b.operatorLogout.Load() || b.currentClient() != client {
 		b.chatStateSyncMu.Unlock()
 		return
 	}
-	b.chatStateSyncClient = client
+	if b.chatStateSyncClient != client {
+		b.chatStateSyncClient = client
+		b.chatStateSyncDone = nil
+		b.chatStateSyncRunning = false
+	}
+	if b.chatStateSyncRunning {
+		b.chatStateSyncMu.Unlock()
+		return
+	}
+	collections := chatStateCollections()
+	var pending []appstate.WAPatchName
+	for _, name := range collections {
+		if !b.chatStateSyncDone[name] {
+			pending = append(pending, name)
+		}
+	}
+	if len(pending) == 0 {
+		b.chatStateSyncMu.Unlock()
+		return
+	}
+	syncCtx, syncCancel := context.WithCancel(baseCtx)
+	b.chatStateSyncRun++
+	runID := b.chatStateSyncRun
+	b.chatStateSyncRunning = true
+	b.chatStateSyncCancel = syncCancel
 	b.chatStateSyncWait.Add(1)
 	b.chatStateSyncMu.Unlock()
 
@@ -430,32 +423,47 @@ func (b *Bridge) startChatStateSync() {
 	if timeout <= 0 {
 		timeout = actionDeadline
 	}
-	baseCtx := b.ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
 	go func() {
-		defer b.chatStateSyncWait.Done()
-		allOK := true
-		for _, name := range chatStateCollections() {
-			ok, cont := b.syncChatStateCollection(baseCtx, client, fetch, timeout, name)
-			if !ok {
-				allOK = false
+		defer func() {
+			syncCancel()
+			b.chatStateSyncMu.Lock()
+			if b.chatStateSyncRun == runID {
+				b.chatStateSyncRunning = false
+				b.chatStateSyncCancel = nil
+			}
+			b.chatStateSyncMu.Unlock()
+			b.chatStateSyncWait.Done()
+		}()
+		for _, name := range pending {
+			ok, cont := b.syncChatStateCollection(syncCtx, baseCtx, client, fetch, timeout, name)
+			if ok {
+				b.chatStateSyncMu.Lock()
+				if b.chatStateSyncClient == client {
+					if b.chatStateSyncDone == nil {
+						b.chatStateSyncDone = make(map[appstate.WAPatchName]bool, len(collections))
+					}
+					b.chatStateSyncDone[name] = true
+				}
+				b.chatStateSyncMu.Unlock()
 			}
 			if !cont {
 				return
 			}
 		}
-		if allOK {
+		b.chatStateSyncMu.Lock()
+		allDone := b.chatStateSyncClient == client && len(b.chatStateSyncDone) == len(collections)
+		b.chatStateSyncMu.Unlock()
+		if allDone && b.Log != nil {
 			b.Log.Infof("Startup chat-state sync completed")
 		}
 	}()
 }
 
 func (b *Bridge) syncChatStateCollection(
+	syncCtx context.Context,
 	baseCtx context.Context,
 	client *whatsmeow.Client,
-	fetch func(context.Context, appstate.WAPatchName) error,
+	fetch func(context.Context, appstate.WAPatchName, bool) error,
 	timeout time.Duration,
 	name appstate.WAPatchName,
 ) (ok, cont bool) {
@@ -466,29 +474,51 @@ func (b *Bridge) syncChatStateCollection(
 			b.currentClient() == client &&
 			b.operatorRetiredClient.Load() != client &&
 			b.isPaired() &&
-			b.Connected()
+			b.socketConnected()
 	}
-	if !active() || baseCtx.Err() != nil {
+	if !active() || syncCtx.Err() != nil || b.clientHandoffPending.Load() > 0 {
 		return false, false
 	}
-	ctx, cancel := context.WithTimeout(baseCtx, timeout)
+	ctx, cancel := context.WithTimeout(syncCtx, timeout)
 	defer cancel()
 	attempted := false
 	err := b.withAppStateWriter(ctx, func(ctx context.Context) error {
-		if !active() || ctx.Err() != nil {
+		if !active() || ctx.Err() != nil || b.clientHandoffPending.Load() > 0 {
 			return nil
 		}
+		fullSync := true
+		marker := chatStateSyncMarker(name)
+		if b.Store != nil && b.Store.db != nil {
+			applied, err := migrationAppliedContext(ctx, b.Store.db, marker)
+			if err != nil {
+				return err
+			}
+			fullSync = !applied
+		}
 		attempted = true
-		return fetch(ctx, name)
+		if err := b.withSyncClientCallback(func() error { return fetch(ctx, name, fullSync) }); err != nil {
+			return err
+		}
+		if fullSync && b.Store != nil && b.Store.db != nil {
+			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer recordCancel()
+			if err := b.retryBusy(func() error {
+				_, execErr := b.Store.db.ExecContext(recordCtx, "INSERT OR IGNORE INTO schema_migrations(name) VALUES (?)", marker)
+				return execErr
+			}); err != nil {
+				return fmt.Errorf("record chat-state sync marker %s: %w", marker, err)
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		if baseCtx.Err() == nil && !b.operatorLogout.Load() && b.operatorRetiredClient.Load() != client {
+		if baseCtx.Err() == nil && syncCtx.Err() == nil && !b.operatorLogout.Load() && b.operatorRetiredClient.Load() != client && b.clientHandoffPending.Load() == 0 && b.Log != nil {
 			b.Log.Warnf("Startup chat-state sync (%s) failed: %v", name, err)
 		}
-		return false, baseCtx.Err() == nil && active()
+		return false, baseCtx.Err() == nil && syncCtx.Err() == nil && active() && b.clientHandoffPending.Load() == 0
 	}
 	if !attempted {
 		return false, false
 	}
-	return true, true
+	return true, syncCtx.Err() == nil && active() && b.clientHandoffPending.Load() == 0
 }

@@ -584,6 +584,7 @@ func TestConnectedEventMakesSingleLivenessDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b, posts := connectionTestReceiver(t)
 			b.LabelResync = nil
+			b.ChatStateResync = nil
 			var checks atomic.Int32
 			b.Connected = func() bool {
 				if checks.Add(1) == 1 {
