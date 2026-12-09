@@ -3906,6 +3906,118 @@ def get_message_context(
             conn.close()
 
 
+_TRANSCRIBE_CTX_BEFORE_SQL = (
+    "SELECT id, timestamp, content FROM messages WHERE chat_jid = ? AND timestamp <= ? "
+    "AND NOT (chat_jid = ? AND id = ?) AND deleted_at IS NULL AND (media_type IS NULL OR media_type = '') "
+    "AND trim(COALESCE(content, '')) != '' ORDER BY timestamp DESC, id DESC LIMIT ?"
+)
+_TRANSCRIBE_CTX_BEFORE_ACTIVE_SQL = (
+    "SELECT id, timestamp, content FROM messages WHERE chat_jid = ? AND timestamp <= ? "
+    "AND NOT (chat_jid = ? AND id = ?) AND deleted_at IS NULL AND phone_deleted_at IS NULL "
+    "AND (media_type IS NULL OR media_type = '') AND trim(COALESCE(content, '')) != '' "
+    "ORDER BY timestamp DESC, id DESC LIMIT ?"
+)
+_TRANSCRIBE_CTX_AFTER_SQL = (
+    "SELECT id, timestamp, content FROM messages WHERE chat_jid = ? AND timestamp > ? "
+    "AND deleted_at IS NULL AND (media_type IS NULL OR media_type = '') "
+    "AND trim(COALESCE(content, '')) != '' ORDER BY timestamp ASC, id ASC LIMIT ?"
+)
+_TRANSCRIBE_CTX_AFTER_ACTIVE_SQL = (
+    "SELECT id, timestamp, content FROM messages WHERE chat_jid = ? AND timestamp > ? "
+    "AND deleted_at IS NULL AND phone_deleted_at IS NULL AND (media_type IS NULL OR media_type = '') "
+    "AND trim(COALESCE(content, '')) != '' ORDER BY timestamp ASC, id ASC LIMIT ?"
+)
+_UTC_MIN, _UTC_MAX = datetime.min.replace(tzinfo=UTC), datetime.max.replace(tzinfo=UTC)
+
+
+def _parse_context_time(raw: str) -> datetime | None:
+    try:
+        return parse_db_time(raw)
+    except ValueError:
+        return None
+
+
+def transcription_context_messages(chat_jid: str, message_id: str, *, before: int = 12, after: int = 4) -> list[str]:
+    """Nearby active text messages from the same chat, ordered closest first."""
+    target, mid = (chat_jid or "").strip(), (message_id or "").strip()
+    if not target or not mid:
+        return []
+    validate_chat_target(target)
+    _require_allowed(target)
+    normalized = normalize_chat_entry(target)
+    policy = CHAT_POLICY.effective()
+    allowed_jids = list(
+        dict.fromkeys(alias for alias in [normalized, *_chat_jid_aliases(normalized)] if policy.allows(alias))
+    )
+    before_limit, after_limit = max(0, int(before)), max(0, int(after))
+    if not allowed_jids or (before_limit == 0 and after_limit == 0):
+        return []
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = _connect_messages_db()
+        cur = conn.cursor()
+        anchor: tuple[str, str] | None = None
+        for jid in allowed_jids:
+            row = cur.execute(
+                "SELECT timestamp FROM messages WHERE id = ? AND chat_jid = ? LIMIT 1", (mid, jid)
+            ).fetchone()
+            if row and row[0]:
+                anchor = (jid, str(row[0]))
+                break
+        if anchor is None:
+            return []
+        anchor_chat_jid, anchor_ts = anchor
+        has_phone_deleted = "phone_deleted_at" in _message_column_names(cur)
+        before_sql = _TRANSCRIBE_CTX_BEFORE_ACTIVE_SQL if has_phone_deleted else _TRANSCRIBE_CTX_BEFORE_SQL
+        after_sql = _TRANSCRIBE_CTX_AFTER_ACTIVE_SQL if has_phone_deleted else _TRANSCRIBE_CTX_AFTER_SQL
+        before_rows: list[tuple[str, str, str, datetime | None]] = []
+        after_rows: list[tuple[str, str, str, datetime | None]] = []
+        for jid in allowed_jids:
+            if before_limit > 0:
+                rows = cur.execute(before_sql, (jid, anchor_ts, anchor_chat_jid, mid, before_limit)).fetchall()
+                before_rows.extend((str(r[0]), str(r[1]), str(r[2]), _parse_context_time(str(r[1]))) for r in rows)
+            if after_limit > 0:
+                rows = cur.execute(after_sql, (jid, anchor_ts, after_limit)).fetchall()
+                after_rows.extend((str(r[0]), str(r[1]), str(r[2]), _parse_context_time(str(r[1]))) for r in rows)
+    except ToolError:
+        raise
+    except sqlite3.Error as e:
+        logger.error("Database error: %s", e)
+        raise ToolError("internal", f"database error: {e}") from e
+    finally:
+        if conn is not None:
+            conn.close()
+
+    before_rows.sort(key=lambda r: (r[3] is not None, r[3] or _UTC_MIN, r[1], r[0]), reverse=True)
+    after_rows.sort(key=lambda r: (r[3] is None, r[3] or _UTC_MAX, r[1], r[0]))
+    seen_ids: set[str] = {mid}
+
+    def _take_unique(
+        rows: list[tuple[str, str, str, datetime | None]], limit: int
+    ) -> list[tuple[str, str, str, datetime | None]]:
+        unique: list[tuple[str, str, str, datetime | None]] = []
+        for row in rows:
+            if row[0] in seen_ids:
+                continue
+            seen_ids.add(row[0])
+            unique.append(row)
+            if len(unique) >= limit:
+                break
+        return unique
+
+    selected = _take_unique(before_rows, before_limit) + _take_unique(after_rows, after_limit)
+    anchor_dt = _parse_context_time(anchor_ts)
+    if anchor_dt is not None:
+        selected.sort(
+            key=lambda r: (
+                (1, float("inf"), 1, 0.0, r[0])
+                if r[3] is None
+                else (0, abs((r[3] - anchor_dt).total_seconds()), 1 if r[3] > anchor_dt else 0, -r[3].timestamp(), r[0])
+            )
+        )
+    return [content for _, _, content, _ in selected]
+
+
 def _chat_contact_profiles(jids: list[str], conn: sqlite3.Connection | None = None) -> dict[str, ContactProfile]:
     """Display profiles; alternate-phone fallback is authorized per call, never cached under the alias."""
     aliases = {

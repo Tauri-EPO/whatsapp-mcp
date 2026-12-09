@@ -172,6 +172,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 			// happen after the canonical chunk commits, outside its writer.
 			repairAliases := !preserveExisting && historySync.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND && resolved.Server == types.DefaultUserServer
 			var aliasMedia []storedMessage
+			var chunkUnhandled []unhandledNotice
 			mediaAlias := ""
 			aliasResolved := false
 			repairCommittedAliases := func() {
@@ -330,6 +331,9 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 						return err
 					} else if !consumed {
 						storedInBatch++
+						if ex.unhandledType != "" {
+							chunkUnhandled = append(chunkUnhandled, unhandledNotice{typeName: ex.unhandledType, id: msgID})
+						}
 						if preserveExisting {
 							chunkPeerRows[histMsgID] = struct{}{}
 						} else {
@@ -383,6 +387,7 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 						attempt++
 						storedInBatch = 0
 						aliasMedia = nil // a failed/retried chunk owns no committed repairs
+						chunkUnhandled = nil
 						chunkPeerRows = make(map[string]struct{})
 						return writeBatch(storeChunk)
 					})
@@ -390,6 +395,9 @@ func (b *Bridge) handleHistorySyncWithSharesContext(ctx context.Context, history
 			}
 			countCommitted := func() {
 				repairCommittedAliases()
+				for _, u := range chunkUnhandled {
+					logger.Warnf("Unhandled message type %s for %s in %s", u.typeName, u.id, chatJID)
+				}
 				var receiptIDs []string
 				for _, row := range chunk {
 					if row != nil && row.Message != nil && prepared[row].chatAlias == "" {

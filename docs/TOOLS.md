@@ -1929,6 +1929,18 @@ See [HTTP provider](DOCKER.md#http-provider) for configuration.
   symlinks are resolved and paths outside those roots are denied for both providers
 - `language` (optional): ISO-639-1 code, default `WHISPER_LANGUAGE` (`pt`); `auto` to detect
 - `force` (optional, default `false`): transcribe again and replace a stored transcript
+- `use_chat_context` (optional, default `false`): pass a short glossary of likely proper names and acronyms from nearby active text messages in the same chat to local `whisper.cpp` (`WHISPER_URL` `prompt` form field or `WHISPER_BIN` `--prompt`). Requires `chat_jid` and `message_id`. Passing `file_path` alone returns `invalid_argument`.
+
+**Optional same-chat glossary (`use_chat_context=true`).** With a local `whisper.cpp`
+backend, the server reads nearby text messages around the target audio in the same chat.
+It includes allowed phone/LID twins, enforces `WHATSAPP_ALLOWED_CHATS`, and excludes
+revoked messages, phone-deleted messages, non-text media, reactions, poll votes, and
+generated transcripts. It extracts at most 16 terms (capped at 240 characters) and passes
+that glossary as the whisper initial prompt. Remote `openai_compatible` HTTP providers
+never receive the glossary, and transcription error messages redact it. With
+`WHISPER_BIN`, the server passes the glossary on the command line, so local process
+arguments expose it. On both local backends, a prompt may bias transcription. Existing
+transcript caching and `force=true` behavior stay unchanged.
 
 Requires a configured HTTP provider, or a whisper backend configured with either `WHISPER_URL` (a running
 whisper.cpp `whisper-server` you run yourself, see
