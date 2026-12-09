@@ -153,8 +153,9 @@ func TestRESTUsesCanonicalAuthorizedChat(t *testing.T) {
 					assertChat(chat)
 					return true, "sent", sentMessage{ID: "CANONICAL", ChatJID: chat}
 				}
+				var presenceTargets []string
 				b.chatPresence = func(_ context.Context, chat types.JID, _ types.ChatPresence, _ types.ChatPresenceMedia) error {
-					assertChat(chat.String())
+					presenceTargets = append(presenceTargets, chat.String())
 					return nil
 				}
 				b.DownloadMedia = func(_ context.Context, _, chat string) (bool, string, string, string, error) {
@@ -188,6 +189,12 @@ func TestRESTUsesCanonicalAuthorizedChat(t *testing.T) {
 					method, path = http.MethodGet, "/api/poll?message_id=POLL1&chat_jid="+url.QueryEscape(raw)
 				}
 				b.newRESTMux(8080, sendRecipientToken).ServeHTTP(rec, seamRequest(method, path, string(body), sendRecipientToken))
+				if endpoint == "typing" {
+					if !reflect.DeepEqual(presenceTargets, []string{registeredLID.String(), efChat}) {
+						t.Fatalf("typing targets=%v, want [%s %s]", presenceTargets, registeredLID, efChat)
+					}
+					calls++
+				}
 				if endpoint == "poll" {
 					var response PollResultsResponse
 					if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.ChatJID != efChat || !response.Success {
