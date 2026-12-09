@@ -94,6 +94,7 @@ class PageResult:
 # docs/TOOLS.md quote. page_size() clamps to them.
 MESSAGES_MAX_LIMIT = 500
 CHATS_MAX_LIMIT = 200
+CALLS_MAX_LIMIT = 200
 CONTACT_CHATS_MAX_LIMIT = 200
 UNANSWERED_MAX_LIMIT = 200
 UNREAD_MAX_CHATS = 100
@@ -5355,12 +5356,17 @@ def _require_readable(jid: str | None) -> None:
         raise ToolError("denied", CHAT_POLICY.denial_message(jid))
 
 
-def _readable(jid: str | None) -> bool:
-    """Does the allow-list name this chat, in either spelling of a Brazilian mobile?"""
-    if CHAT_POLICY.allows(jid):
+def _policy_readable(policy: ChatPolicy, jid: str | None) -> bool:
+    """Does `policy` name this chat, in either spelling of a Brazilian mobile?"""
+    if policy.allows(jid):
         return True
     alternate = other_phone_spelling(jid or "")
-    return alternate is not None and CHAT_POLICY.allows(alternate)
+    return alternate is not None and policy.allows(alternate)
+
+
+def _readable(jid: str | None) -> bool:
+    """Does the allow-list name this chat, in either spelling of a Brazilian mobile?"""
+    return _policy_readable(CHAT_POLICY.effective(), jid)
 
 
 def _named_exactly(jid: str) -> bool:
@@ -9075,3 +9081,394 @@ def label_chat(chat_jid: str, label: str, labeled: bool = True) -> dict[str, Any
     return _bridge_json(
         _bridge_request("POST", "/chat/label", json={"chat_jid": target, "label_id": label_id, "labeled": labeled})
     )
+
+
+CALL_RESULTS: tuple[str, ...] = (
+    "in_progress",
+    "answered",
+    "ended",
+    "missed",
+    "rejected",
+    "unanswered",
+    "failed",
+    "scheduled",
+    "unknown",
+)
+
+# Live bridge events and call_log records store "voice" / "video"; "audio" is
+# accepted as a filter alias for "voice" and matches either stored spelling.
+_CALL_TYPE_ALIASES: dict[str, tuple[str, ...]] = {
+    "voice": ("voice", "audio"),
+    "audio": ("voice", "audio"),
+    "video": ("video",),
+}
+
+_CALLS_SELECT_WITH_SOURCE = (
+    "SELECT calls.call_id, calls.chat_jid, calls.from_jid, calls.timestamp, "
+    "calls.is_from_me, calls.call_type, calls.is_group, calls.result, "
+    "calls.duration_sec, calls.ended_at, calls.reason, "
+    "COALESCE(NULLIF(calls.source, ''), 'live'), _call_ts_key(calls.timestamp) "
+    "FROM calls"
+)
+_CALLS_SELECT_LEGACY = (
+    "SELECT calls.call_id, calls.chat_jid, calls.from_jid, calls.timestamp, "
+    "calls.is_from_me, calls.call_type, calls.is_group, calls.result, "
+    "calls.duration_sec, calls.ended_at, calls.reason, "
+    "'live', _call_ts_key(calls.timestamp) "
+    "FROM calls"
+)
+_CALLS_ORDER_BY = (
+    "ORDER BY _call_ts_key(calls.timestamp) DESC, COALESCE(calls.call_id, '') DESC, COALESCE(calls.chat_jid, '') DESC"
+)
+_CALL_TS_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$")
+
+
+def _calls_column_names(cursor: sqlite3.Cursor) -> frozenset[str]:
+    return _schema_memo(
+        "calls.columns",
+        MESSAGES_DB_PATH,
+        lambda: frozenset(row[1] for row in cursor.execute("PRAGMA table_info(calls)")),
+        schema=cursor,
+    )
+
+
+def _format_call_sort_key(moment: datetime) -> str:
+    dt = moment.astimezone(UTC)
+    return (
+        f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d} {dt.hour:02d}:{dt.minute:02d}:{dt.second:02d}.{dt.microsecond:06d}"
+    )
+
+
+def _call_timestamp_sort_key(stored: Any) -> str | None:
+    """Canonical zero-padded UTC sort key for calls.timestamp, or None."""
+    if stored is None:
+        return None
+    text = str(stored).strip()
+    if not text:
+        return None
+    try:
+        return _format_call_sort_key(parse_db_time(text))
+    except ValueError:
+        return None
+
+
+def _parse_call_time_bound(value: str | None, field: str) -> str | None:
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ToolError(
+            "invalid_argument", f"Invalid date format for '{field}': {value}. Please use ISO-8601 format."
+        ) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return _format_call_sort_key(moment)
+
+
+def _format_call_time(stored: Any) -> str | None:
+    if stored is None:
+        return None
+    text = str(stored).strip()
+    if not text:
+        return None
+    try:
+        return parse_db_time(text).astimezone(UTC).isoformat()
+    except ValueError:
+        return sanitize_name(text) or None
+
+
+def _validate_call_cursor(cursor_state: dict[str, Any]) -> tuple[str | None, str, str]:
+    invalid = "cursor is not valid; pass next_cursor from the previous page"
+    if "t" not in cursor_state or "i" not in cursor_state or "c" not in cursor_state:
+        raise ToolError("invalid_argument", invalid)
+    raw_ts = cursor_state["t"]
+    raw_id = cursor_state["i"]
+    raw_chat = cursor_state["c"]
+    if not isinstance(raw_id, str) or not isinstance(raw_chat, str):
+        raise ToolError("invalid_argument", invalid)
+    if raw_ts is not None:
+        if not isinstance(raw_ts, str) or not _CALL_TS_KEY_RE.fullmatch(raw_ts):
+            raise ToolError("invalid_argument", invalid)
+        try:
+            datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            raise ToolError("invalid_argument", invalid) from None
+    return raw_ts, raw_id, raw_chat
+
+
+def _call_chat_names(cursor: sqlite3.Cursor, jids: Sequence[str]) -> dict[str, str]:
+    unique = sorted({jid for jid in jids if jid})
+    if not unique:
+        return {}
+    if not cursor.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chats'").fetchone():
+        return {}
+    found: dict[str, str] = {}
+    for chunk in _in_chunks(unique):
+        rows = cursor.execute(
+            _in_list_sql("SELECT jid, name FROM chats WHERE jid IN ({placeholders})", chunk),
+            chunk,
+        ).fetchall()
+        for jid, name in rows:
+            cleaned = sanitize_name(name) if name else ""
+            if cleaned and not _is_placeholder_name(cleaned):
+                found[jid] = cleaned
+    return found
+
+
+def list_calls_page(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: str | None = None,
+    call_type: str | None = None,
+    limit: int = 20,
+    page: int = 0,
+    cursor: str | None = None,
+) -> PageResult:
+    """Query voice and video call history from messages.db.calls, newest first."""
+    limit = page_size(limit, CALLS_MAX_LIMIT)
+    page = page_number(page)
+    cursor_state = decode_cursor(cursor, "calls")
+    after_utc = _parse_call_time_bound(after, "after")
+    before_utc = _parse_call_time_bound(before, "before")
+
+    norm_result = (result or "").strip().lower() or None
+    if norm_result is not None and norm_result not in CALL_RESULTS:
+        raise ToolError("invalid_argument", f"result must be one of {', '.join(CALL_RESULTS)}, got {result!r}")
+
+    norm_type = (call_type or "").strip().lower() or None
+    matched_types = _CALL_TYPE_ALIASES.get(norm_type) if norm_type is not None else None
+    if norm_type is not None and matched_types is None:
+        raise ToolError("invalid_argument", f"call_type must be one of voice, audio, video, got {call_type!r}")
+
+    jid_clean = (jid or "").strip() or None
+    if jid_clean is not None:
+        if _JID_SEPARATORS.search(jid_clean):
+            raise ToolError(
+                "invalid_argument",
+                f"jid takes a single phone number or JID, not multiple joined values (got {jid_clean!r})",
+            )
+        _require_unambiguous_identifier(jid_clean)
+
+    cursor_ts: str | None = None
+    cursor_id: str | None = None
+    cursor_chat: str | None = None
+    if cursor_state is not None:
+        cursor_ts, cursor_id, cursor_chat = _validate_call_cursor(cursor_state)
+
+    staged: list[tuple[tuple[Any, ...], str | None, str | None, list[str]]] = []
+    chat_names: dict[str, str] = {}
+    has_more = False
+    next_cursor: str | None = None
+
+    try:
+        conn = _connect_messages_db()
+        conn.create_function("_call_ts_key", 1, _call_timestamp_sort_key, deterministic=True)
+        cur = conn.cursor()
+        policy = CHAT_POLICY.effective()
+        jid_aliases: list[str] = []
+        if jid_clean is not None:
+            if not _policy_readable(policy, jid_clean):
+                raise ToolError("denied", policy.denial_message(jid_clean))
+            jid_aliases = _chat_jid_aliases(jid_clean)
+
+        columns = _calls_column_names(cur)
+        if not columns:
+            return PageResult([], None, False)
+
+        has_source = "source" in columns
+        where_clauses: list[str] = []
+        params: list[Any] = []
+
+        policy_clause, policy_params = policy.sql_clause("calls.chat_jid")
+        where_clauses.append(policy_clause)
+        params.extend(policy_params)
+
+        if jid_aliases:
+            where_clauses.append(
+                f"({_chat_jid_clause('calls.chat_jid', jid_aliases)} OR {_chat_jid_clause('calls.from_jid', jid_aliases)})"
+            )
+            params.extend(jid_aliases)
+            params.extend(jid_aliases)
+
+        if after_utc is not None:
+            where_clauses.append("_call_ts_key(calls.timestamp) > ?")
+            params.append(after_utc)
+
+        if before_utc is not None:
+            where_clauses.append("_call_ts_key(calls.timestamp) < ?")
+            params.append(before_utc)
+
+        if norm_result is not None:
+            where_clauses.append("calls.result = ?")
+            params.append(norm_result)
+
+        if matched_types is not None:
+            if len(matched_types) == 1:
+                where_clauses.append("calls.call_type = ?")
+                params.append(matched_types[0])
+            else:
+                where_clauses.append("calls.call_type IN (?, ?)")
+                params.extend(matched_types)
+
+        offset = page * limit
+        if cursor_state is not None:
+            offset = 0
+            if cursor_ts is not None:
+                where_clauses.append(
+                    "(_call_ts_key(calls.timestamp) < ? "
+                    "OR (_call_ts_key(calls.timestamp) = ? "
+                    "AND (COALESCE(calls.call_id, ''), COALESCE(calls.chat_jid, '')) < (?, ?)) "
+                    "OR _call_ts_key(calls.timestamp) IS NULL)"
+                )
+                params.extend([cursor_ts, cursor_ts, cursor_id, cursor_chat])
+            else:
+                where_clauses.append(
+                    "(_call_ts_key(calls.timestamp) IS NULL "
+                    "AND (COALESCE(calls.call_id, ''), COALESCE(calls.chat_jid, '')) < (?, ?))"
+                )
+                params.extend([cursor_id, cursor_chat])
+
+        select_sql = _CALLS_SELECT_WITH_SOURCE if has_source else _CALLS_SELECT_LEGACY
+        query_parts = [select_sql, "WHERE " + " AND ".join(where_clauses), _CALLS_ORDER_BY, "LIMIT ? OFFSET ?"]
+        params.extend([limit + 1, offset])
+        rows = cur.execute(" ".join(query_parts), tuple(params)).fetchall()
+
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        if has_more and rows:
+            last = rows[-1]
+            next_cursor = encode_cursor(
+                {
+                    "k": "calls",
+                    "t": last[12],
+                    "i": last[0] if isinstance(last[0], str) else ("" if last[0] is None else str(last[0])),
+                    "c": last[1] if isinstance(last[1], str) else ("" if last[1] is None else str(last[1])),
+                }
+            )
+
+        if not rows:
+            return PageResult([], None, False)
+
+        lid_users = sorted(
+            {
+                raw.split("@", 1)[0]
+                for row in rows
+                for raw in (row[1], row[2])
+                if isinstance(raw, str) and raw.endswith("@lid")
+            }
+        )
+        counterparts = _cached_lid_counterparts(lid_users) if lid_users else {}
+
+        def _resolve_lid_jid(raw: Any, *, require_policy: bool) -> str | None:
+            if not raw:
+                return None
+            if not isinstance(raw, str):
+                raw = str(raw)
+            if raw.endswith("@lid"):
+                pn = counterparts.get(raw.split("@", 1)[0])
+                if pn:
+                    candidate = f"{pn}@{DEFAULT_USER_SERVER}"
+                    if not require_policy or policy.allows(candidate):
+                        return candidate
+            return raw
+
+        name_candidates: list[str] = []
+        for row in rows:
+            raw_chat = row[1]
+            raw_from = row[2]
+            resolved_chat = _resolve_lid_jid(raw_chat, require_policy=True)
+            is_group_chat = bool(resolved_chat) and resolved_chat.endswith("@g.us")
+            resolved_from = _resolve_lid_jid(raw_from, require_policy=not is_group_chat)
+            keys: list[str] = []
+            if resolved_chat:
+                keys.append(resolved_chat)
+            if isinstance(raw_chat, str) and raw_chat and raw_chat not in keys and policy.allows(raw_chat):
+                keys.append(raw_chat)
+            if resolved_chat:
+                alt = other_phone_spelling(resolved_chat)
+                if alt and alt not in keys and policy.allows(alt):
+                    keys.append(alt)
+            name_candidates.extend(keys)
+            staged.append((row, resolved_chat, resolved_from, keys))
+
+        chat_names = _call_chat_names(cur, name_candidates)
+    except MessagesDbNotFoundError:
+        raise
+    except sqlite3.Error as e:
+        logger.error("Database error: %s", e)
+        raise ToolError("internal", f"database error: {e}") from e
+    finally:
+        if "conn" in locals():
+            conn.close()
+
+    direct_needing_profile = [
+        resolved_chat
+        for _, resolved_chat, _, keys in staged
+        if resolved_chat and not any(key in chat_names for key in keys) and not resolved_chat.endswith("@g.us")
+    ]
+    profiles: dict[str, ContactProfile] = {}
+    if direct_needing_profile:
+        profile_alts = {
+            target: alt
+            for target in direct_needing_profile
+            if (alt := other_phone_spelling(target)) and policy.allows(target) and policy.allows(alt)
+        }
+        wanted = list(dict.fromkeys([*direct_needing_profile, *profile_alts.values()]))
+        all_profiles = _contact_profiles(wanted)
+        for target in direct_needing_profile:
+            if target in all_profiles:
+                profiles[target] = all_profiles[target]
+            elif (alt := profile_alts.get(target)) and alt in all_profiles:
+                profiles[target] = all_profiles[alt]
+
+    items: list[dict[str, Any]] = []
+    for row, resolved_chat, resolved_from, keys in staged:
+        call_id, _, _, ts, is_from_me, row_call_type, is_group, res, duration_sec, ended_at, reason, source, _ = row
+        raw_name = next((chat_names[key] for key in keys if key in chat_names), None)
+        if raw_name is None and resolved_chat and not resolved_chat.endswith("@g.us"):
+            raw_name = profiles.get(resolved_chat, _NO_PROFILE).name
+        clean_name = sanitize_name(raw_name) if raw_name else None
+        if not clean_name or _is_placeholder_name(clean_name):
+            clean_name = None
+        is_call_log = source == "call_log"
+        items.append(
+            {
+                "call_id": call_id,
+                "chat_jid": resolved_chat,
+                "contact_name": clean_name,
+                "from_jid": resolved_from,
+                "timestamp": _format_call_time(ts),
+                "is_from_me": bool(is_from_me),
+                "call_type": row_call_type,
+                "is_group": bool(is_group),
+                "result": res,
+                "source": source,
+                "duration_sec": int(duration_sec) if is_call_log and duration_sec is not None else None,
+                "ended_at": _format_call_time(ended_at) if is_call_log else None,
+                "reason": (sanitize_name(str(reason)) or None) if reason else None,
+            }
+        )
+    return PageResult(items, next_cursor, has_more)
+
+
+def list_calls(
+    jid: str | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    result: str | None = None,
+    call_type: str | None = None,
+    limit: int = 20,
+    page: int = 0,
+) -> list[dict[str, Any]]:
+    """Items of one page of list_calls_page."""
+    return list_calls_page(
+        jid=jid,
+        after=after,
+        before=before,
+        result=result,
+        call_type=call_type,
+        limit=limit,
+        page=page,
+    ).items

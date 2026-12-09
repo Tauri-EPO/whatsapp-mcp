@@ -62,6 +62,7 @@ EXPECTED_READABLE = {
     "get_webhook",
     "get_blocklist",
     "list_labels",
+    "list_calls",
     "list_messages",
     "list_chats",
     "search_contacts",

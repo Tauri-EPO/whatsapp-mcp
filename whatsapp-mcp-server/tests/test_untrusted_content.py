@@ -62,6 +62,7 @@ EXPECTED_UNTRUSTED = {
     "get_profile",
     "list_subgroups",
     "list_labels",
+    "list_calls",
     "list_messages",
     "get_message_context",
     "list_unread",
