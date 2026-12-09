@@ -103,6 +103,7 @@ var unenforcedTools = []string{
 	"get_poll_results",
 	"list_disabled_tools",
 	"list_labels",
+	"list_calls",
 	"list_chats",
 	"list_group_members",
 	"list_media",
