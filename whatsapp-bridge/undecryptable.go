@@ -40,6 +40,9 @@ func (b *Bridge) undecryptableAlias(ctx context.Context, chat, wire types.JID) s
 	}
 	return alias
 }
+func undecryptableCanRerequest(v *events.UndecryptableMessage) bool {
+	return v.UnavailableType != events.UnavailableTypeViewOnce && v.UnavailableType != events.UnavailableTypeSenderDrop
+}
 func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	b.undecryptableMu.Lock()
 	defer b.undecryptableMu.Unlock()
@@ -50,7 +53,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 	reason := 2
 	if v.IsUnavailable {
 		reason = 0
-		if v.UnavailableType == "view_once" {
+		if v.UnavailableType == events.UnavailableTypeViewOnce {
 			reason = 1
 		}
 	} else if v.DecryptFailMode == events.DecryptFailHide {
@@ -98,6 +101,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 			break
 		}
 	}
+	rerequest := undecryptableCanRerequest(v)
 	if err := b.retryBusy(func() error {
 		if !b.undecryptableRowsKnown {
 			if err := b.Store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM undecryptable_messages`).Scan(&b.undecryptableRows); err != nil {
@@ -105,7 +109,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 			}
 			b.undecryptableRowsKnown = true
 		}
-		result, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], v.UnavailableType != "view_once", v.Info.Chat.String(), v.Info.Sender.String(), dbTime(observed))
+		result, err := b.Store.db.ExecContext(ctx, `INSERT INTO undecryptable_messages(id,chat_jid,sender,sender_server,is_from_me,timestamp,reason,rerequest,wire_chat,wire_sender,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,chat_jid) DO NOTHING`, v.Info.ID, entry.chat, user, server, v.Info.IsFromMe, dbTime(v.Info.Timestamp), reasons[reason], rerequest, v.Info.Chat.String(), v.Info.Sender.String(), dbTime(observed))
 		if err != nil {
 			return err
 		}
@@ -144,7 +148,7 @@ func (b *Bridge) handleUndecryptable(v *events.UndecryptableMessage) {
 		b.Store.undecryptableWarning("entry write", v.Info.ID, entry.chat, err)
 		return
 	}
-	if v.UnavailableType != "view_once" {
+	if rerequest {
 		b.enqueueUndecryptableForClient(v.Info, entry.chat, true, client, observed)
 	}
 }

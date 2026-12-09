@@ -53,7 +53,7 @@ func compressShare(t *testing.T, plain []byte) []byte {
 func encryptedShareServer(t *testing.T, b *Bridge, compressed []byte, tamper string) (*waE2E.MessageHistoryBundle, *atomic.Int32) {
 	t.Helper()
 	key := bytes.Repeat([]byte{2}, 32)
-	expanded := hkdfutil.SHA256(key, nil, []byte(whatsmeow.MediaHistory), 112)
+	expanded := hkdfutil.SHA256(key, nil, []byte(whatsmeow.MediaGroupHistory), 112)
 	cipher, err := cbcutil.Encrypt(expanded[16:48], expanded[:16], compressed)
 	if err != nil {
 		t.Fatal(err)
@@ -80,12 +80,13 @@ func encryptedShareServer(t *testing.T, b *Bridge, compressed []byte, tamper str
 	}))
 	t.Cleanup(srv.Close)
 	b.Client.SetMediaHTTPClient(srv.Client())
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
-		if whatsmeow.GetMediaType(notif) != whatsmeow.MediaHistory {
-			t.Fatal("bundle adapter selected the wrong HKDF media type")
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
+		mediaType := whatsmeow.GetMediaType(bundle)
+		if mediaType != whatsmeow.MediaGroupHistory {
+			t.Fatalf("bundle selected wrong HKDF media type: %q", mediaType)
 		}
 		//nolint:staticcheck // test-only SDK entrypoint bypasses paired host discovery.
-		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, srv.URL, notif.MediaKey, whatsmeow.MediaHistory, notif.FileEncSHA256, notif.FileSHA256, file)
+		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, srv.URL, bundle.GetMediaKey(), mediaType, bundle.GetFileEncSHA256(), bundle.GetFileSHA256(), file)
 	}
 	return &waE2E.MessageHistoryBundle{DirectPath: proto.String("/private-history-path"), MediaKey: key, FileSHA256: plainHash[:], FileEncSHA256: wireHash[:]}, requests
 }
@@ -257,9 +258,9 @@ func TestHistoryShareHTTPDownloadCancelledAndTemporaryFileRemoved(t *testing.T) 
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { close(entered); <-r.Context().Done() }))
 	t.Cleanup(srv.Close)
 	b.Client.SetMediaHTTPClient(srv.Client())
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
 		//nolint:staticcheck // test-only SDK entrypoint bypasses paired host discovery.
-		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, srv.URL, notif.MediaKey, whatsmeow.MediaHistory, notif.FileEncSHA256, notif.FileSHA256, file)
+		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, srv.URL, bundle.GetMediaKey(), whatsmeow.GetMediaType(bundle), bundle.GetFileEncSHA256(), bundle.GetFileSHA256(), file)
 	}
 	bundle := &waE2E.MessageHistoryBundle{DirectPath: proto.String("/secret"), MediaKey: bytes.Repeat([]byte{2}, 32), FileSHA256: bytes.Repeat([]byte{3}, 32), FileEncSHA256: bytes.Repeat([]byte{4}, 32)}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -285,7 +286,7 @@ func TestHistoryShareHTTPDownloadCancelledAndTemporaryFileRemoved(t *testing.T) 
 		t.Fatalf("temporary encrypted file survived: count=%d err=%v", len(files), err)
 	}
 	// Pre-cancellation must stop before invoking the download seam.
-	b.historyShareDownload = func(context.Context, *waE2E.HistorySyncNotification, whatsmeow.File) error {
+	b.historyShareDownload = func(context.Context, *waE2E.MessageHistoryBundle, whatsmeow.File) error {
 		t.Fatal("download after cancel")
 		return io.EOF
 	}
@@ -341,9 +342,9 @@ func TestHistoryShareSDKTransportRetryLogIsPrivate(t *testing.T) {
 	b.Client.SetMediaHTTPClient(&http.Client{Transport: transport})
 	bundle := &waE2E.MessageHistoryBundle{DirectPath: proto.String("/private-history-path"), MediaKey: bytes.Repeat([]byte{2}, 32), FileSHA256: bytes.Repeat([]byte{3}, 32), FileEncSHA256: bytes.Repeat([]byte{4}, 32)}
 	const privateURL = "https://example.invalid/private-history-path?hash=private-hash"
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
 		//nolint:staticcheck // test-only SDK entrypoint bypasses paired host discovery.
-		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, privateURL, notif.MediaKey, whatsmeow.MediaHistory, notif.FileEncSHA256, notif.FileSHA256, file)
+		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, privateURL, bundle.GetMediaKey(), whatsmeow.GetMediaType(bundle), bundle.GetFileEncSHA256(), bundle.GetFileSHA256(), file)
 	}
 	if _, err := b.decodeHistoryShare(ctx, bundle, 4096, 4096); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retry cancellation not observed: %v", err)
@@ -356,5 +357,53 @@ func TestHistoryShareSDKTransportRetryLogIsPrivate(t *testing.T) {
 		if strings.Contains(log, private) {
 			t.Fatalf("SDK error exposed transport detail %q: %s", private, log)
 		}
+	}
+}
+
+func TestHistoryShareMediaGroupHistoryHMAC(t *testing.T) {
+	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), testLogger())
+	plain, err := proto.Marshal(shareHistoryFixture(1).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed := compressShare(t, plain)
+	bundle, _ := encryptedShareServer(t, b, compressed, "")
+	if got := whatsmeow.GetMediaType(bundle); got != whatsmeow.MediaGroupHistory {
+		t.Fatalf("GetMediaType(MessageHistoryBundle) = %q, want %q", got, whatsmeow.MediaGroupHistory)
+	}
+	decoded, err := b.decodeHistoryShare(t.Context(), bundle, historyShareCompressedLimit, historyShareInflatedLimit)
+	if err != nil || len(decoded.GetConversations()) != 1 {
+		t.Fatalf("MediaGroupHistory decrypt failed: err=%v conversations=%d", err, len(decoded.GetConversations()))
+	}
+
+	// Encrypting with legacy MediaHistory must fail HMAC verification when decoded as MediaGroupHistory.
+	key := bytes.Repeat([]byte{3}, 32)
+	expanded := hkdfutil.SHA256(key, nil, []byte(whatsmeow.MediaHistory), 112)
+	cipher, err := cbcutil.Encrypt(expanded[16:48], expanded[:16], compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, expanded[48:80])
+	_, _ = mac.Write(expanded[:16])
+	_, _ = mac.Write(cipher)
+	wire := append(cipher, mac.Sum(nil)[:10]...)
+	plainHash, wireHash := sha256.Sum256(compressed), sha256.Sum256(wire)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(wire)
+	}))
+	t.Cleanup(srv.Close)
+	b.Client.SetMediaHTTPClient(srv.Client())
+	b.historyShareDownload = func(ctx context.Context, got *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
+		//nolint:staticcheck // test-only SDK entrypoint bypasses paired host discovery.
+		return b.Client.DangerousInternals().DownloadAndDecryptToFile(ctx, srv.URL, got.GetMediaKey(), whatsmeow.GetMediaType(got), got.GetFileEncSHA256(), got.GetFileSHA256(), file)
+	}
+	legacyBundle := &waE2E.MessageHistoryBundle{
+		DirectPath:    proto.String("/legacy-history-path"),
+		MediaKey:      key,
+		FileSHA256:    plainHash[:],
+		FileEncSHA256: wireHash[:],
+	}
+	if _, err := b.decodeHistoryShare(t.Context(), legacyBundle, historyShareCompressedLimit, historyShareInflatedLimit); !errors.Is(err, whatsmeow.ErrInvalidMediaHMAC) {
+		t.Fatalf("legacy MediaHistory payload err=%v, want ErrInvalidMediaHMAC", err)
 	}
 }
