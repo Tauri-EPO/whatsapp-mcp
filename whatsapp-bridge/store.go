@@ -208,6 +208,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if _, err := db.Exec(pendingEditsSchema); err != nil {
 		return fmt.Errorf("failed to ensure pending edits: %w", err)
 	}
+	if err := ensureColumn(db, "pending_edits", "interactive_options", "TEXT"); err != nil {
+		return fmt.Errorf("failed to ensure pending_edits.interactive_options: %w", err)
+	}
 	if err := prunePendingEdits(db, time.Now()); err != nil {
 		return err
 	}
@@ -277,6 +280,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	}
 	if err := ensureColumn(db, "messages", "location", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.location: %w", err)
+	}
+	if err := ensureColumn(db, "messages", "interactive_options", "TEXT"); err != nil {
+		return fmt.Errorf("failed to ensure messages.interactive_options: %w", err)
 	}
 	for column, spec := range map[string]string{
 		"message_edit_timestamp": "INTEGER NOT NULL DEFAULT 0",

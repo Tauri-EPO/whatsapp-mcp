@@ -270,6 +270,35 @@ def _wrap_notes(value: Any, depth: int = 0) -> Any:
     return value
 
 
+def _clean_interactive_options(value: dict[str, Any], *, wrap: bool) -> dict[str, Any]:
+    """Sanitize third-party text inside interactive_options and wrap it when enabled."""
+    cleaned = dict(value)
+    options = cleaned.get("options")
+    if isinstance(options, list):
+        cleaned_options: list[Any] = []
+        for item in options:
+            if not isinstance(item, dict):
+                cleaned_options.append(item)
+                continue
+            opt = dict(item)
+            for field in ("label", "section"):
+                if isinstance(opt.get(field), str):
+                    text = sanitize_name(opt[field])
+                    opt[field] = wrap_text(text) if wrap else text
+            if isinstance(opt.get("id"), str):
+                opt_id = sanitize_name(opt["id"], max_chars=256)
+                opt["id"] = wrap_text(opt_id) if wrap else opt_id
+            if isinstance(opt.get("description"), str):
+                desc = sanitize_prose(opt["description"])
+                opt["description"] = wrap_text(desc) if wrap else desc
+            if isinstance(opt.get("target"), str):
+                target = sanitize_name(opt["target"], max_chars=2048)
+                opt["target"] = wrap_text(target) if wrap else target
+            cleaned_options.append(opt)
+        cleaned["options"] = cleaned_options
+    return cleaned
+
+
 def clean_untrusted(payload: Any, *, wrap: bool) -> Any:
     """Return ``payload`` fit to hand to a model.
 
@@ -300,6 +329,8 @@ def clean_untrusted(payload: Any, *, wrap: bool) -> Any:
                         if isinstance(cleaned.get(field), str):
                             cleaned[field] = wrap_text(cleaned[field])
                 result[key] = cleaned
+            elif key == "interactive_options" and isinstance(value, dict):
+                result[key] = _clean_interactive_options(value, wrap=wrap)
             else:
                 result[key] = clean_untrusted(value, wrap=wrap)
         return result

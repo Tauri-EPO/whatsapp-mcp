@@ -33,6 +33,7 @@ type storedMessage struct {
 	QuotedMessageID                     string
 	Media                               messageMediaOptions
 	Mentions                            string
+	InteractiveOptions                  *interactiveOptions
 	EditAuthorAlias                     string // verified outside the writer, never inferred from digits
 	PendingChatAlias                    string // verified alternative DM chat for pending metadata, prepared before the writer
 	PendingPreparation                  *pendingMetadataPreparation
@@ -85,8 +86,8 @@ const validPresentationSQL = `(CASE
 // A text write does not turn a reaction/poll pointer into a text row: blank
 // media_type/filename keep their old values. Such a conversion needs an UPDATE.
 const insertMessageSQL = `INSERT INTO messages
-		(id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id, direct_path, media_presentation, location, media_retry_chat, media_retry_sender, mentions, forwarding_score, phone_deleted_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?)
+		(id, chat_jid, sender, sender_server, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, quoted_message_id, direct_path, media_presentation, location, media_retry_chat, media_retry_sender, mentions, forwarding_score, phone_deleted_at, interactive_options)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
 			sender = excluded.sender,
 			-- Keep a namespace the row already has only while the user part it
@@ -148,7 +149,9 @@ const insertMessageSQL = `INSERT INTO messages
 					'time_offset_seconds', json_extract(messages.location, '$.time_offset_seconds')))
 				ELSE COALESCE(excluded.location, messages.location) END,
 			mentions = CASE WHEN messages.message_edit_timestamp > 0 THEN messages.mentions
-				ELSE COALESCE(excluded.mentions, messages.mentions) END`
+				ELSE COALESCE(excluded.mentions, messages.mentions) END,
+			interactive_options = CASE WHEN messages.message_edit_timestamp > 0 THEN messages.interactive_options
+				ELSE COALESCE(excluded.interactive_options, messages.interactive_options) END`
 
 // messageBatch groups message writes in one transaction. Obtain one through
 // MessageStore.Batch; it is not safe for concurrent use.
@@ -400,7 +403,7 @@ func messageArgs(m storedMessage) []any {
 	sender, server := splitSenderJID(m.Sender)
 	return []any{m.ID, m.ChatJID, sender, server, m.Content, dbTime(m.Timestamp), m.IsFromMe,
 		m.MediaType, m.Filename, m.URL, m.MediaKey, m.FileSHA256, m.FileEncSHA256, length, quote,
-		path, m.Media.presentation.forFile(m.MediaType, m.FileSHA256).column(), m.Media.location.column(), m.Media.retryChat, retrySender, mentions, m.ForwardingScore, m.PhoneDeletedAt,
+		path, m.Media.presentation.forFile(m.MediaType, m.FileSHA256).column(), m.Media.location.column(), m.Media.retryChat, retrySender, mentions, m.ForwardingScore, m.PhoneDeletedAt, m.InteractiveOptions.column(),
 		sql.Named("complete_media", mediaComplete(m.ChatJID, m.URL, m.Media.directPath, m.MediaKey, m.FileSHA256, m.FileEncSHA256)),
 		sql.Named("history_replay", m.HistoryReplay)}
 }

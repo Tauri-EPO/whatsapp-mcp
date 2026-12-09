@@ -547,6 +547,50 @@ def _location_fields(raw: str | None) -> dict[str, Any] | None:
     return result
 
 
+_INTERACTIVE_MESSAGE_TYPES = frozenset({"buttons", "list", "interactive", "template"})
+_INTERACTIVE_OPTION_KINDS = frozenset({"button", "list_row", "quick_reply", "url", "call", "form", "native_flow"})
+
+
+def _interactive_options_fields(raw: str | None) -> dict[str, Any] | None:
+    if not raw or not isinstance(raw, str) or len(raw) > 65536:
+        return None
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    message_type = value.get("message_type")
+    raw_options = value.get("options")
+    if (
+        not isinstance(message_type, str)
+        or message_type not in _INTERACTIVE_MESSAGE_TYPES
+        or not isinstance(raw_options, list)
+        or not raw_options
+    ):
+        return None
+    options: list[dict[str, Any]] = []
+    for item in raw_options[:64]:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        if not isinstance(kind, str) or kind not in _INTERACTIVE_OPTION_KINDS:
+            continue
+        label = item.get("label")
+        entry: dict[str, Any] = {"kind": kind, "label": label if isinstance(label, str) else ""}
+        for key in ("section", "id", "description", "target"):
+            text = item.get(key)
+            if isinstance(text, str) and text:
+                entry[key] = text
+        index = item.get("index")
+        if type(index) is int and 0 <= index <= 4294967295:
+            entry["index"] = index
+        options.append(entry)
+    if not options:
+        return None
+    return {"message_type": message_type, "options": options}
+
+
 @dataclass
 class Message:
     timestamp: datetime
@@ -592,6 +636,8 @@ class Message:
     # Bare user parts WhatsApp named in this message, comma-separated.
     # NULL when the message mentions nobody. The text stays in content.
     mentions: str | None = None
+    # Structured interactive options (buttons, list rows, native flow, template buttons).
+    interactive_options: dict[str, Any] | None = None
 
 
 # One column list and one mapper for every query that yields Message rows.
@@ -602,7 +648,7 @@ MESSAGE_COLUMNS = (
     "messages.chat_jid, messages.id, messages.media_type, messages.quoted_message_id, messages.filename, "
     "messages.deleted_at, messages.phone_deleted_at, messages.view_once, messages.target_message_id, "
     "messages.file_length, lower(hex(messages.file_sha256)), messages.sender_server, messages.location, messages.forwarding_score, "
-    "messages.message_edit_timestamp, messages.original_content, messages.mentions"
+    "messages.message_edit_timestamp, messages.original_content, messages.mentions, messages.interactive_options"
 )
 
 
@@ -628,6 +674,7 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
         "message_edit_timestamp",
         "original_content",
         "mentions",
+        "interactive_options",
     ):
         if optional not in available:
             columns = columns.replace(f"messages.{optional}", "NULL")
@@ -636,11 +683,14 @@ def message_columns(cursor: sqlite3.Cursor) -> str:
 
 def _row_to_message(row: tuple) -> Message:
     """Build a Message from a row selected with MESSAGE_COLUMNS (in that order)."""
-    # Legacy projections predate the phone mark at index 11. Preserve their
-    # known widths while padding optional trailing fields as before.
+    # Legacy projections predate the phone mark at index 11 and trailing
+    # interactive_options at index 22. Preserve their known widths while
+    # padding optional trailing fields as before.
     if len(row) in (16, 17, 18, 20, 21):
-        row = (*row[:11], None, *row[11:], *((None,) * (21 - len(row))))
-    elif len(row) != 22:
+        row = (*row[:11], None, *row[11:], *((None,) * (22 - len(row))))
+    elif len(row) == 22:
+        row = (*row, None)
+    elif len(row) != 23:
         raise ValueError(f"Unexpected message projection length: {len(row)}")
     (
         timestamp,
@@ -665,6 +715,7 @@ def _row_to_message(row: tuple) -> Message:
         edit_timestamp,
         original_content,
         mentions,
+        interactive_options,
     ) = row
     try:
         edited_at = (
@@ -698,6 +749,7 @@ def _row_to_message(row: tuple) -> Message:
         original_content=original_content,
         forwarding_score=forwarding_score,
         mentions=mentions or None,
+        interactive_options=_interactive_options_fields(interactive_options),
     )
 
 
@@ -1397,6 +1449,7 @@ def msg_to_dict(
         "chat_name": chat_display_name(message.chat_jid, message.chat_name),
         "media_type": message.media_type,
         "location": message.location if message.media_type == "location" else None,
+        "interactive_options": message.interactive_options,
         "filename": (message.filename or None) if is_media else None,
         "target_message_id": _target_id(message),
         "reaction_to_message_id": (_target_id(message) if message.media_type == "reaction" else None),

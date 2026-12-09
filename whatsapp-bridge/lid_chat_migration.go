@@ -289,7 +289,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 	insertResult, err := tx.Exec(`
 		INSERT OR IGNORE INTO messages (
 			id, chat_jid, sender, sender_server, content, timestamp, is_from_me,
-			media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path, media_presentation, location,
+			media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length, direct_path, media_presentation, location, interactive_options,
 			quoted_message_id, mentions, deleted_at, phone_deleted_at, view_once, target_message_id, message_edit_timestamp, original_content, media_retry_chat, media_retry_sender, read_receipt_sent, forwarding_score
 		)
 		SELECT
@@ -310,6 +310,7 @@ func (store *MessageStore) MigrateLegacyLIDChatsToPhoneJIDs(whatsappDBPath strin
 			msg.direct_path,
 			msg.media_presentation,
 			msg.location,
+			msg.interactive_options,
 			msg.quoted_message_id,
 			msg.mentions,
 			msg.deleted_at,
@@ -465,6 +466,7 @@ func mergeLIDChatCollisions(tx *sql.Tx) (collisions, merged int64, err error) {
 			message_edit_timestamp=CASE WHEN `+adoptLIDTextSQL+` THEN s.message_edit_timestamp ELSE d.message_edit_timestamp END,
 			original_content=CASE WHEN `+adoptLIDTextSQL+` THEN s.original_content ELSE d.original_content END,
 			mentions=CASE WHEN `+adoptLIDTextSQL+` THEN s.mentions ELSE d.mentions END,
+			interactive_options=CASE WHEN `+adoptLIDTextSQL+` THEN s.interactive_options ELSE d.interactive_options END,
 			media_type=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.media_type ELSE d.media_type END,
 			location=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.location ELSE d.location END,
 			target_message_id=CASE WHEN `+adoptLIDPayloadSQL+` THEN s.target_message_id ELSE d.target_message_id END,

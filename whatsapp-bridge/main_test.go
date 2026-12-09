@@ -148,6 +148,7 @@ func newTestMessageStore(t testing.TB) *MessageStore {
 			direct_path TEXT,
 			media_presentation TEXT,
 			location TEXT,
+			interactive_options TEXT,
 			message_edit_timestamp INTEGER NOT NULL DEFAULT 0,
 			original_content TEXT,
 			media_retry_chat TEXT,
