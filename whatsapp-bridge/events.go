@@ -696,6 +696,8 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.recordLabel(v)
 	case *events.LabelAssociationChat:
 		b.recordChatLabel(v)
+	case *events.AppStateSyncComplete:
+		b.appStateRecovery.notify(v)
 	case *events.Message:
 		// Process regular messages
 		b.handleMessage(v)
@@ -840,6 +842,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 
 	case *events.LoggedOut:
+		b.appStateRecovery.abortAll()
 		if b.operatorLogout.Load() {
 			return
 		}
@@ -873,6 +876,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.Log.Warnf("Device unlinked; waiting for a new pairing")
 
 	case *events.Disconnected:
+		b.appStateRecovery.abortAll()
 		if b.operatorLogout.Load() || b.operatorRetiredClient.Load() == b.currentClient() {
 			return
 		}
@@ -896,6 +900,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 
 	case *events.StreamError:
+		b.appStateRecovery.abortAll()
 		b.Log.Errorf("❌ Stream error: %v", v.Code)
 		// Signal reconnection needed
 		select {
@@ -904,6 +909,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		}
 
 	case *events.StreamReplaced:
+		b.appStateRecovery.abortAll()
 		// Another WhatsApp Web session took our slot. whatsmeow treats this
 		// as a "permanent" disconnect and suppresses the Disconnected event,
 		// so we must handle it explicitly. Wait briefly to avoid ping-ponging
@@ -932,6 +938,7 @@ func (b *Bridge) handleEvent(evt interface{}, reconnectChan chan<- bool) {
 		b.notifyConnection("logged_out", "client_outdated", true, true)
 		b.Exit("WhatsApp rejected this client version as outdated; rebuild with a newer whatsmeow (AGENTS.md §2 bump routine)", exitCodeClientOutdated)
 	case *events.TemporaryBan:
+		b.appStateRecovery.abortAll()
 		b.recordConnectionProblem(402, int(v.Code), v.Expire)
 		b.notifyConnection("disconnected", "temporarily_banned", true, false)
 		select {

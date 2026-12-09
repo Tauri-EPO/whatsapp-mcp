@@ -62,8 +62,66 @@ func (b *Bridge) isPaired() bool {
 	return client != nil && client.Store != nil && client.Store.ID != nil
 }
 
+// clientCallbackGate lets synchronous SDK callbacks (such as FetchAppState
+// event dispatch) run while the caller already holds clientGate.RLock(), even
+// if an exclusive writer (installClient) is queued on clientGate.Lock(). The
+// holder drains callbacks admitted this way before releasing RLock.
+type clientCallbackGate struct {
+	mu        sync.Mutex
+	cond      *sync.Cond
+	holders   int
+	callbacks int
+}
+
+func (g *clientCallbackGate) enterHolder() {
+	g.mu.Lock()
+	if g.cond == nil {
+		g.cond = sync.NewCond(&g.mu)
+	}
+	g.holders++
+	g.mu.Unlock()
+}
+
+func (g *clientCallbackGate) leaveHolder() {
+	g.mu.Lock()
+	g.holders--
+	for g.holders == 0 && g.callbacks > 0 {
+		g.cond.Wait()
+	}
+	g.mu.Unlock()
+}
+
+func (g *clientCallbackGate) tryEnterCallback() bool {
+	g.mu.Lock()
+	if g.holders == 0 {
+		g.mu.Unlock()
+		return false
+	}
+	g.callbacks++
+	g.mu.Unlock()
+	return true
+}
+
+func (g *clientCallbackGate) leaveCallback() {
+	g.mu.Lock()
+	g.callbacks--
+	if g.callbacks == 0 && g.cond != nil {
+		g.cond.Broadcast()
+	}
+	g.mu.Unlock()
+}
+
+func (b *Bridge) withSyncClientCallback(fn func() error) error {
+	b.clientCallbacks.enterHolder()
+	defer b.clientCallbacks.leaveHolder()
+	return fn()
+}
+
 func (b *Bridge) installClient(client *whatsmeow.Client, paired bool, reconnect chan bool) bool {
+	b.clientHandoffPending.Add(1)
+	b.appStateRecovery.abortAll()
 	b.clientGate.Lock()
+	b.clientHandoffPending.Add(-1)
 	defer b.clientGate.Unlock()
 	previous := b.currentClient()
 	if previous != client {
@@ -134,11 +192,12 @@ func (b *Bridge) handleClientEvent(client *whatsmeow.Client, evt interface{}, re
 			}
 		}
 	}
-	if !b.admitClientCallback(active) {
+	release, ok := b.admitCallback(active, true)
+	if !ok {
 		drainCompletion()
 		return
 	}
-	defer b.clientGate.RUnlock()
+	defer release()
 	if b.currentClient() != client || b.operatorLogout.Load() || b.operatorRetiredClient.Load() == client {
 		drainCompletion()
 		return
@@ -164,23 +223,35 @@ func (b *Bridge) handleClientEvent(client *whatsmeow.Client, evt interface{}, re
 // SDK disconnect can wait for its callback queue while logout owns the writer
 // gate. Retry reader admission while checking retirement, never block in RLock.
 func (b *Bridge) admitClientCallback(active func() bool) bool {
+	_, ok := b.admitCallback(active, false)
+	return ok
+}
+
+func (b *Bridge) admitCallback(active func() bool, allowSync bool) (func(), bool) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for active() {
 		if b.clientGate.TryRLock() {
 			if active() {
-				return true
+				return b.clientGate.RUnlock, true
 			}
 			b.clientGate.RUnlock()
-			return false
+			return nil, false
+		}
+		if allowSync && b.clientCallbacks.tryEnterCallback() {
+			if active() {
+				return b.clientCallbacks.leaveCallback, true
+			}
+			b.clientCallbacks.leaveCallback()
+			return nil, false
 		}
 		select {
 		case <-b.ctx.Done():
-			return false
+			return nil, false
 		case <-ticker.C:
 		}
 	}
-	return false
+	return nil, false
 }
 
 func (b *Bridge) bindRuntimeClient() {
@@ -203,6 +274,11 @@ func (b *Bridge) bindRuntimeClient() {
 	b.SendAppState = func(ctx context.Context, patch appstate.PatchInfo) error {
 		return b.currentClient().SendAppState(ctx, patch)
 	}
+	b.FetchAppState = func(ctx context.Context, name appstate.WAPatchName, fullSync, onlyIfNotSynced bool) error {
+		return b.currentClient().FetchAppState(ctx, name, fullSync, onlyIfNotSynced)
+	}
+	b.RequestAppStateRecovery = b.requestAppStateRecovery
+	b.ResetAppStateVersion = b.resetAppStateVersion
 	b.PollVoteDecrypt = func(ctx context.Context, evt *events.Message) ([][]byte, error) {
 		return whatsmeowPollVoteDecrypter(b.currentClient())(ctx, evt)
 	}

@@ -74,6 +74,7 @@ func (p *operatorPairing) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	p.b.operatorLogout.Store(true)
 	p.b.operatorRetiredClient.Store(p.b.currentClient())
+	p.b.appStateRecovery.abortAll()
 	ctx, cancel = context.WithTimeout(actionCtx, time.Second)
 	archivesDrained := p.b.cancelArchiveSessionReads(ctx)
 	cancel()

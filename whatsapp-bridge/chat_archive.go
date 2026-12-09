@@ -307,5 +307,5 @@ func (b *Bridge) sendAppStateConnected(ctx context.Context, patch appstate.Patch
 	if !b.Connected() {
 		return appStateNotSentError{whatsmeow.ErrNotConnected}
 	}
-	return b.SendAppState(ctx, patch)
+	return b.sendAppStateWithResync(ctx, patch)
 }
