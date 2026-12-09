@@ -92,7 +92,7 @@ func TestReviewRejectedSendsPreserveBudget(t *testing.T) {
 	}
 }
 
-func TestReviewApprovalDoesNotBlockEvents(t *testing.T) {
+func TestReviewGroupRefreshDoesNotBlockEvents(t *testing.T) {
 	b := testBridge(t, newTestClient(&mockLIDStore{}), newTestMessageStore(t), testLogger())
 	b.Connected = func() bool { return true }
 	started, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -103,7 +103,7 @@ func TestReviewApprovalDoesNotBlockEvents(t *testing.T) {
 	}
 	defer close(release)
 	go func() {
-		b.handleEvent(&events.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer), MembershipApprovalMode: &types.GroupMembershipApprovalMode{}}, nil)
+		b.handleEvent(&events.JoinedGroup{GroupInfo: types.GroupInfo{JID: types.NewJID("120363000000000001", types.GroupServer)}}, nil)
 		close(returned)
 	}()
 	select {
@@ -261,5 +261,34 @@ func TestReviewLiveRosterKeepsResolvedNames(t *testing.T) {
 	var count int
 	if err := b.Store.db.QueryRow(`SELECT COUNT(*) FROM group_members WHERE name='Resolved contact'`).Scan(&count); err != nil || count == 0 {
 		t.Fatalf("resolved names discarded: %d err=%v", count, err)
+	}
+}
+
+func TestSendBudgetRefundsRecipientNotOnWhatsApp(t *testing.T) {
+	b, _, _ := sendRecipientBridge(t, &mockLIDStore{}, registeredWithoutNinthDigit())
+	b.RuntimeDefaults, _ = runtimeDefaults(func(string) string { return "" })
+	limitPatch(t, b, `{"send.rate_per_day":1,"send.rate_per_minute":1,"send.new_chats_per_day":1,"send.min_interval_ms":1000}`)
+	b.Send = b.sendBackend()
+	b.sendMessage = func(context.Context, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{}, fmt.Errorf("%w: no LID found for recipient", whatsmeow.ErrRecipientNotOnWhatsApp)
+	}
+	body, _ := json.Marshal(SendMessageRequest{Recipient: testGroupJID, Message: "hello"})
+	w := httptest.NewRecorder()
+	b.newRESTMux(8080, sendRecipientToken).ServeHTTP(w, seamRequest(http.MethodPost, "/api/send", string(body), sendRecipientToken))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body)
+	}
+	u, err := b.sendUsageSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Today != 0 || u.NewChatsToday != 0 {
+		t.Fatalf("ErrRecipientNotOnWhatsApp consumed send budget: %+v", u)
+	}
+	b.sendMessage = func(context.Context, types.JID, *waE2E.Message) (whatsmeow.SendResponse, error) {
+		return whatsmeow.SendResponse{ID: "AFTERREFUND", Timestamp: time.Now()}, nil
+	}
+	if w := limitSend(t, b, "120363000000000002@g.us", false); w.Code != http.StatusOK {
+		t.Fatalf("send budget remained reserved after refusal: %d %s", w.Code, w.Body)
 	}
 }

@@ -479,7 +479,7 @@ func definitiveSendRefusal(err error) bool {
 	for _, refusal := range []error{whatsmeow.ErrNoPermissionInGroup, whatsmeow.ErrClientIsNil,
 		whatsmeow.ErrNotLoggedIn, whatsmeow.ErrRecipientADJID, whatsmeow.ErrInvalidInlineBotID,
 		whatsmeow.ErrUnknownServer, whatsmeow.ErrBroadcastListUnsupported,
-		whatsmeow.ErrNotInGroup, whatsmeow.ErrGroupNotFound} {
+		whatsmeow.ErrNotInGroup, whatsmeow.ErrGroupNotFound, whatsmeow.ErrRecipientNotOnWhatsApp} {
 		if errors.Is(err, refusal) {
 			return true
 		}

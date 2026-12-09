@@ -3155,15 +3155,15 @@ For groups, `group_settings` contains the last observed `announce`, `locked`,
 observation time in canonical UTC. The last observation wins, including observations
 within the same stored second; the server timestamp is not used for ordering. Values and times are null until observed; false and an empty
 topic are known values. Topic uses the same sanitation/untrusted wrapping as
-`list_group_members`. Only current state is stored, with no change history. Join-approval notifications
-trigger a bounded metadata refresh because the SDK event decoder cannot distinguish
-on from off. Refresh runs on a bounded background queue, keeping event dispatch
-responsive; if it fails, the last observed value stays unchanged. Live and scheduled
-roster refreshes also populate all four settings when the response is observed, so
-no change notification is required. Settings update only existing archived chats,
-and a settings write failure does not block roster caching. The refresh worker
-runs while connected, coalesces repeated groups and does not affect scheduled
-roster failure backoff. An unavailable archive leaves live
+`list_group_members`. Only current state is stored, with no change history.
+Group change events update all four settings directly, including join-approval
+on and off transitions. Live, scheduled and group-join roster refreshes also
+populate all four settings when the response is observed, so no change
+notification is required. Settings update only existing archived chats, and a
+settings write failure does not block roster caching. Event-triggered roster
+refreshes run on a bounded background queue while connected, coalesce repeated
+groups and do not affect scheduled roster failure backoff. An unavailable
+archive leaves live
 `list_group_members` results available with null settings.
 `group_settings` is available through `fields` projection.
 

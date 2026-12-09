@@ -28,9 +28,9 @@ func TestRuntimeReplacementSDKTransportRetryLogIsPrivate(t *testing.T) {
 	second.SetMediaHTTPClient(&http.Client{Transport: transport})
 	bundle := &waE2E.MessageHistoryBundle{DirectPath: proto.String("/private-history-path"), MediaKey: bytes.Repeat([]byte{2}, 32), FileSHA256: bytes.Repeat([]byte{3}, 32), FileEncSHA256: bytes.Repeat([]byte{4}, 32)}
 	const privateURL = "https://example.invalid/private-history-path?hash=private-hash"
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
 		//nolint:staticcheck // Test-only paired media-host discovery seam; real SDK retry/logger path.
-		return b.currentClient().DangerousInternals().DownloadAndDecryptToFile(ctx, privateURL, notif.MediaKey, whatsmeow.MediaHistory, notif.FileEncSHA256, notif.FileSHA256, file)
+		return b.currentClient().DangerousInternals().DownloadAndDecryptToFile(ctx, privateURL, bundle.GetMediaKey(), whatsmeow.GetMediaType(bundle), bundle.GetFileEncSHA256(), bundle.GetFileSHA256(), file)
 	}
 	if _, err := b.decodeHistoryShare(ctx, bundle, 4096, 4096); !errors.Is(err, context.Canceled) {
 		t.Fatalf("replacement SDK retry cancellation ignored: %v", err)

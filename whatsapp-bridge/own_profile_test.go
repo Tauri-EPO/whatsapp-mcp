@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -345,5 +346,53 @@ func TestSetDisplayName(t *testing.T) {
 	rec = postProfile(handleSetDisplayName(offline), `{"name":"Alice"}`)
 	if rec.Code != http.StatusServiceUnavailable || sends != 2 {
 		t.Fatalf("offline status %d sends %d body %s", rec.Code, sends, rec.Body.String())
+	}
+}
+
+func TestSetDisplayNameAppStateRateLimited(t *testing.T) {
+	var (
+		sendErr    error
+		remembered []string
+	)
+	send := func(context.Context, appstate.PatchInfo) error { return sendErr }
+	remember := func(_ context.Context, name string) error {
+		remembered = append(remembered, name)
+		return nil
+	}
+	ops := bindOwnProfile(&fakeOwnProfile{}, func() bool { return true }, func() bool { return true }, send, remember)
+	h := handleSetDisplayName(ops)
+
+	// Pre-send ErrAppStateRateLimited maps to 429 rate_limited and does not save locally.
+	sendErr = fmt.Errorf("%w: not fetching critical_block until 2026-12-09T00:00:00Z", whatsmeow.ErrAppStateRateLimited)
+	rec := postProfile(h, `{"name":"Alice"}`)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("pre-send status %d body %s", rec.Code, rec.Body.String())
+	}
+	if code := decodeProfileBody(t, rec).Error.Code; code != "rate_limited" {
+		t.Fatalf("pre-send code %q body %s", code, rec.Body.String())
+	}
+	if len(remembered) != 0 {
+		t.Fatalf("pre-send rate limit remembered %v", remembered)
+	}
+
+	// Post-accept confirmation fetch hitting ErrAppStateRateLimited returns 200 with warning and saves locally.
+	sendErr = fmt.Errorf("failed to fetch app state after sending update: %w", sendErr)
+	rec = postProfile(h, `{"name":"Bob"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-accept status %d body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Success bool   `json:"success"`
+		Name    string `json:"name"`
+		Warning string `json:"warning"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("post-accept body %s: %v", rec.Body.String(), err)
+	}
+	if !body.Success || body.Name != "Bob" || body.Warning == "" {
+		t.Fatalf("post-accept body %+v", body)
+	}
+	if len(remembered) != 1 || remembered[0] != "Bob" {
+		t.Fatalf("post-accept remembered %v, want [Bob]", remembered)
 	}
 }

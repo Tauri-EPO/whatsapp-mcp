@@ -56,7 +56,7 @@ func TestHistoryShareBackgroundBudgetAndShutdown(t *testing.T) {
 			download := b.historyShareDownload
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls, active atomic.Int32
-			b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
+			b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
 				if active.Add(1) != 1 {
 					t.Error("history share downloads overlapped")
 				}
@@ -69,7 +69,7 @@ func TestHistoryShareBackgroundBudgetAndShutdown(t *testing.T) {
 						return ctx.Err()
 					}
 				}
-				return download(ctx, notif, file)
+				return download(ctx, bundle, file)
 			}
 			message := &waE2E.Message{MessageHistoryBundle: bundle}
 			b.handleHistoryShare(message, "120363000000000001@g.us", "SHARE", false)
@@ -259,12 +259,12 @@ func TestHistoryShareOwnPhoneRowsPersistBeforeQueuedDownload(t *testing.T) {
 	}
 	bundle, requests := encryptedShareServer(t, b, compressShare(t, plain), "")
 	download := b.historyShareDownload
-	b.historyShareDownload = func(ctx context.Context, notif *waE2E.HistorySyncNotification, file whatsmeow.File) error {
+	b.historyShareDownload = func(ctx context.Context, bundle *waE2E.MessageHistoryBundle, file whatsmeow.File) error {
 		var rows int
 		if err := ms.db.QueryRow("SELECT COUNT(*) FROM messages WHERE id='H1' AND chat_jid='120363000000000001@g.us'").Scan(&rows); err != nil || rows != 1 {
 			t.Errorf("own-phone canonical rows not written before HTTP: rows=%d err=%v", rows, err)
 		}
-		return download(ctx, notif, file)
+		return download(ctx, bundle, file)
 	}
 	outer := shareHistoryFixture(2)
 	outer.Data.Conversations[0].Messages[0].Message.Message = &waE2E.Message{MessageHistoryBundle: bundle}
