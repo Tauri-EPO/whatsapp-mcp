@@ -106,7 +106,8 @@ func bindOwnProfile(client ownProfileAPI, connected, loggedIn func() bool, send 
 	}
 	if send != nil {
 		ops.setName = func(ctx context.Context, name string) error {
-			if err := send(ctx, appstate.BuildSettingPushName(name)); err != nil {
+			err := send(ctx, appstate.BuildSettingPushName(name))
+			if err != nil && !appStateAccepted(err) {
 				return err
 			}
 			if remember != nil {
@@ -114,7 +115,7 @@ func bindOwnProfile(client ownProfileAPI, connected, loggedIn func() bool, send 
 				// not look like a failed send: the caller would retry it.
 				_ = remember(ctx, name)
 			}
-			return nil
+			return err
 		}
 	}
 	return ops
@@ -223,10 +224,16 @@ func handleSetDisplayName(ops ownProfileOps) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), profileCallTimeout)
 		defer cancel()
-		if err := ops.setName(ctx, name); profileCallFailed(w, err) {
+		err = ops.setName(ctx, name)
+		if err != nil && !appStateAccepted(err) {
+			profileCallFailed(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "name": name})
+		payload := map[string]any{"success": true, "name": name}
+		if err != nil {
+			payload["warning"] = "Patch accepted; app-state confirmation failed. Do not retry automatically."
+		}
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 
@@ -248,7 +255,7 @@ func profileCallFailed(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	var iq *whatsmeow.IQError
-	if errors.As(err, &iq) && iq != nil && iq.Code == http.StatusTooManyRequests {
+	if (errors.As(err, &iq) && iq != nil && iq.Code == http.StatusTooManyRequests) || errors.Is(err, whatsmeow.ErrAppStateRateLimited) {
 		writeErrorCode(w, http.StatusTooManyRequests, "rate_limited", "WhatsApp rate limited this profile change; report it instead of retrying")
 		return true
 	}

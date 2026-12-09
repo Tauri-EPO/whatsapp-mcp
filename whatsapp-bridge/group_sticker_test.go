@@ -21,7 +21,7 @@ import (
 )
 
 func TestGroupSettingsEventState(t *testing.T) {
-	for _, setting := range []string{"announce", "locked", "topic"} {
+	for _, setting := range []string{"announce", "locked", "join_approval_required", "topic"} {
 		t.Run(setting, func(t *testing.T) {
 			store := newTestMessageStore(t)
 			if err := ensureMessageStoreSchema(store.db); err != nil {
@@ -35,13 +35,6 @@ func TestGroupSettingsEventState(t *testing.T) {
 			observed := time.Now().Truncate(time.Second)
 			at := time.Date(2026, 10, 14, 12, 0, 0, 0, time.FixedZone("test", -3*3600))
 			event := &events.GroupInfo{JID: jid, Timestamp: at}
-			store.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
-				info := &types.GroupInfo{}
-				if event.MembershipApprovalMode != nil {
-					info.GroupMembershipApprovalMode = *event.MembershipApprovalMode
-				}
-				return info, nil
-			}
 			var expected any = int64(1)
 			switch setting {
 			case "announce":
@@ -335,9 +328,6 @@ func TestGroupSettingsMigrationLegacy(t *testing.T) {
 
 func TestJoinApprovalSDKOffNotification(t *testing.T) {
 	store := newTestMessageStore(t)
-	// Each :memory: connection is a separate database. Polling the async
-	// writer must use the same database, as the production file-backed pool does.
-	store.db.SetMaxOpenConns(1)
 	if err := ensureMessageStoreSchema(store.db); err != nil {
 		t.Fatal(err)
 	}
@@ -347,44 +337,30 @@ func TestJoinApprovalSDKOffNotification(t *testing.T) {
 	client := newTestClient(&mockLIDStore{})
 	b := testBridge(t, client, store, testLogger())
 	b.Connected = func() bool { return true }
+	store.groupInfo = func(context.Context, types.JID) (*types.GroupInfo, error) {
+		t.Error("unexpected group info refresh for decoded membership_approval_mode")
+		return nil, nil
+	}
 	jid := types.NewJID("120363000000000001", types.GroupServer)
-	node := &waBinary.Node{Tag: "notification", Attrs: waBinary.Attrs{"from": jid, "t": "1791988800"}, Content: []waBinary.Node{{Tag: "membership_approval_mode", Content: []waBinary.Node{{Tag: "group_join", Attrs: waBinary.Attrs{"state": "off"}}}}}}
-	event, _, err := client.DangerousInternals().ParseGroupChange(node) //nolint:staticcheck // Exercise the pinned SDK's real decoder for this regression; no production use.
-	if err != nil {
-		t.Fatal(err)
-	}
-	if event.MembershipApprovalMode == nil || !event.MembershipApprovalMode.IsJoinApprovalRequired {
-		t.Fatal("SDK decoder changed; reassess workaround")
-	}
-	store.groupInfo = func(ctx context.Context, group types.JID) (*types.GroupInfo, error) {
-		if group != jid {
-			t.Error("wrong group")
+	for _, tc := range []struct {
+		state string
+		want  int64
+	}{
+		{state: "on", want: 1},
+		{state: "off", want: 0},
+	} {
+		node := &waBinary.Node{Tag: "notification", Attrs: waBinary.Attrs{"from": jid, "t": "1791988800"}, Content: []waBinary.Node{{Tag: "membership_approval_mode", Content: []waBinary.Node{{Tag: "group_join", Attrs: waBinary.Attrs{"state": tc.state}}}}}}
+		event, _, err := client.DangerousInternals().ParseGroupChange(node) //nolint:staticcheck // Exercise the pinned SDK's real decoder for this regression; no production use.
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, ok := ctx.Deadline(); !ok {
-			t.Error("unbounded metadata refresh")
+		if event.MembershipApprovalMode == nil || event.MembershipApprovalMode.IsJoinApprovalRequired != (tc.want == 1) {
+			t.Fatalf("state=%s decoded=%+v", tc.state, event.MembershipApprovalMode)
 		}
-		return &types.GroupInfo{JID: jid, GroupMembershipApprovalMode: types.GroupMembershipApprovalMode{IsJoinApprovalRequired: false}}, nil
-	}
-	b.handleEvent(event, nil)
-	waitGroupSetting(t, store, "join_approval_required", int64(0))
-}
-
-func waitGroupSetting(t *testing.T, store *MessageStore, field string, want any) {
-	t.Helper()
-	deadline := time.NewTimer(3 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		var value any
-		err := store.db.QueryRow("SELECT group_"+field+" FROM chats WHERE jid=?", testGroupJID).Scan(&value)
-		if err == nil && fmt.Sprint(value) == fmt.Sprint(want) {
-			return
-		}
-		select {
-		case <-deadline.C:
-			t.Fatalf("setting %s=%v err=%v, want %v", field, value, err, want)
-		case <-tick.C:
+		b.handleEvent(event, nil)
+		var value int64
+		if err := store.db.QueryRow("SELECT group_join_approval_required FROM chats WHERE jid=?", testGroupJID).Scan(&value); err != nil || value != tc.want {
+			t.Fatalf("state=%s stored=%d err=%v want=%d", tc.state, value, err, tc.want)
 		}
 	}
 }

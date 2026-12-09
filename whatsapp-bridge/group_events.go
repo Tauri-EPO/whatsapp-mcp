@@ -563,10 +563,8 @@ func (b *Bridge) applyGroupSettings(policy chatPolicyResolver, v *events.GroupIn
 	if v.Locked != nil {
 		values["locked"] = v.Locked.IsLocked
 	}
-	if v.MembershipApprovalMode != nil && b.Store.groupInfo != nil {
-		// The SDK decoder cannot distinguish on/off. Refresh the full roster
-		// off the event dispatcher, with a bounded queue and one worker.
-		b.requestGroupSettingsRefresh(v.JID)
+	if v.MembershipApprovalMode != nil {
+		values["join_approval_required"] = v.MembershipApprovalMode.IsJoinApprovalRequired
 	}
 	if v.Topic != nil {
 		topic := v.Topic.Topic

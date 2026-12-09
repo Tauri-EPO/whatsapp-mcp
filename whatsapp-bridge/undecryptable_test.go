@@ -423,7 +423,7 @@ func TestUndecryptableScopeAndPolicy(t *testing.T) {
 	}{
 		{"status@broadcast", "", false, false}, {"123456789@broadcast", "", false, false}, {"123456789@newsletter", "", false, false},
 		{"5511999999999@s.whatsapp.net", "", true, true}, {"123456789@lid", "", true, true}, {"120363000000000001@g.us", "", true, true},
-		{"5511999999999@s.whatsapp.net", "hidden", false, false}, {"5511999999999@s.whatsapp.net", "peer", false, false}, {"5511999999999@s.whatsapp.net", "view_once", true, false}, {"5511999999999@s.whatsapp.net", "denied", true, false},
+		{"5511999999999@s.whatsapp.net", "hidden", false, false}, {"5511999999999@s.whatsapp.net", "peer", false, false}, {"5511999999999@s.whatsapp.net", "view_once", true, false}, {"5511999999999@s.whatsapp.net", "sender_drop", true, false}, {"5511999999999@s.whatsapp.net", "denied", true, false},
 	} {
 		t.Run(tc.chat+tc.mode, func(t *testing.T) {
 			b, _ := unreadableBridge(t, &mockLIDStore{})
@@ -439,7 +439,10 @@ func TestUndecryptableScopeAndPolicy(t *testing.T) {
 				v.Info.Category = "peer"
 			case "view_once":
 				v.IsUnavailable = true
-				v.UnavailableType = "view_once"
+				v.UnavailableType = events.UnavailableTypeViewOnce
+			case "sender_drop":
+				v.IsUnavailable = true
+				v.UnavailableType = events.UnavailableTypeSenderDrop
 			case "denied":
 				b.Policy = chatPolicyHandle{resolve: func() chatPolicy { return parseChatPolicy("120363000000000001@g.us") }}
 			}
@@ -1896,5 +1899,46 @@ func TestUndecryptableInvalidWireAndStaleEntries(t *testing.T) {
 				t.Fatal("stale evidence not cleared")
 			}
 		})
+	}
+}
+
+func TestUndecryptableSenderDropSkipsRerequest(t *testing.T) {
+	b, _ := unreadableBridge(t, &mockLIDStore{})
+	chat := types.NewJID("5511999999999", types.DefaultUserServer)
+	info := unreadableInfo("sender-drop-1", chat, time.Now())
+	b.sessionReady = func() bool { return true }
+	b.UnavailableRequest = func(context.Context, types.MessageInfo) error {
+		t.Fatal("sender_drop must not trigger a phone rerequest")
+		return nil
+	}
+	b.handleUndecryptable(&events.UndecryptableMessage{
+		Info:            info,
+		IsUnavailable:   true,
+		UnavailableType: events.UnavailableTypeSenderDrop,
+	})
+	var reason string
+	var rerequest bool
+	if err := b.Store.db.QueryRow(`SELECT reason, rerequest FROM undecryptable_messages WHERE id=? AND chat_jid=?`, info.ID, chat.String()).Scan(&reason, &rerequest); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "unavailable" || rerequest {
+		t.Fatalf("reason=%q rerequest=%v, want unavailable/false", reason, rerequest)
+	}
+	b.undecryptableRequests.mu.Lock()
+	queued := len(b.undecryptableRequests.jobs)
+	b.undecryptableRequests.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("sender_drop queued %d rerequest(s)", queued)
+	}
+	job := undecryptableRequest{info: info, chat: chat.String()}
+	if !b.requestUndecryptable(&job) {
+		t.Fatal("ineligible sender_drop job not settled")
+	}
+	b.restoreUndecryptableRequests()
+	b.undecryptableRequests.mu.Lock()
+	restored := len(b.undecryptableRequests.jobs)
+	b.undecryptableRequests.mu.Unlock()
+	if restored != 0 {
+		t.Fatalf("sender_drop restored %d rerequest(s)", restored)
 	}
 }
