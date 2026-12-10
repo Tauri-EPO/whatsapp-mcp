@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.20.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.19.0...v2.20.0) (2026-12-09)
+
+
+### Features
+
+* **bridge:** ingest phone call_log records into calls table ([#937](https://github.com/Tauri-EPO/whatsapp-mcp/issues/937)) ([2a63cc3](https://github.com/Tauri-EPO/whatsapp-mcp/commit/2a63cc38841c4e8139a0285c709a824454aeb3a3))
+* extract and store interactive message options ([#938](https://github.com/Tauri-EPO/whatsapp-mcp/issues/938)) ([1f079b3](https://github.com/Tauri-EPO/whatsapp-mcp/commit/1f079b3c60bb273a08ebdd8ba2ef8fb54201debe))
+* **mcp:** add list_calls tool for voice and video call history ([#939](https://github.com/Tauri-EPO/whatsapp-mcp/issues/939)) ([1cfcdbf](https://github.com/Tauri-EPO/whatsapp-mcp/commit/1cfcdbfbb16efce95d15970ae2ab5638f35b3d45))
+* **mcp:** add optional chat context glossary to local transcribe_audio ([#932](https://github.com/Tauri-EPO/whatsapp-mcp/issues/932)) ([a03b4a7](https://github.com/Tauri-EPO/whatsapp-mcp/commit/a03b4a73951ed8170ad9c0271a6f2ed6449d8074))
+* **starred:** sync and toggle starred messages ([#942](https://github.com/Tauri-EPO/whatsapp-mcp/issues/942)) ([08e1fe4](https://github.com/Tauri-EPO/whatsapp-mcp/commit/08e1fe4a1307ffe46ee825e9d6c6912403c6e1d5))
+* sync phone chat archived, muted and marked-unread state ([#940](https://github.com/Tauri-EPO/whatsapp-mcp/issues/940)) ([4c1c362](https://github.com/Tauri-EPO/whatsapp-mcp/commit/4c1c3629165ef3e660103c5e1fd07f6a681bc4d0))
+* **webhook:** add 24h failure window, 5x auth cutoff, Retry-After and period fields ([#945](https://github.com/Tauri-EPO/whatsapp-mcp/issues/945)) ([fccced0](https://github.com/Tauri-EPO/whatsapp-mcp/commit/fccced031fe9587d949724916c859c659dab1e86)), closes [#944](https://github.com/Tauri-EPO/whatsapp-mcp/issues/944)
+
+
+### Bug fixes
+
+* **bridge:** ignore stale Connected events when socket is closed ([#929](https://github.com/Tauri-EPO/whatsapp-mcp/issues/929)) ([42b28a8](https://github.com/Tauri-EPO/whatsapp-mcp/commit/42b28a8a51554893b5680e1de02f5e25581d363d)), closes [#917](https://github.com/Tauri-EPO/whatsapp-mcp/issues/917)
+* **bridge:** repair diverged app-state collection on 409 LTHash failure ([#936](https://github.com/Tauri-EPO/whatsapp-mcp/issues/936)) ([ce21214](https://github.com/Tauri-EPO/whatsapp-mcp/commit/ce21214165b312e8bf1da45e23ea07165cb46040)), closes [#918](https://github.com/Tauri-EPO/whatsapp-mcp/issues/918)
+* **bridge:** send typing indicator to contact LID as well as phone JID ([#927](https://github.com/Tauri-EPO/whatsapp-mcp/issues/927)) ([fe56b6b](https://github.com/Tauri-EPO/whatsapp-mcp/commit/fe56b6b21c43553b657637d1350c3ba640e1600c)), closes [#916](https://github.com/Tauri-EPO/whatsapp-mcp/issues/916)
+* **bridge:** store readable fallback for unparsed message types ([#935](https://github.com/Tauri-EPO/whatsapp-mcp/issues/935)) ([9491a1d](https://github.com/Tauri-EPO/whatsapp-mcp/commit/9491a1d3ccbdef591c0a5bf5e29190e09f72fce8))
+* **mcp:** exit stdio server with os._exit on SIGTERM/SIGINT ([#926](https://github.com/Tauri-EPO/whatsapp-mcp/issues/926)) ([ed71018](https://github.com/Tauri-EPO/whatsapp-mcp/commit/ed71018ecb00b7d3937bffae1f462a317a95d8cb))
+
+
+### Dependencies
+
+* bump whatsmeow to v0.0.0-20261208180039-2e604102efac ([#928](https://github.com/Tauri-EPO/whatsapp-mcp/issues/928)) ([74dcce0](https://github.com/Tauri-EPO/whatsapp-mcp/commit/74dcce0105598ee7ce27ab7280e9c3ab21f99de0)), closes [#914](https://github.com/Tauri-EPO/whatsapp-mcp/issues/914)
+
 ## [2.19.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.18.1...v2.19.0) (2026-12-06)
 
 
