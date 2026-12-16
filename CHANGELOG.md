@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.20.1](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.20.0...v2.20.1) (2026-12-15)
+
+
+### Dependencies
+
+* bump alpine from 3.24 to 3.25 in /whatsapp-bridge ([#946](https://github.com/Tauri-EPO/whatsapp-mcp/issues/946)) ([59721be](https://github.com/Tauri-EPO/whatsapp-mcp/commit/59721be26467ad5173865131c63a0a5ea97124b3))
+
 ## [2.20.0](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.19.0...v2.20.0) (2026-12-09)
 
 
