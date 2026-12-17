@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.20.2](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.20.1...v2.20.2) (2026-12-17)
+
+
+### Dependencies
+
+* bump github.com/klauspost/compress from 1.19.2 to 1.20.2 in /whatsapp-bridge in the gomod-security-updates group across 1 directory ([#951](https://github.com/Tauri-EPO/whatsapp-mcp/issues/951)) ([dea5846](https://github.com/Tauri-EPO/whatsapp-mcp/commit/dea5846d0dba64a8f07ceaf6f084e1869dacb981))
+* bump pypdf from 7.2.0 to 7.3.0 in /whatsapp-mcp-server in the pip-version-updates group ([#948](https://github.com/Tauri-EPO/whatsapp-mcp/issues/948)) ([e9b818f](https://github.com/Tauri-EPO/whatsapp-mcp/commit/e9b818f7d4b182b77d75edb9c9d2dce1f2598c5e))
+* bump the gomod-version-updates group in /whatsapp-bridge with 2 updates ([#947](https://github.com/Tauri-EPO/whatsapp-mcp/issues/947)) ([9cf1fd2](https://github.com/Tauri-EPO/whatsapp-mcp/commit/9cf1fd254b73af85a2c65d7bb6ef0edddd7dc113))
+
 ## [2.20.1](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.20.0...v2.20.1) (2026-12-15)
 
 
