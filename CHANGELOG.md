@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.20.3](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.20.2...v2.20.3) (2026-12-18)
+
+
+### Dependencies
+
+* bump golang.org/x/text from 0.44.0 to 0.45.0 in /whatsapp-bridge in the gomod-version-updates group ([#953](https://github.com/Tauri-EPO/whatsapp-mcp/issues/953)) ([8b82ad2](https://github.com/Tauri-EPO/whatsapp-mcp/commit/8b82ad23eb9420187cabefa50e3dce3649253393))
+* bump pypdf from 7.3.0 to 7.4.0 in /whatsapp-mcp-server in the pip-version-updates group ([#954](https://github.com/Tauri-EPO/whatsapp-mcp/issues/954)) ([4d11ab5](https://github.com/Tauri-EPO/whatsapp-mcp/commit/4d11ab5e34d1b840136c550231e6c64c90b25b69))
+
 ## [2.20.2](https://github.com/Tauri-EPO/whatsapp-mcp/compare/v2.20.1...v2.20.2) (2026-12-17)
 
 
