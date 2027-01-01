@@ -146,7 +146,7 @@ jobs:
           bash scripts/test-s3-media.sh
       - name: golangci-lint
         timeout-minutes: 5
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.14.0
           working-directory: whatsapp-bridge
